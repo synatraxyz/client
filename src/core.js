@@ -58,6 +58,14 @@ export function toExactU64(value) {
   return exact <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(exact) : exact.toString(10)
 }
 
+export function toSafeU64(value, label = 'u64') {
+  const exact = toExactU64(value)
+  if (typeof exact !== 'number') {
+    throw new RangeError(`${label} exceeds Number.MAX_SAFE_INTEGER: ${exact}`)
+  }
+  return exact
+}
+
 function toPositiveBigInt(value, label) {
   let n
   if (typeof value === 'bigint') {
@@ -397,11 +405,11 @@ export class SynatraCore {
     let pool = null
     try {
       pool = await this.program.account.pool.fetch(poolPublicKey)
-      pool.id = Number(pool.id)
-      pool.stakeRate = Number(pool.stakeRate)
-      pool.unstakeRate = Number(pool.unstakeRate)
-      pool.receiptMaxSupply = Number(pool.receiptMaxSupply)
-      pool.nonce = Number(pool.nonce)
+      pool.id = toExactU64(pool.id)
+      pool.stakeRate = toExactU64(pool.stakeRate)
+      pool.unstakeRate = toExactU64(pool.unstakeRate)
+      pool.receiptMaxSupply = toExactU64(pool.receiptMaxSupply)
+      pool.nonce = toExactU64(pool.nonce)
     } catch (err) {
       if (this.enableLogging) {
         console.error('pool not found:', err)
@@ -421,11 +429,11 @@ export class SynatraCore {
     try {
       const record = await this.program.account.claimRecord.fetch(claimRecordPublicKey)
       return {
-        poolId: Number(record.poolId),
+        poolId: toExactU64(record.poolId),
         claimer: record.claimer,
-        nonce: Number(record.nonce),
-        receiptAmount: Number(record.receiptAmount),
-        unstakeRate: Number(record.unstakeRate),
+        nonce: toExactU64(record.nonce),
+        receiptAmount: toExactU64(record.receiptAmount),
+        unstakeRate: toExactU64(record.unstakeRate),
         fulfilled: record.fulfilled,
       }
     } catch (err) {
@@ -449,7 +457,7 @@ export class SynatraCore {
   /**
    * Fetch current receipt token supply by pool ID (number) or mint PublicKey/address.
    * @param {number|PublicKey|string} poolIdOrMint
-   * @returns {Promise<number>}
+   * @returns {Promise<number|string>}
    */
   async getCurrentSupply(poolIdOrMint) {
     let mintKey
@@ -461,14 +469,14 @@ export class SynatraCore {
       mintKey = pool.receiptToken
     }
     const tokenMint = await getMint(this.connection, mintKey)
-    return Number(tokenMint.supply)
+    return toExactU64(tokenMint.supply)
   }
 
   async _fetchPoolCountFromChain() {
     const info = await this.connection.getAccountInfo(this.globalPublicKey)
     if (!info || info.data.length < 48) return 0
     // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count.
-    return Number(info.data.readBigUInt64LE(40))
+    return toSafeU64(info.data.readBigUInt64LE(40), 'global.count')
   }
 
   /**
@@ -855,7 +863,7 @@ export class SynatraCore {
       const info = infos[poolKeys.length + i]
       if (info) {
         try {
-          supplies.set(mint, Number(unpackMint(new PublicKey(mint), info).supply))
+          supplies.set(mint, toExactU64(unpackMint(new PublicKey(mint), info).supply))
         } catch {
           // Ignore unreadable mint account.
         }
@@ -885,7 +893,7 @@ export class SynatraCore {
         missing.forEach((mint, i) => {
           if (extra[i]) {
             try {
-              supplies.set(mint, Number(unpackMint(new PublicKey(mint), extra[i]).supply))
+              supplies.set(mint, toExactU64(unpackMint(new PublicKey(mint), extra[i]).supply))
             } catch {
               // Ignore unreadable mint account.
             }
@@ -901,11 +909,11 @@ export class SynatraCore {
     return pools.map((pool) => {
       const receiptTokenMint = pool.receiptToken.toString()
       return {
-        id: Number(pool.id),
-        stakeRate: Number(pool.stakeRate),
-        unstakeRate: Number(pool.unstakeRate),
-        nonce: Number(pool.nonce),
-        maxSupply: Number(pool.receiptMaxSupply),
+        id: toExactU64(pool.id),
+        stakeRate: toExactU64(pool.stakeRate),
+        unstakeRate: toExactU64(pool.unstakeRate),
+        nonce: toExactU64(pool.nonce),
+        maxSupply: toExactU64(pool.receiptMaxSupply),
         stakeTokenMint: pool.stakeToken.toString(),
         receiptTokenMint,
         currentSupply: supplies.get(receiptTokenMint),

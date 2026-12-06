@@ -17,6 +17,7 @@ import {
   previewUnstake,
   resolveIdl,
   toExactU64,
+  toSafeU64,
 } from './src/core.js'
 
 const { SystemProgram } = web3
@@ -88,7 +89,7 @@ export class SynatraAdminClient extends SynatraCore {
 
   /**
    * @param {number} poolId
-   * @returns {Promise<number>}
+   * @returns {Promise<number|string>}
    */
   async getPoolBalance(poolId) {
     const pool = await this.getPool(poolId)
@@ -100,7 +101,7 @@ export class SynatraAdminClient extends SynatraCore {
     const poolAta = this._getAta(poolPublicKey, pool.stakeToken)
     try {
       const balance = await this.connection.getTokenAccountBalance(poolAta)
-      return Number(balance.value.amount)
+      return toExactU64(balance.value.amount)
     } catch {
       return 0
     }
@@ -162,8 +163,10 @@ export class SynatraAdminClient extends SynatraCore {
       nonce = 0,
       poolId,
     } = params
-    const resolvedPoolId =
-      poolId !== undefined ? Number(poolId) : Number((await this.getGlobal()).count)
+    const resolvedPoolId = toSafeU64(
+      poolId !== undefined ? poolId : (await this.getGlobal()).count,
+      'poolId'
+    )
     this._validatePoolId(resolvedPoolId)
     const poolPublicKey = this._getPoolPublicKey(resolvedPoolId)
 

@@ -9,6 +9,7 @@ import type {
 
 export type IdlTarget = 'deployed' | 'latest';
 export type IdlSurface = 'public' | 'admin';
+export type U64 = number | string;
 
 export interface SynatraClientOptions {
   programAddress?: string | PublicKey;
@@ -30,23 +31,23 @@ export interface BuildInstructionOptions {
 }
 
 export interface PoolAccount {
-  id: number;
+  id: U64;
   manager: PublicKey;
   oracle: PublicKey;
   stakeToken: PublicKey;
   receiptToken: PublicKey;
-  stakeRate: number;
-  unstakeRate: number;
-  receiptMaxSupply: number;
-  nonce: number;
+  stakeRate: U64;
+  unstakeRate: U64;
+  receiptMaxSupply: U64;
+  nonce: U64;
 }
 
 export interface ClaimRecordAccount {
-  poolId: number;
+  poolId: U64;
   claimer: PublicKey;
-  nonce: number;
-  receiptAmount: number;
-  unstakeRate: number;
+  nonce: U64;
+  receiptAmount: U64;
+  unstakeRate: U64;
   fulfilled: boolean;
 }
 
@@ -55,7 +56,7 @@ export declare const SOLANA_TOKEN_ADDRESS: string;
 export declare const SYNATRA_API_URL: string;
 export declare const SYNATRA_PROGRAM_ADDRESS: string;
 
-export declare function toExactU64(value: bigint | number | string | { toString(radix?: number): string }): number | string;
+export declare function toExactU64(value: bigint | number | string | { toString(radix?: number): string }): U64;
 export declare function previewStake(amount: number | bigint | string, stakeRate: number | bigint | string): bigint;
 export declare function previewUnstake(receiptAmount: number | bigint | string, unstakeRate: number | bigint | string): bigint;
 export declare function resolveIdl(opts?: ResolveIdlOptions): Record<string, unknown>;
@@ -96,7 +97,7 @@ export declare class SynatraClient {
   getPool(poolId: number): Promise<PoolAccount | null>;
   getClaimRecord(poolId: number, nonce: number): Promise<ClaimRecordAccount | null>;
   getSignatureSlot(signature: string): Promise<number | null>;
-  getCurrentSupply(poolIdOrMint: number | PublicKey | string): Promise<number>;
+  getCurrentSupply(poolIdOrMint: number | PublicKey | string): Promise<U64>;
   getClaims(address?: PublicKey | string): Promise<unknown[]>;
   getPools(
     poolIds?: number[] | null,
