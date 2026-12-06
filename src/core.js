@@ -58,12 +58,23 @@ export function toExactU64(value) {
   return exact <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(exact) : exact.toString(10)
 }
 
-function toPositiveBigInt(value, label) {
+export const U64_MAX = (1n << 64n) - 1n
+
+/**
+ * The one validator for on-chain u64 amounts and rates. Accepts a bigint, a safe-integer number,
+ * or a base-10 digit string in [1, 2^64 - 1]. Use it instead of ad hoc `typeof` checks.
+ * @param {unknown} value
+ * @param {string} [label='amount']
+ * @returns {bigint}
+ */
+export function parsePositiveU64(value, label = 'amount') {
   let n
   if (typeof value === 'bigint') {
     n = value
   } else if (typeof value === 'number') {
-    if (!Number.isInteger(value)) throw new Error(`${label} must be an integer`)
+    if (!Number.isSafeInteger(value)) {
+      throw new Error(`${label} must be a safe integer; pass a bigint or digit string above 2^53 - 1`)
+    }
     n = BigInt(value)
   } else if (typeof value === 'string' && /^\d+$/.test(value)) {
     n = BigInt(value)
@@ -71,6 +82,7 @@ function toPositiveBigInt(value, label) {
     throw new Error(`${label} must be a positive integer`)
   }
   if (n <= 0n) throw new Error(`${label} must be positive`)
+  if (n > U64_MAX) throw new Error(`${label} must be at most 2^64 - 1`)
   return n
 }
 
@@ -82,8 +94,8 @@ function toPositiveBigInt(value, label) {
  * @returns {bigint}
  */
 export function previewStake(amount, stakeRate) {
-  const amt = toPositiveBigInt(amount, 'amount')
-  const rate = toPositiveBigInt(stakeRate, 'stakeRate')
+  const amt = parsePositiveU64(amount, 'amount')
+  const rate = parsePositiveU64(stakeRate, 'stakeRate')
   return (amt * BigInt(RATE_SCALE)) / rate
 }
 
@@ -95,8 +107,8 @@ export function previewStake(amount, stakeRate) {
  * @returns {bigint}
  */
 export function previewUnstake(receiptAmount, unstakeRate) {
-  const amt = toPositiveBigInt(receiptAmount, 'receiptAmount')
-  const rate = toPositiveBigInt(unstakeRate, 'unstakeRate')
+  const amt = parsePositiveU64(receiptAmount, 'receiptAmount')
+  const rate = parsePositiveU64(unstakeRate, 'unstakeRate')
   return (amt * rate) / BigInt(RATE_SCALE)
 }
 
@@ -324,18 +336,7 @@ export class SynatraCore {
   }
 
   _validateAmount(amount) {
-    if (typeof amount === 'number') {
-      if (!Number.isFinite(amount) || amount <= 0) throw new Error('Amount must be positive')
-      return
-    }
-    if (typeof amount === 'bigint') {
-      if (amount <= 0n) throw new Error('Amount must be positive')
-      return
-    }
-    if (typeof amount === 'string' && /^\d+$/.test(amount) && BigInt(amount) > 0n) {
-      return
-    }
-    throw new Error('Amount must be positive')
+    parsePositiveU64(amount, 'Amount')
   }
 
   _toBn(value) {

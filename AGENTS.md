@@ -18,7 +18,7 @@ Requires Node >= 20.10. Offline verification commands:
 ```sh
 npm run idl:check
 npm run api:types:check
-npm test -- test/doc-governance.test.js test/mcp.test.js test/api-client.test.js test/admin-and-core.test.js test/vectors.test.js
+npm run test:offline
 npm run test:python
 npm run test:rust
 ```

@@ -28,6 +28,7 @@
   "transform": {},
   "scripts": {
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:offline": "node --experimental-vm-modules node_modules/jest/bin/jest.js --testPathIgnorePatterns /node_modules/ /python/ /rust/ test/unit.test.js",
     "test:python": "cd python && python3 -m unittest discover -s tests",
     "test:rust": "cargo test --manifest-path rust/Cargo.toml",
     "test:all": "npm run idl:check && npm run api:types:check && npm test && npm run test:python && npm run test:rust",
