@@ -7,6 +7,7 @@ import type {
   ResolveIdlOptions,
   SynatraClient,
   SynatraClientOptions,
+  U64,
 } from './index.d.ts';
 
 export type {
@@ -16,6 +17,7 @@ export type {
   PoolAccount,
   ResolveIdlOptions,
   SynatraClientOptions,
+  U64,
 };
 
 export {
@@ -36,7 +38,7 @@ export {
 
 export interface GlobalAccount {
   admin: PublicKey;
-  count: number | string;
+  count: U64;
   allowPublicPoolCreation?: boolean;
   [key: string]: unknown;
 }
@@ -72,7 +74,7 @@ export declare class SynatraAdminClient extends SynatraClient {
   );
 
   getGlobal(): Promise<GlobalAccount>;
-  getPoolBalance(poolId: number): Promise<number>;
+  getPoolBalance(poolId: number): Promise<U64>;
   getWithdrawableSol(poolId: number): Promise<number>;
 
   buildInitializeInstruction(
