@@ -13,10 +13,10 @@ import {
   previewUnstake,
 } from '../SynatraClient.js'
 import { SynatraApiClient } from '../api.js'
+import { parsePositiveU64 } from '../src/core.js'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const SYMBOL_RE = /^y[A-Za-z0-9]{1,12}$/
-const U64_MAX = (1n << 64n) - 1n
 
 export class McpToolError extends Error {
   constructor(code, message, { retryable = false, details = null } = {}) {
@@ -74,25 +74,12 @@ function parsePubkey(value, label) {
   }
 }
 
-function parsePositiveU64(value, label) {
-  let parsed
-  if (typeof value === 'number') {
-    if (!Number.isSafeInteger(value) || value <= 0) {
-      throw new McpToolError('INVALID_ARGUMENT', `Invalid ${label}: expected positive integer`)
-    }
-    parsed = BigInt(value)
-  } else if (typeof value === 'string' && /^\d+$/.test(value)) {
-    parsed = BigInt(value)
-  } else {
-    throw new McpToolError(
-      'INVALID_ARGUMENT',
-      `Invalid ${label}: expected positive integer or base-10 integer string`
-    )
+function parseU64Arg(value, label) {
+  try {
+    return parsePositiveU64(value, label)
+  } catch (err) {
+    throw new McpToolError('INVALID_ARGUMENT', `Invalid ${label}: ${err.message}`)
   }
-  if (parsed <= 0n || parsed > U64_MAX) {
-    throw new McpToolError('INVALID_ARGUMENT', `Invalid ${label}: must be between 1 and 2^64 - 1`)
-  }
-  return parsed
 }
 
 function parseNonNegativeSafeInt(value, label, max = Number.MAX_SAFE_INTEGER) {
@@ -545,14 +532,14 @@ export function createSynatraMcpRuntime(options = {}) {
             unstakeRateDecimal: pool.unstakeRate / RATE_SCALE,
           }
           if (args.stakeAmount !== undefined) {
-            const amt = parsePositiveU64(args.stakeAmount, 'stakeAmount')
+            const amt = parseU64Arg(args.stakeAmount, 'stakeAmount')
             result.stakePreview = {
               inputAmount: amt.toString(),
               expectedReceipt: previewStake(amt, BigInt(pool.stakeRate)).toString(),
             }
           }
           if (args.unstakeReceiptAmount !== undefined) {
-            const amt = parsePositiveU64(args.unstakeReceiptAmount, 'unstakeReceiptAmount')
+            const amt = parseU64Arg(args.unstakeReceiptAmount, 'unstakeReceiptAmount')
             result.unstakePreview = {
               receiptAmount: amt.toString(),
               expectedOwed: previewUnstake(amt, BigInt(pool.unstakeRate)).toString(),
@@ -679,7 +666,7 @@ export function createSynatraMcpRuntime(options = {}) {
           const poolId = await resolvePoolId(args.pool)
           const wallet = parsePubkey(args.wallet, 'wallet')
           const payer = args.payer !== undefined ? parsePubkey(args.payer, 'payer') : wallet
-          const amount = parsePositiveU64(args.amount, 'amount')
+          const amount = parseU64Arg(args.amount, 'amount')
           const priorityFee =
             args.priorityFeeMicroLamports !== undefined
               ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
@@ -740,7 +727,7 @@ export function createSynatraMcpRuntime(options = {}) {
           const poolId = await resolvePoolId(args.pool)
           const wallet = parsePubkey(args.wallet, 'wallet')
           const payer = args.payer !== undefined ? parsePubkey(args.payer, 'payer') : wallet
-          const receiptAmount = parsePositiveU64(args.receiptAmount, 'receiptAmount')
+          const receiptAmount = parseU64Arg(args.receiptAmount, 'receiptAmount')
           const priorityFee =
             args.priorityFeeMicroLamports !== undefined
               ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
