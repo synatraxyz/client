@@ -4,6 +4,7 @@ import deployedFullIdl from '../idl/deployed.json' with { type: 'json' }
 import deployedPublicIdl from '../idl/deployed-public.json' with { type: 'json' }
 import latestFullIdl from '../idl/latest.json' with { type: 'json' }
 import latestPublicIdl from '../idl/latest-public.json' with { type: 'json' }
+import { SYNATRA_API_URL } from '../api.js'
 
 // Read optional CJS-interop (.default) and Node-only (Wallet) properties off a
 // shallow copy so browser ESM bundlers (Rollup/Vite) do not emit missing-export
@@ -24,11 +25,10 @@ const {
   VersionedTransaction,
 } = web3
 
-export { BN, Wallet }
+export { BN, Wallet, SYNATRA_API_URL }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
 export const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
-export const SYNATRA_API_URL = 'https://api.synatra.xyz'
 export const SYNATRA_PROGRAM_ADDRESS = 'synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur'
 export const RATE_SCALE = 100_000
 
