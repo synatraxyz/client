@@ -235,7 +235,8 @@ describe('Lossless u64 reads', () => {
   test('_fetchPoolCountFromChain rejects counts above MAX_SAFE_INTEGER and returns small counts as numbers', async () => {
     const client = new SynatraClient(RPC_URL, null, '')
     const makeGlobal = (count) => {
-      const data = Buffer.alloc(48)
+      const data = Buffer.alloc(49)
+      Buffer.from([167, 232, 232, 177, 200, 108, 114, 127]).copy(data, 0)
       data.writeBigUInt64LE(count, 40)
       return { data, owner: client.programPublicKey, lamports: 1, executable: false }
     }

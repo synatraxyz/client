@@ -11,11 +11,12 @@ import { SYNATRA_API_URL } from '../api.js'
 // warnings against @coral-xyz/anchor's browser entry.
 const anchorNs = { ...anchor }
 const anchorMod = anchorNs.default || anchorNs
-const { Program, web3, setProvider, AnchorProvider } = anchorMod
+const { Program, web3, AnchorProvider } = anchorMod
 const BN = anchorMod.BN || anchorNs.BN
 const Wallet = anchorMod.Wallet || anchorNs.Wallet
 const {
   AddressLookupTableAccount,
+  AddressLookupTableProgram,
   ComputeBudgetProgram,
   Connection,
   PublicKey,
@@ -25,23 +26,39 @@ const {
   VersionedTransaction,
 } = web3
 
-export { BN, Wallet, SYNATRA_API_URL }
+export { BN, SYNATRA_API_URL }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
-export const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
+const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
 export const SYNATRA_PROGRAM_ADDRESS = 'synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur'
 export const RATE_SCALE = 100_000
 
+const TEXT_ENCODER = new TextEncoder()
 const SET_COMPUTE_UNIT_LIMIT = 2
 const SET_COMPUTE_UNIT_PRICE = 3
+const DEFAULT_JUPITER_COMPUTE_UNITS = 200_000
 const STAKE_COMPUTE_UNITS = 120_000
 const MAX_COMPUTE_UNIT_LIMIT = 1_400_000
 const MAX_MULTIPLE_ACCOUNTS = 16
 const DEFAULT_CONFIRM_TIMEOUT_MS = 90_000
+const COMPUTE_BUDGET_PROGRAM_ID = ComputeBudgetProgram.programId.toBase58()
+const GLOBAL_ACCOUNT_DISCRIMINATOR = Uint8Array.from([167, 232, 232, 177, 200, 108, 114, 127])
 
-function isMissingTokenAccountError(err) {
+export function isMissingTokenAccountError(err) {
   const msg = String(err?.message ?? '')
   return /could not find account|account not found/i.test(msg)
+}
+
+function isMissingAccountError(err) {
+  const msg = String(err?.message ?? '')
+  return /^Account does not exist\b/i.test(msg)
+}
+
+function validatePriorityFee(value) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError('priorityFeeMicroLamports must be a non-negative safe integer')
+  }
+  return value
 }
 
 function decodeBase64(value) {
@@ -108,7 +125,31 @@ const IDL_MATRIX = {
  * @returns {number|string}
  */
 export function toExactU64(value) {
-  const exact = typeof value === 'bigint' ? value : BigInt(value.toString(10))
+  let exact
+  if (typeof value === 'bigint') {
+    exact = value
+  } else if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`Invalid u64 number (expected safe integer): ${value}`)
+    }
+    exact = BigInt(value)
+  } else if (typeof value === 'string') {
+    if (!/^\d+$/.test(value)) {
+      throw new RangeError(`Invalid u64 string: ${value}`)
+    }
+    exact = BigInt(value)
+  } else if (value !== null && typeof value === 'object' && typeof value.toString === 'function') {
+    const str = value.toString(10)
+    if (typeof str !== 'string' || !/^\d+$/.test(str)) {
+      throw new RangeError(`Invalid u64 value: ${String(str)}`)
+    }
+    exact = BigInt(str)
+  } else {
+    throw new RangeError(`Invalid u64 value: ${String(value)}`)
+  }
+  if (exact < 0n || exact > U64_MAX) {
+    throw new RangeError(`Value out of u64 range [0, 2^64 - 1]: ${exact}`)
+  }
   return exact <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(exact) : exact.toString(10)
 }
 
@@ -204,18 +245,15 @@ export function resolveIdl({
   surface = 'public',
   programAddress = SYNATRA_PROGRAM_ADDRESS,
 } = {}) {
-  const group = IDL_MATRIX[target]
+  const group = Object.hasOwn(IDL_MATRIX, target) ? IDL_MATRIX[target] : null
   if (!group) {
     throw new Error(`Invalid IDL target "${target}". Expected "deployed" or "latest".`)
   }
-  const base = group[surface]
+  const base = Object.hasOwn(group, surface) ? group[surface] : null
   if (!base) {
     throw new Error(`Invalid IDL surface "${surface}". Expected "public" or "admin".`)
   }
-  const address =
-    programAddress instanceof PublicKey
-      ? programAddress.toBase58()
-      : String(programAddress || SYNATRA_PROGRAM_ADDRESS)
+  const address = asPublicKey(programAddress, 'programAddress').toBase58()
   return { ...structuredClone(base), address }
 }
 
@@ -226,9 +264,11 @@ export function resolveIdl({
  * @returns {PublicKey}
  */
 export function getPda(programId, seed) {
-  const key = programId instanceof PublicKey ? programId : new PublicKey(programId)
-  const encoder = new TextEncoder()
-  const [pdaPublicKey] = PublicKey.findProgramAddressSync([encoder.encode(seed)], key)
+  if (typeof seed !== 'string') {
+    throw new TypeError('PDA seed must be a string')
+  }
+  const key = asPublicKey(programId, 'programId')
+  const [pdaPublicKey] = PublicKey.findProgramAddressSync([TEXT_ENCODER.encode(seed)], key)
   return pdaPublicKey
 }
 
@@ -260,12 +300,11 @@ export function getPoolPda(programId, poolId) {
  * @returns {PublicKey}
  */
 export function getClaimRecordPda(programId, poolId, nonce) {
-  const key = programId instanceof PublicKey ? programId : new PublicKey(programId)
+  const key = asPublicKey(programId, 'programId')
   const id = parseNonNegativeU64(poolId, 'poolId')
   const n = parseNonNegativeU64(nonce, 'nonce')
-  const encoder = new TextEncoder()
   const [pdaPublicKey] = PublicKey.findProgramAddressSync(
-    [encoder.encode(`claim-${id.toString(10)}-`), encoder.encode(n.toString(10))],
+    [TEXT_ENCODER.encode(`claim-${id.toString(10)}-`), TEXT_ENCODER.encode(n.toString(10))],
     key
   )
   return pdaPublicKey
@@ -341,7 +380,7 @@ export class SynatraCore {
     /** @type {import('@coral-xyz/anchor').Program} */
     this.program = new Program(this.idl, this.provider)
     /** @type {number} */
-    this.priorityFeeMicroLamports = priorityFeeMicroLamports
+    this.priorityFeeMicroLamports = validatePriorityFee(priorityFeeMicroLamports)
     /** @type {import('@solana/web3.js').PublicKey} */
     this.globalPublicKey = this._getPda('global')
     /** @type {import('@solana/web3.js').PublicKey|undefined} */
@@ -362,16 +401,20 @@ export class SynatraCore {
     this.commitment = commitment
     /** @type {Map<string, Promise<any>>} */
     this._inflight = new Map()
-    setProvider(this.provider)
   }
 
   /**
-   * @param {import('@coral-xyz/anchor').Wallet} wallet
+   * @param {import('@coral-xyz/anchor').Wallet|null} wallet
    * @returns {void}
    */
   setWallet(wallet) {
+    if (wallet === null || wallet === undefined) {
+      this.removeWallet()
+      return
+    }
     this.provider.wallet = wallet
-    this.userPublicKey = wallet?.publicKey
+    this.provider.publicKey = wallet.publicKey
+    this.userPublicKey = wallet.publicKey
   }
 
   /**
@@ -379,6 +422,7 @@ export class SynatraCore {
    */
   removeWallet() {
     this.provider.wallet = {}
+    this.provider.publicKey = undefined
     this.userPublicKey = undefined
   }
 
@@ -387,12 +431,13 @@ export class SynatraCore {
    * @returns {void}
    */
   setProvider(provider) {
+    if (!provider || typeof provider !== 'object') {
+      throw new TypeError('provider must be an object')
+    }
     this.provider = provider
     this.program = new Program(this.idl, this.provider)
     if (provider.connection) this.connection = provider.connection
-    if (provider.wallet?.publicKey) this.userPublicKey = provider.wallet.publicKey
-    else if (provider.publicKey) this.userPublicKey = provider.publicKey
-    setProvider(this.provider)
+    this.userPublicKey = provider.wallet?.publicKey ?? provider.publicKey ?? undefined
   }
 
   /**
@@ -400,7 +445,16 @@ export class SynatraCore {
    * @returns {void}
    */
   setPriorityFee(priorityFeeMicroLamports) {
-    this.priorityFeeMicroLamports = priorityFeeMicroLamports
+    this.priorityFeeMicroLamports = validatePriorityFee(priorityFeeMicroLamports)
+  }
+
+  _snapshotSigningContext() {
+    const signer = this._validateWallet()
+    const wallet = this.provider?.wallet
+    if (!wallet || typeof wallet.signTransaction !== 'function') {
+      throw new Error('Wallet does not support signTransaction')
+    }
+    return { signer, wallet }
   }
 
   /**
@@ -427,8 +481,10 @@ export class SynatraCore {
   }
 
   _validatePoolId(poolId) {
-    if (typeof poolId !== 'number' || !Number.isInteger(poolId) || poolId < 0) {
-      throw new Error('Invalid pool ID')
+    try {
+      parseNonNegativeU64(poolId, 'poolId')
+    } catch (err) {
+      throw new Error(`Invalid pool ID: ${err.message}`, { cause: err })
     }
   }
 
@@ -440,13 +496,14 @@ export class SynatraCore {
     return new BN(typeof value === 'bigint' ? value.toString(10) : value)
   }
 
-  async _validateTokenBalance(tokenMint, requiredAmount) {
-    const required = BigInt(typeof requiredAmount === 'number' ? Math.trunc(requiredAmount) : requiredAmount)
+  async _validateTokenBalance(tokenMint, requiredAmount, ownerKey = this.userPublicKey) {
+    const owner = asPublicKey(ownerKey, 'userPublicKey')
+    const required = parsePositiveU64(requiredAmount, 'Amount')
     if (tokenMint.toString() === SOLANA_TOKEN_ADDRESS) {
-      const balance = BigInt(await this.connection.getBalance(this.userPublicKey))
+      const balance = BigInt(await this.connection.getBalance(owner))
       if (balance < required) throw new Error('Insufficient SOL balance')
     } else {
-      const userTokenAta = this._getAta(this.userPublicKey, tokenMint)
+      const userTokenAta = this._getAta(owner, tokenMint)
       try {
         const balance = await this.connection.getTokenAccountBalance(userTokenAta)
         if (BigInt(balance.value.amount) < required) {
@@ -495,25 +552,31 @@ export class SynatraCore {
   async getPool(poolId) {
     this._validatePoolId(poolId)
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    let pool = null
     try {
-      pool = await this.program.account.pool.fetch(poolPublicKey)
-      pool.id = toExactU64(pool.id)
-      pool.stakeRate = toExactU64(pool.stakeRate)
-      pool.unstakeRate = toExactU64(pool.unstakeRate)
-      pool.receiptMaxSupply = toExactU64(pool.receiptMaxSupply)
-      pool.nonce = toExactU64(pool.nonce)
-    } catch (err) {
-      if (this.enableLogging) {
-        console.error('pool not found:', err)
+      const raw = await this.program.account.pool.fetch(poolPublicKey)
+      if (!raw) return null
+      return {
+        ...raw,
+        id: toExactU64(raw.id),
+        stakeRate: toExactU64(raw.stakeRate),
+        unstakeRate: toExactU64(raw.unstakeRate),
+        receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
+        nonce: toExactU64(raw.nonce),
       }
+    } catch (err) {
+      if (isMissingAccountError(err)) {
+        if (this.enableLogging) {
+          console.error('pool not found:', err)
+        }
+        return null
+      }
+      throw err
     }
-    return pool
   }
 
   /**
-   * @param {number} poolId
-   * @param {number} nonce
+   * @param {number|bigint|string} poolId
+   * @param {number|bigint|string} nonce
    * @returns {Promise<Object|null>}
    */
   async getClaimRecord(poolId, nonce) {
@@ -522,6 +585,7 @@ export class SynatraCore {
     const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
     try {
       const record = await this.program.account.claimRecord.fetch(claimRecordPublicKey)
+      if (!record) return null
       return {
         poolId: toExactU64(record.poolId),
         claimer: record.claimer,
@@ -531,20 +595,27 @@ export class SynatraCore {
         fulfilled: record.fulfilled,
       }
     } catch (err) {
-      if (this.enableLogging) {
-        console.error('claim record not found:', err)
+      if (isMissingAccountError(err)) {
+        if (this.enableLogging) {
+          console.error('claim record not found:', err)
+        }
+        return null
       }
-      return null
+      throw err
     }
   }
 
   /**
    * The slot a confirmed transaction landed in, or null if the node has no status.
    * @param {string} signature
+   * @param {Object} [opts]
    * @returns {Promise<number|null>}
    */
-  async getSignatureSlot(signature) {
-    const { value } = await this.connection.getSignatureStatus(signature)
+  async getSignatureSlot(signature, opts) {
+    const { value } =
+      opts !== undefined
+        ? await this.connection.getSignatureStatus(signature, opts)
+        : await this.connection.getSignatureStatus(signature)
     return value?.slot ?? null
   }
 
@@ -568,8 +639,19 @@ export class SynatraCore {
 
   async _fetchPoolCountFromChain() {
     const info = await this.connection.getAccountInfo(this.globalPublicKey)
-    if (!info || info.data.byteLength < 48) return 0
-    // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count.
+    if (!info) return 0
+    if (!info.owner || !info.owner.equals(this.programPublicKey)) {
+      throw new Error('Invalid Global account owner')
+    }
+    if (info.data.byteLength < 49) {
+      throw new Error(`Truncated Global account data: expected at least 49 bytes, got ${info.data.byteLength}`)
+    }
+    for (let i = 0; i < GLOBAL_ACCOUNT_DISCRIMINATOR.length; i++) {
+      if (info.data[i] !== GLOBAL_ACCOUNT_DISCRIMINATOR[i]) {
+        throw new Error('Invalid Global account discriminator')
+      }
+    }
+    // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count + 1-byte bool.
     const view = new DataView(info.data.buffer, info.data.byteOffset, info.data.byteLength)
     return toSafeU64(view.getBigUint64(40, true), 'global.count')
   }
@@ -651,6 +733,11 @@ export class SynatraCore {
     const pool = opts.pool || (await this.getPool(poolId))
     if (!pool) throw new Error('Pool not found')
     this._assertPoolIdMatches(pool, poolId)
+    if (pool.stakeRate !== undefined && pool.stakeRate !== null) {
+      if (previewStake(amount, pool.stakeRate) === 0n) {
+        throw new Error('Stake amount is too small: expected receipt amount rounds down to 0')
+      }
+    }
 
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const { stakeToken, receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
@@ -711,6 +798,11 @@ export class SynatraCore {
     const pool = opts.pool || (await this.getPool(poolId))
     if (!pool) throw new Error('Pool not found')
     this._assertPoolIdMatches(pool, poolId)
+    if (pool.unstakeRate !== undefined && pool.unstakeRate !== null) {
+      if (previewUnstake(receiptAmount, pool.unstakeRate) === 0n) {
+        throw new Error('Unstake amount is too small: expected payout amount rounds down to 0')
+      }
+    }
 
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const { receiptToken } = this._normalizePoolMints(pool, {
@@ -743,15 +835,30 @@ export class SynatraCore {
    * @returns {Promise<string>} Transaction signature
    */
   async stake(poolId, amount) {
-    this._validateWallet()
+    const { signer, wallet } = this._snapshotSigningContext()
     this._validatePoolId(poolId)
     this._validateAmount(amount)
 
     const pool = await this.getPool(poolId)
     if (!pool) throw new Error('Pool not found')
-    await this._validateTokenBalance(pool.stakeToken, amount)
-    const ix = await this.buildStakeInstruction(poolId, amount, { pool })
-    return this._sendAndConfirmInstructions([this._addPriorityFee(), ix])
+    this._assertPoolIdMatches(pool, poolId)
+    if (pool.stakeRate !== undefined && pool.stakeRate !== null) {
+      if (previewStake(amount, pool.stakeRate) === 0n) {
+        throw new Error('Stake amount is too small: expected receipt amount rounds down to 0')
+      }
+    }
+    const { stakeToken } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    await this._validateTokenBalance(stakeToken, amount, signer)
+    const ix = await this.buildStakeInstruction(poolId, amount, {
+      userPublicKey: signer,
+      payerPublicKey: signer,
+      pool,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
   }
 
   /**
@@ -760,15 +867,30 @@ export class SynatraCore {
    * @returns {Promise<string>} Transaction signature
    */
   async unstake(poolId, receiptAmount) {
-    this._validateWallet()
+    const { signer, wallet } = this._snapshotSigningContext()
     this._validatePoolId(poolId)
     this._validateAmount(receiptAmount)
 
     const pool = await this.getPool(poolId)
     if (!pool) throw new Error('Pool not found')
-    await this._validateTokenBalance(pool.receiptToken, receiptAmount)
-    const ix = await this.buildUnstakeInstruction(poolId, receiptAmount, { pool })
-    return this._sendAndConfirmInstructions([this._addPriorityFee(), ix])
+    this._assertPoolIdMatches(pool, poolId)
+    if (pool.unstakeRate !== undefined && pool.unstakeRate !== null) {
+      if (previewUnstake(receiptAmount, pool.unstakeRate) === 0n) {
+        throw new Error('Unstake amount is too small: expected payout amount rounds down to 0')
+      }
+    }
+    const { receiptToken } = this._normalizePoolMints(pool, {
+      requireStakeToken: false,
+      requireReceiptToken: true,
+    })
+    await this._validateTokenBalance(receiptToken, receiptAmount, signer)
+    const ix = await this.buildUnstakeInstruction(poolId, receiptAmount, {
+      userPublicKey: signer,
+      payerPublicKey: signer,
+      pool,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
   }
 
   _deserializeInstruction(instruction) {
@@ -806,6 +928,9 @@ export class SynatraCore {
       if (!account) {
         throw new Error(`Address lookup table not found: ${keys[i].toBase58()}`)
       }
+      if (!account.owner || !account.owner.equals(AddressLookupTableProgram.programId)) {
+        throw new Error(`Invalid address lookup table owner for ${keys[i].toBase58()}`)
+      }
       return new AddressLookupTableAccount({
         key: keys[i],
         state: AddressLookupTableAccount.deserialize(account.data),
@@ -814,23 +939,39 @@ export class SynatraCore {
   }
 
   _composeComputeBudget(jupiterInstructions = []) {
-    const budget = [this._addPriorityFee()]
+    const budget = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee()] : []
+    let hasComputeUnitLimit = false
     for (const instruction of jupiterInstructions) {
-      const data = decodeBase64(instruction.data)
-      if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_PRICE) continue
-      if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_LIMIT) {
-        if (data.length < 5) {
-          throw new Error('Malformed SetComputeUnitLimit instruction: expected at least 5 bytes')
+      if (instruction.programId === COMPUTE_BUDGET_PROGRAM_ID) {
+        const data = decodeBase64(instruction.data)
+        if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_PRICE) {
+          if (this.priorityFeeMicroLamports === 0) {
+            budget.push(this._deserializeInstruction(instruction))
+          }
+          continue
         }
-        const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-        budget.push(
-          ComputeBudgetProgram.setComputeUnitLimit({
-            units: Math.min(view.getUint32(1, true) + STAKE_COMPUTE_UNITS, MAX_COMPUTE_UNIT_LIMIT),
-          })
-        )
-        continue
+        if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_LIMIT) {
+          if (data.length < 5) {
+            throw new Error('Malformed SetComputeUnitLimit instruction: expected at least 5 bytes')
+          }
+          hasComputeUnitLimit = true
+          const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+          budget.push(
+            ComputeBudgetProgram.setComputeUnitLimit({
+              units: Math.min(view.getUint32(1, true) + STAKE_COMPUTE_UNITS, MAX_COMPUTE_UNIT_LIMIT),
+            })
+          )
+          continue
+        }
       }
       budget.push(this._deserializeInstruction(instruction))
+    }
+    if (!hasComputeUnitLimit) {
+      budget.push(
+        ComputeBudgetProgram.setComputeUnitLimit({
+          units: Math.min(DEFAULT_JUPITER_COMPUTE_UNITS + STAKE_COMPUTE_UNITS, MAX_COMPUTE_UNIT_LIMIT),
+        })
+      )
     }
     return budget
   }
@@ -894,16 +1035,22 @@ export class SynatraCore {
     }
   }
 
-  async _sendAndConfirmInstructions(instructions, { lookupTables = [] } = {}) {
-    const commitment = this.commitment || 'confirmed'
-    const { blockhash, lastValidBlockHeight } = await this.connection.getLatestBlockhash(commitment)
+  async _sendAndConfirmInstructions(
+    instructions,
+    { lookupTables = [], payerKey, wallet, blockhashInfo } = {}
+  ) {
+    const commitment = this.commitment || this.connection?.commitment || 'confirmed'
+    const feePayer = payerKey || this.userPublicKey
+    const signerWallet = wallet || this.provider?.wallet
+    const { blockhash, lastValidBlockHeight } =
+      blockhashInfo || (await this.connection.getLatestBlockhash(commitment))
     const message = new TransactionMessage({
-      payerKey: this.userPublicKey,
+      payerKey: feePayer,
       recentBlockhash: blockhash,
       instructions,
     }).compileToV0Message(lookupTables)
 
-    const signed = await this.provider.wallet.signTransaction(new VersionedTransaction(message))
+    const signed = await signerWallet.signTransaction(new VersionedTransaction(message))
     const signature = await this.connection.sendRawTransaction(signed.serialize())
     const confirmation = await this._confirmTransactionBounded(
       signature,
@@ -944,29 +1091,44 @@ export class SynatraCore {
    * @returns {Promise<string>} Transaction signature
    */
   async zap(poolId, swapInstructions, stakeAmount) {
-    this._validateWallet()
-    if (swapInstructions?.tokenLedgerInstruction) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    this._validatePoolId(poolId)
+    this._validateAmount(stakeAmount)
+    if (!swapInstructions || typeof swapInstructions !== 'object' || !swapInstructions.swapInstruction) {
+      throw new Error('Invalid Jupiter swap payload: missing swapInstruction')
+    }
+    if (swapInstructions.tokenLedgerInstruction) {
       throw new Error('Unsupported Jupiter swap payload: tokenLedgerInstruction is not supported by zap()')
     }
-    const instructions = [
+    const preInstructions = [
       ...this._composeComputeBudget(swapInstructions.computeBudgetInstructions),
       ...(swapInstructions.setupInstructions ?? []).map((i) => this._deserializeInstruction(i)),
       this._deserializeInstruction(swapInstructions.swapInstruction),
     ]
     if (swapInstructions.cleanupInstruction) {
-      instructions.push(this._deserializeInstruction(swapInstructions.cleanupInstruction))
+      preInstructions.push(this._deserializeInstruction(swapInstructions.cleanupInstruction))
     }
     if (Array.isArray(swapInstructions.otherInstructions) && swapInstructions.otherInstructions.length) {
-      instructions.push(
+      preInstructions.push(
         ...swapInstructions.otherInstructions.map((i) => this._deserializeInstruction(i))
       )
     }
-    instructions.push(await this.buildStakeInstruction(poolId, stakeAmount))
 
-    const lookupTables = await this._getAddressLookupTables(
-      swapInstructions.addressLookupTableAddresses
-    )
-    return this._sendAndConfirmInstructions(instructions, { lookupTables })
+    const commitment = this.commitment || this.connection?.commitment || 'confirmed'
+    const [stakeIx, lookupTables, blockhashInfo] = await Promise.all([
+      this.buildStakeInstruction(poolId, stakeAmount, {
+        userPublicKey: signer,
+        payerPublicKey: signer,
+      }),
+      this._getAddressLookupTables(swapInstructions.addressLookupTableAddresses),
+      this.connection.getLatestBlockhash(commitment),
+    ])
+    return this._sendAndConfirmInstructions([...preInstructions, stakeIx], {
+      lookupTables,
+      payerKey: signer,
+      wallet,
+      blockhashInfo,
+    })
   }
 
   async _fetchJson(path) {
@@ -1046,9 +1208,28 @@ export class SynatraCore {
    * @returns {Promise<Array>}
    */
   async getPools(poolIds = null, opts = {}) {
+    let normalizedWanted = null
+    if (Array.isArray(poolIds)) {
+      normalizedWanted = new Set(
+        poolIds.map((id) => {
+          this._validatePoolId(id)
+          return parseNonNegativeU64(id, 'poolId').toString(10)
+        })
+      )
+    }
     if (this.synatraApiUrl) {
       try {
-        return await this._fetchJson('/pools')
+        const apiPools = await this._fetchJson('/pools')
+        if (normalizedWanted && Array.isArray(apiPools)) {
+          return apiPools.filter(
+            (pool) =>
+              pool &&
+              pool.id !== undefined &&
+              pool.id !== null &&
+              normalizedWanted.has(parseNonNegativeU64(pool.id, 'pool.id').toString(10))
+          )
+        }
+        return apiPools
       } catch (err) {
         if (this.enableLogging) {
           console.error('Could not retrieve pool data from API:', err)
@@ -1064,6 +1245,10 @@ export class SynatraCore {
       const count = await this._fetchPoolCountFromChain()
       if (!count) return []
       ids = Array.from({ length: count }, (_, i) => i)
+    } else {
+      for (const id of ids) {
+        this._validatePoolId(id)
+      }
     }
     if (!ids.length) return []
 
@@ -1071,12 +1256,10 @@ export class SynatraCore {
     const knownMints = [
       ...new Set((opts?.knownReceiptMints || []).filter(Boolean).map((m) => String(m))),
     ]
+    const knownMintKeys = knownMints.map((m) => asPublicKey(m, 'knownReceiptMint'))
     let infos
     try {
-      infos = await this._getMultipleAccountsInfoBatched([
-        ...poolKeys,
-        ...knownMints.map((m) => new PublicKey(m)),
-      ])
+      infos = await this._getMultipleAccountsInfoBatched([...poolKeys, ...knownMintKeys])
     } catch (err) {
       if (this.enableLogging) {
         console.error('pools not readable from chain:', err)
@@ -1089,7 +1272,7 @@ export class SynatraCore {
       const info = infos[poolKeys.length + i]
       if (info) {
         try {
-          supplies.set(mint, toExactU64(unpackMint(new PublicKey(mint), info).supply))
+          supplies.set(mint, toExactU64(unpackMint(knownMintKeys[i], info).supply))
         } catch {
           // Ignore unreadable mint account.
         }
@@ -1099,6 +1282,7 @@ export class SynatraCore {
     const pools = []
     poolKeys.forEach((key, i) => {
       if (!infos[i]) return
+      if (!infos[i].owner || !infos[i].owner.equals(this.programPublicKey)) return
       try {
         pools.push({
           key,

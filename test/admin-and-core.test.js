@@ -1,7 +1,8 @@
+import * as anchor from '@coral-xyz/anchor'
 import { Keypair, PublicKey, ComputeBudgetProgram, SystemProgram, Transaction, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
 import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getPoolPda, getClaimRecordPda } from '../SynatraClient.js'
-import { BN, KeypairWallet } from '../src/core.js'
+import { SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getPda, getPoolPda, getClaimRecordPda, previewStake, previewUnstake, resolveIdl, toExactU64 } from '../SynatraClient.js'
+import { BN, KeypairWallet, U64_MAX } from '../src/core.js'
 import { SynatraAdminClient } from '../admin.js'
 
 const RPC_URL = 'https://api.mainnet-beta.solana.com'
@@ -420,7 +421,7 @@ describe('Public vs Admin Surface Separation', () => {
     })
     client.connection.sendRawTransaction = async () => 'sig-failed-6001'
     client.connection.confirmTransaction = async () => ({
-      value: { err: { InstructionError: [1, { Custom: 6001 }] } },
+      value: { err: { InstructionError: [0, { Custom: 6001 }] } },
     })
     client.connection.getTransaction = async () => {
       throw new Error("400 Bad Request: Method 'getTransaction' not allowed")
@@ -434,7 +435,7 @@ describe('Public vs Admin Surface Separation', () => {
         caught = e
       }
       expect(caught?.signature).toBe('sig-failed-6001')
-      expect(caught?.txError).toEqual({ InstructionError: [1, { Custom: 6001 }] })
+      expect(caught?.txError).toEqual({ InstructionError: [0, { Custom: 6001 }] })
       expect(caught?.failedProgramId).toBe(client.programPublicKey.toBase58())
     }
   })
@@ -477,7 +478,8 @@ describe('Public vs Admin Surface Separation', () => {
     expect(batches).toEqual([16, 2])
 
     // Plain Uint8Array without Buffer.prototype.readBigUInt64LE
-    const raw = new Uint8Array(48)
+    const raw = new Uint8Array(49)
+    raw.set([167, 232, 232, 177, 200, 108, 114, 127], 0)
     new DataView(raw.buffer).setBigUint64(40, 7n, true)
     client.connection.getAccountInfo = async () => ({
       data: raw,
@@ -534,11 +536,11 @@ describe('Public vs Admin Surface Separation', () => {
       const deserialized = client._deserializeInstruction(encodedSwap)
       expect(deserialized.data).toEqual(new Uint8Array(ix.data))
       const budget = client._composeComputeBudget([encodedLimit])
-      expect(budget).toHaveLength(2)
+      expect(budget).toHaveLength(1)
       const view = new DataView(
-        budget[1].data.buffer,
-        budget[1].data.byteOffset,
-        budget[1].data.byteLength
+        budget[0].data.buffer,
+        budget[0].data.byteOffset,
+        budget[0].data.byteLength
       )
       expect(view.getUint32(1, true)).toBe(320_000)
     } finally {
@@ -808,5 +810,400 @@ describe('Public vs Admin Surface Separation', () => {
     await expect(
       admin.buildUpdatePoolRolesInstruction(0, null, PublicKey.default, { signer })
     ).rejects.toThrow(/default public key/)
+  })
+
+  test('avoids global setProvider pollution, syncs/snapshots wallets, rethrows RPC errors, and blocks dust loss (#36)', async () => {
+    const anchorNs = { ...anchor }
+    const anchorMod = anchorNs.default || anchorNs
+    const sentinel = { sentinel: true }
+    anchorMod.setProvider(sentinel)
+
+    const kp1 = Keypair.generate()
+    const kp2 = Keypair.generate()
+    const c1 = new SynatraClient(RPC_URL, kp1, '')
+    const c2 = new SynatraClient(RPC_URL, kp2, '')
+    expect(anchorMod.getProvider()).toBe(sentinel)
+
+    // setWallet / removeWallet / setProvider synchronization
+    c1.setWallet(new KeypairWallet(kp2))
+    expect(c1.provider.publicKey.equals(kp2.publicKey)).toBe(true)
+    expect(c1.userPublicKey.equals(kp2.publicKey)).toBe(true)
+    c1.setWallet(null)
+    expect(c1.provider.publicKey).toBeUndefined()
+    expect(c1.userPublicKey).toBeUndefined()
+    c1.setWallet(new KeypairWallet(kp1))
+    expect(() => c1.setProvider(null)).toThrow(TypeError)
+    c1.setProvider({ connection: c1.connection, wallet: {} })
+    expect(c1.userPublicKey).toBeUndefined()
+
+    // Wallet-switch race protection: snapshot signer+wallet before awaits
+    const receiptToken = Keypair.generate().publicKey
+    const raceClient = new SynatraClient(RPC_URL, kp1, '')
+    const signedWith = []
+    raceClient.setWallet({
+      publicKey: kp1.publicKey,
+      signTransaction: async (tx) => {
+        signedWith.push('kp1')
+        tx.sign([kp1])
+        return tx
+      },
+    })
+    raceClient.getPool = async () => {
+      raceClient.setWallet(new KeypairWallet(kp2))
+      return {
+        id: 0,
+        stakeToken: new PublicKey(SOL_MINT),
+        receiptToken,
+        stakeRate: 100_000,
+        unstakeRate: 100_000,
+        nonce: 0,
+      }
+    }
+    raceClient.connection.getBalance = async () => 10_000_000
+    raceClient.connection.getLatestBlockhash = async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 100,
+    })
+    raceClient.connection.sendRawTransaction = async () => 'sig-race-ok'
+    raceClient.connection.confirmTransaction = async () => ({ value: { err: null } })
+    expect(await raceClient.stake(0, 1000)).toBe('sig-race-ok')
+    expect(signedWith).toEqual(['kp1'])
+
+    // RPC error propagation vs Account does not exist, plus non-mutating getPool
+    const rawPool = {
+      id: new BN(0),
+      manager: PublicKey.default,
+      oracle: PublicKey.default,
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      stakeRate: new BN(198_290),
+      unstakeRate: new BN(100_000),
+      receiptMaxSupply: new BN(1_000_000),
+      nonce: new BN(0),
+    }
+    c2.program.account.pool.fetch = async () => rawPool
+    const fetched = await c2.getPool(0)
+    expect(fetched.id).toBe(0)
+    expect(BN.isBN(rawPool.id)).toBe(true)
+
+    c2.program.account.pool.fetch = async () => {
+      throw new Error('Account does not exist 2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg')
+    }
+    expect(await c2.getPool(0)).toBeNull()
+    c2.program.account.pool.fetch = async () => {
+      throw new Error('429 Too Many Requests')
+    }
+    await expect(c2.getPool(0)).rejects.toThrow('429 Too Many Requests')
+
+    c2.program.account.claimRecord.fetch = async () => {
+      throw new Error('Account does not exist or has no data abc')
+    }
+    expect(await c2.getClaimRecord(0, 0)).toBeNull()
+    c2.program.account.claimRecord.fetch = async () => {
+      throw new Error('503 Service Unavailable')
+    }
+    await expect(c2.getClaimRecord(0, 0)).rejects.toThrow('503 Service Unavailable')
+
+    const admin = new SynatraAdminClient(RPC_URL, null, '')
+    admin.getPool = async () => ({ stakeToken: Keypair.generate().publicKey, receiptToken })
+    admin.connection.getTokenAccountBalance = async () => {
+      throw new Error('429 Too Many Requests')
+    }
+    await expect(admin.getPoolBalance(1)).rejects.toThrow('429 Too Many Requests')
+    admin.connection.getTokenAccountBalance = async () => {
+      throw new Error('could not find account')
+    }
+    expect(await admin.getPoolBalance(1)).toBe(0)
+
+    // Dust zero-mint & zero-payout rejection while preview helpers still return 0n
+    expect(previewStake(1, 100_001)).toBe(0n)
+    expect(previewUnstake(1, 50_000)).toBe(0n)
+    await expect(
+      c2.buildStakeInstruction(0, 1, {
+        userPublicKey: kp1.publicKey,
+        pool: { stakeToken: new PublicKey(SOL_MINT), receiptToken, stakeRate: 198_290 },
+      })
+    ).rejects.toThrow(/rounds down to 0/)
+    await expect(
+      c2.buildUnstakeInstruction(0, 1, {
+        userPublicKey: kp1.publicKey,
+        pool: { stakeToken: new PublicKey(SOL_MINT), receiptToken, unstakeRate: 50_000, nonce: 0 },
+      })
+    ).rejects.toThrow(/rounds down to 0/)
+  })
+
+  test('SynatraAdminClient uses blockheight confirmation, custom providers, single-read fulfill, and parallel token fulfill (#38)', async () => {
+    const admin = new SynatraAdminClient(RPC_URL, null, '')
+    const signer = Keypair.generate()
+    const stakeToken = Keypair.generate().publicKey
+    const receiptToken = Keypair.generate().publicKey
+    const claimer = Keypair.generate().publicKey
+
+    let confirmedWithStrategy = false
+    admin.setProvider({
+      connection: {
+        commitment: 'confirmed',
+        getLatestBlockhash: async () => ({
+          blockhash: Keypair.generate().publicKey.toBase58(),
+          lastValidBlockHeight: 777,
+        }),
+        sendRawTransaction: async () => 'sig-admin-create',
+        confirmTransaction: async (strategy) => {
+          confirmedWithStrategy = strategy.lastValidBlockHeight === 777
+          return { value: { err: null } }
+        },
+        getTransaction: async () => {
+          throw new Error('400 Bad Request')
+        },
+      },
+      publicKey: signer.publicKey,
+      wallet: new KeypairWallet(signer),
+    })
+
+    const createSig = await admin.createPool({
+      poolId: 2,
+      manager: signer.publicKey,
+      oracle: signer.publicKey,
+      stakeToken,
+      receiptToken,
+      stakeRate: 100_000,
+      unstakeRate: 100_000,
+      receiptMaxSupply: 1_000_000,
+    })
+    expect(createSig).toBe('sig-admin-create')
+    expect(confirmedWithStrategy).toBe(true)
+
+    // fulfill() fetches getPool only once for SPL pool
+    let poolCalls = 0
+    admin.getPool = async () => {
+      poolCalls += 1
+      return { id: 1, stakeToken, receiptToken, nonce: 5 }
+    }
+    admin.getClaimRecord = async () => ({ poolId: 1, nonce: 5, claimer, fulfilled: false })
+    admin.connection.sendRawTransaction = async () => 'sig-admin-fulfill'
+    expect(await admin.fulfill(1, 5)).toBe('sig-admin-fulfill')
+    expect(poolCalls).toBe(1)
+
+    // buildFulfillTokenInstruction resolves missing pool and claimRecord concurrently
+    const order = []
+    let releasePool
+    admin.getPool = () =>
+      new Promise((resolve) => {
+        order.push('pool:start')
+        releasePool = () => resolve({ id: 1, stakeToken, receiptToken })
+      })
+    admin.getClaimRecord = async () => {
+      order.push('claim:start')
+      return { poolId: 1, nonce: 5, claimer, fulfilled: false }
+    }
+    const ixPromise = admin.buildFulfillTokenInstruction(1, 5, { signer: signer.publicKey })
+    await Promise.resolve()
+    expect(order).toEqual(['pool:start', 'claim:start'])
+    releasePool()
+    const ix = await ixPromise
+    expect(ix.keys).toHaveLength(10)
+  })
+
+  test('hardens zap() parallelism/CU/ALT, pool discovery, Global check, validation, and getWithdrawableSol (#40)', async () => {
+    const user = Keypair.generate()
+    const receiptToken = Keypair.generate().publicKey
+    const client = new SynatraClient(RPC_URL, user, '', 0)
+
+    // Non-ComputeBudget instruction starting with byte 3 passes through untouched; Jupiter CU price preserved when priorityFee === 0; default CU limit added
+    const swapIx = SystemProgram.transfer({ fromPubkey: user.publicKey, toPubkey: user.publicKey, lamports: 1 })
+    const customByte3Ix = {
+      programId: SystemProgram.programId.toBase58(),
+      accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: false, isWritable: false }],
+      data: Buffer.from([3, 1, 2, 3, 4]).toString('base64'),
+    }
+    const jupPriceIx = ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4321 })
+    const composed = client._composeComputeBudget([
+      customByte3Ix,
+      {
+        programId: jupPriceIx.programId.toBase58(),
+        accounts: [],
+        data: Buffer.from(jupPriceIx.data).toString('base64'),
+      },
+    ])
+    expect(composed.some((ix) => ix.programId.equals(SystemProgram.programId) && ix.data[0] === 3)).toBe(true)
+    expect(composed.some((ix) => ix.programId.equals(ComputeBudgetProgram.programId) && ix.data[0] === 3)).toBe(true)
+    expect(composed.some((ix) => ix.programId.equals(ComputeBudgetProgram.programId) && ix.data[0] === 2)).toBe(true)
+
+    // Rejects non-ALT owner
+    const altKey = Keypair.generate().publicKey.toBase58()
+    client.connection.getMultipleAccountsInfo = async () => [
+      { data: Buffer.alloc(64), owner: SystemProgram.programId, lamports: 1, executable: false },
+    ]
+    await expect(client._getAddressLookupTables([altKey])).rejects.toThrow(/owner/)
+
+    // zap validates swapInstruction up front before RPC and executes 3 independent calls in parallel
+    await expect(client.zap(0, {}, 1000)).rejects.toThrow(/missing swapInstruction/)
+    const started = []
+    let releaseStake
+    client.getPool = () =>
+      new Promise((resolve) => {
+        started.push('pool')
+        releaseStake = () =>
+          resolve({ id: 0, stakeToken: new PublicKey(SOL_MINT), receiptToken, nonce: 0 })
+      })
+    client.connection.getMultipleAccountsInfo = async () => {
+      started.push('alt')
+      return []
+    }
+    client.connection.getLatestBlockhash = async () => {
+      started.push('blockhash')
+      return { blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 100 }
+    }
+    let sentTxCount = 0
+    client.connection.sendRawTransaction = async (raw) => {
+      sentTxCount += 1
+      return `sig-zap-${raw.length > 0}`
+    }
+    client.connection.confirmTransaction = async () => ({ value: { err: null } })
+    const zapPromise = client.zap(
+      0,
+      {
+        swapInstruction: {
+          programId: swapIx.programId.toBase58(),
+          accounts: swapIx.keys.map((k) => ({ ...k, pubkey: k.pubkey.toBase58() })),
+          data: Buffer.from(swapIx.data).toString('base64'),
+        },
+        addressLookupTableAddresses: [],
+      },
+      1000
+    )
+    await Promise.resolve()
+    expect(started).toContain('pool')
+    expect(started).toContain('blockhash')
+    releaseStake()
+    expect(await zapPromise).toBe('sig-zap-true')
+    expect(sentTxCount).toBe(1)
+
+    // stake() skips no-op priority fee when 0 and adds it when > 0
+    let seenIxCounts = []
+    client.getPool = async () => ({
+      id: 0,
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      nonce: 0,
+    })
+    client.connection.getBalance = async () => 10_000_000
+    client._sendAndConfirmInstructions = async (ixs) => {
+      seenIxCounts.push(ixs.length)
+      return 'sig-ok'
+    }
+    await client.stake(0, 1000)
+    client.setPriorityFee(500)
+    await client.stake(0, 1000)
+    expect(seenIxCounts).toEqual([1, 2])
+
+    // getPools filters API response when poolIds is specified
+    const apiClient = new SynatraClient(RPC_URL, null, 'https://api.example')
+    const origFetch = globalThis.fetch
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ id: 0 }, { id: 1 }, { id: 5 }],
+    })
+    try {
+      expect(await apiClient.getPools([5, 0])).toEqual([{ id: 0 }, { id: 5 }])
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
+    // _fetchPoolCountFromChain rejects wrong owner, <49B, and wrong discriminator
+    const badGlobalClient = new SynatraClient(RPC_URL, null, '')
+    badGlobalClient.connection.getAccountInfo = async () => ({
+      data: new Uint8Array(49),
+      owner: SystemProgram.programId,
+      lamports: 1,
+      executable: false,
+    })
+    await expect(badGlobalClient._fetchPoolCountFromChain()).rejects.toThrow(/owner/)
+    badGlobalClient.connection.getAccountInfo = async () => ({
+      data: new Uint8Array(48),
+      owner: badGlobalClient.programPublicKey,
+      lamports: 1,
+      executable: false,
+    })
+    await expect(badGlobalClient._fetchPoolCountFromChain()).rejects.toThrow(/Truncated/)
+    badGlobalClient.connection.getAccountInfo = async () => ({
+      data: new Uint8Array(49),
+      owner: badGlobalClient.programPublicKey,
+      lamports: 1,
+      executable: false,
+    })
+    await expect(badGlobalClient._fetchPoolCountFromChain()).rejects.toThrow(/discriminator/)
+
+    // toExactU64, _validatePoolId lossless u64 round-trip, resolveIdl, getPda, priorityFee, getSignatureSlot opts
+    expect(() => toExactU64(-1)).toThrow(RangeError)
+    expect(() => toExactU64(1n << 64n)).toThrow(RangeError)
+    expect(() => toExactU64('0x10')).toThrow(RangeError)
+    expect(() => toExactU64(1e21)).toThrow(RangeError)
+    expect(() => toExactU64(NaN)).toThrow(RangeError)
+    expect(() => client._validatePoolId(1e21)).toThrow(/Invalid pool ID/)
+    expect(() => client._validatePoolId('9007199254740993')).not.toThrow()
+    expect(() => getPoolPda(client.programPublicKey, '9007199254740993')).not.toThrow()
+    expect(() => getPda(client.programPublicKey, undefined)).toThrow(TypeError)
+    expect(() => resolveIdl({ surface: 'toString' })).toThrow(/Invalid IDL surface/)
+    expect(() => resolveIdl({ programAddress: '' })).toThrow(/Missing programAddress/)
+    expect(() => client.setPriorityFee(-1)).toThrow(RangeError)
+
+    let capturedStatusOpts
+    client.connection.getSignatureStatus = async (_sig, opts) => {
+      capturedStatusOpts = opts
+      return { value: { slot: 99 } }
+    }
+    expect(await client.getSignatureSlot('sig', { searchTransactionHistory: true })).toBe(99)
+    expect(capturedStatusOpts).toEqual({ searchTransactionHistory: true })
+
+    // admin.getWithdrawableSol rejects non-program owner, non-SOL pool, and uses exact BigInt math
+    const admin = new SynatraAdminClient(RPC_URL, null, '')
+    admin.connection.getAccountInfo = async () => ({
+      data: Buffer.alloc(0),
+      owner: SystemProgram.programId,
+      lamports: 1_000_000_000,
+      executable: false,
+    })
+    await expect(admin.getWithdrawableSol(999)).rejects.toThrow(/owner/)
+
+    const splPoolData = await admin.program.coder.accounts.encode('pool', {
+      id: new BN(1),
+      manager: PublicKey.default,
+      oracle: PublicKey.default,
+      stakeToken: Keypair.generate().publicKey,
+      receiptToken,
+      stakeRate: new BN(100_000),
+      unstakeRate: new BN(100_000),
+      receiptMaxSupply: new BN(1_000_000),
+      nonce: new BN(0),
+    })
+    admin.connection.getAccountInfo = async () => ({
+      data: splPoolData,
+      owner: admin.programPublicKey,
+      lamports: 1_000_000_000,
+      executable: false,
+    })
+    await expect(admin.getWithdrawableSol(1)).rejects.toThrow(/native SOL/)
+
+    const solPoolData = await admin.program.coder.accounts.encode('pool', {
+      id: new BN(0),
+      manager: PublicKey.default,
+      oracle: PublicKey.default,
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      stakeRate: new BN(100_000),
+      unstakeRate: new BN(100_000),
+      receiptMaxSupply: new BN(1_000_000),
+      nonce: new BN(0),
+    })
+    admin.connection.getAccountInfo = async () => ({
+      data: solPoolData,
+      owner: admin.programPublicKey,
+      lamports: 9_007_199_254_741_993n,
+      executable: false,
+    })
+    admin.connection.getMinimumBalanceForRentExemption = async () => 1000
+    expect(await admin.getWithdrawableSol(0)).toBe('9007199254740993')
   })
 })
