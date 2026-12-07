@@ -176,10 +176,18 @@ describe('Synatra MCP server (read-only + opt-in unsigned build)', () => {
         },
       },
     })
+    await expect(
+      runtime.callTool('build_stake_tx', {
+        pool: 0,
+        wallet: wallet.toBase58(),
+        amount: '1',
+        simulate: false,
+      })
+    ).rejects.toThrow(/rounds down to 0/)
     const built = await runtime.callTool('build_stake_tx', {
       pool: 0,
       wallet: wallet.toBase58(),
-      amount: '1',
+      amount: '1000000',
       simulate: false,
     })
     const sim = await runtime.callTool('simulate_tx', {
