@@ -67,6 +67,10 @@ export interface BuildInstructionOptions {
   pool?: PoolLike;
 }
 
+export interface ZapOptions {
+  allowedProgramIds?: ReadonlyArray<PublicKey | string> | ReadonlySet<PublicKey | string>;
+}
+
 export interface PoolAccount {
   id: U64;
   manager: PublicKey;
@@ -88,6 +92,7 @@ export interface ClaimRecordAccount {
   fulfilled: boolean;
 }
 
+export declare const JUPITER_V6_ALLOWED_PROGRAMS: readonly string[];
 export declare const RATE_SCALE: number;
 export declare const SOLANA_TOKEN_ADDRESS: string;
 export declare const SYNATRA_API_URL: string;
@@ -155,5 +160,5 @@ export declare class SynatraClient {
   buildUnstakeInstruction(poolId: U64Input, receiptAmount: U64Input, opts?: BuildInstructionOptions): Promise<TransactionInstruction>;
   stake(poolId: U64Input, amount: U64Input): Promise<string>;
   unstake(poolId: U64Input, receiptAmount: U64Input): Promise<string>;
-  zap(poolId: U64Input, swapInstructions: Record<string, unknown>, stakeAmount: U64Input): Promise<string>;
+  zap(poolId: U64Input, swapInstructions: Record<string, unknown>, stakeAmount: U64Input, opts?: ZapOptions): Promise<string>;
 }

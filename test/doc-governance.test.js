@@ -168,4 +168,21 @@ describe('Doc governance & repo invariants', () => {
       expect(readUtf8(rel)).not.toMatch(forbiddenPattern)
     }
   })
+
+  test('@coral-xyz/anchor runtime imports stay isolated strictly to src/core.js (#53)', () => {
+    const jsFiles = walkFiles(ROOT, { stopAtSubmodules: true }).filter(
+      (rel) =>
+        /\.(?:[cm]?js)$/.test(rel) &&
+        !rel.startsWith('test/') &&
+        !rel.startsWith('python/') &&
+        !rel.startsWith('rust/')
+    )
+    const runtimeImportRe =
+      /(?:^|\n)\s*import\s+(?!type\b)[^;\n]*['"]@coral-xyz\/anchor['"]|require\(\s*['"]@coral-xyz\/anchor['"]\s*\)/
+    const importers = jsFiles.filter((rel) => runtimeImportRe.test(readUtf8(rel)))
+    expect(importers).toEqual(['src/core.js'])
+    expect(readUtf8('admin.js')).not.toContain('@coral-xyz/anchor')
+    expect(readUtf8('SynatraClient.js')).not.toContain('@coral-xyz/anchor')
+    expect(readUtf8('api.js')).not.toContain('@coral-xyz/anchor')
+  })
 })

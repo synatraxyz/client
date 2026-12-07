@@ -1,12 +1,14 @@
-import { web3 } from '@coral-xyz/anchor'
 import { ADMIN_IDLS } from './src/idls-admin.js'
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  JUPITER_V6_ALLOWED_PROGRAMS,
+  PublicKey,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
   SYNATRA_PROGRAM_ADDRESS,
   SynatraCore,
+  SystemProgram,
   TOKEN_PROGRAM_ID,
   asPublicKey,
   getAta,
@@ -23,10 +25,9 @@ import {
   toSafeU64,
 } from './src/core.js'
 
-const { PublicKey, SystemProgram } = web3
-
 export { resolveIdl } from './src/resolve-idl.js'
 export {
+  JUPITER_V6_ALLOWED_PROGRAMS,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,

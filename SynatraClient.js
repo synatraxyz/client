@@ -1,5 +1,6 @@
 import { PUBLIC_IDLS } from './src/idls-public.js'
 import {
+  JUPITER_V6_ALLOWED_PROGRAMS,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
@@ -17,6 +18,7 @@ import {
 
 export { resolveIdl } from './src/resolve-idl.js'
 export {
+  JUPITER_V6_ALLOWED_PROGRAMS,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,

@@ -10,7 +10,7 @@ import {
   TOKEN_PROGRAM_ID as SPL_TOKEN_PROGRAM_ID,
   unpackMint,
 } from '@solana/spl-token'
-import { SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getPda, getPoolPda, getClaimRecordPda, previewStake, previewUnstake, resolveIdl, toExactU64 } from '../SynatraClient.js'
+import { JUPITER_V6_ALLOWED_PROGRAMS, SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getAta, getPda, getPoolPda, getClaimRecordPda, previewStake, previewUnstake, resolveIdl, toExactU64 } from '../SynatraClient.js'
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID as CORE_ASSOCIATED_TOKEN_PROGRAM_ID,
   BN,
@@ -18,10 +18,11 @@ import {
   SPL_MINT_SIZE,
   TOKEN_PROGRAM_ID as CORE_TOKEN_PROGRAM_ID,
   U64_MAX,
+  asPublicKey,
   fetchSplMint,
   parseSplMintAccount,
 } from '../src/core.js'
-import { SynatraAdminClient } from '../admin.js'
+import { JUPITER_V6_ALLOWED_PROGRAMS as ADMIN_JUPITER_V6_ALLOWED_PROGRAMS, SynatraAdminClient } from '../admin.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -1511,5 +1512,361 @@ describe('Public vs Admin Surface Separation', () => {
       100_000
     )
     expect(zapSig).toBe('sig-pub-ok')
+  })
+})
+
+describe('Security Hardening: asPublicKey (#51) and zap() (#52)', () => {
+  test('asPublicKey, getPda, getAta, and _getAddressLookupTables reject numbers, non-string types, and invalid Base58 (#51)', async () => {
+    const valid = Keypair.generate().publicKey
+    const minLenKey = '1'.repeat(32)
+    const maxLenKey = 'JEKNVnkbo3jma5nREBBJCDoXFVeKkD56V3xKrvRmWxFG' // 44 chars (all 0xff bytes)
+    expect(maxLenKey).toHaveLength(44)
+
+    expect(asPublicKey(valid)).toBe(valid)
+    expect(asPublicKey(valid.toBase58()).equals(valid)).toBe(true)
+    expect(asPublicKey(minLenKey).equals(PublicKey.default)).toBe(true)
+    expect(asPublicKey(maxLenKey).toBase58()).toBe(maxLenKey)
+
+    for (const missing of [null, undefined, '']) {
+      expect(() => asPublicKey(missing, 'destination')).toThrow(/Missing destination/)
+    }
+
+    for (const nonKey of [
+      0,
+      1_000_000,
+      -1,
+      1.5,
+      NaN,
+      Infinity,
+      true,
+      false,
+      0n,
+      1n,
+      [],
+      new Array(32).fill(1),
+      new Uint8Array(32),
+      Buffer.alloc(32),
+      {},
+      { pubkey: valid.toBase58() },
+      { toBytes: () => new Uint8Array(31) },
+      { toBytes: () => Array.from(valid.toBytes()) },
+    ]) {
+      expect(() => asPublicKey(nonKey, 'destination')).toThrow(TypeError)
+    }
+
+    expect(() =>
+      asPublicKey(
+        {
+          toBytes: () => valid.toBytes(),
+          toBase58: () => Keypair.generate().publicKey.toBase58(),
+        },
+        'destination'
+      )
+    ).toThrow(/does not match toBytes/)
+
+    const dualBundleWithBase58 = {
+      toBytes: () => new Uint8Array(valid.toBytes()),
+      toBase58: () => valid.toBase58(),
+    }
+    const dualBundleBytesOnly = {
+      toBytes: () => new Uint8Array(valid.toBytes()),
+    }
+    expect(asPublicKey(dualBundleWithBase58, 'dual').equals(valid)).toBe(true)
+    expect(asPublicKey(dualBundleBytesOnly, 'dual').equals(valid)).toBe(true)
+    expect(getPda(dualBundleBytesOnly, 'global').equals(getPda(valid, 'global'))).toBe(true)
+    expect(getAta(dualBundleBytesOnly, valid).equals(getAta(valid, valid))).toBe(true)
+
+    for (const badStr of [
+      '1'.repeat(31),
+      '1'.repeat(45),
+      '0' + '1'.repeat(32),
+      'O' + '1'.repeat(32),
+      'I' + '1'.repeat(32),
+      'l' + '1'.repeat(32),
+      ` ${valid.toBase58()}`,
+      `${valid.toBase58()} `,
+    ]) {
+      expect(() => asPublicKey(badStr, 'destination')).toThrow(/Invalid destination/)
+    }
+    expect(() => asPublicKey('z'.repeat(44), 'destination')).toThrow(/Invalid public key input/)
+
+    const huge = '1'.repeat(100_000)
+    const t0 = Date.now()
+    expect(() => asPublicKey(huge, 'destination')).toThrow(/32-44/)
+    expect(Date.now() - t0).toBeLessThan(100)
+
+    expect(() => getPda(1_000_000, 'global')).toThrow(TypeError)
+    expect(() => getAta(1_000_000, valid)).toThrow(TypeError)
+    expect(() => getAta(valid, 1_000_000)).toThrow(TypeError)
+    expect(() => getAta('1'.repeat(45), valid)).toThrow(/32-44/)
+
+    const admin = new SynatraAdminClient(RPC_URL, null, '')
+    await expect(admin.buildWithdrawSolInstruction(0, 1000, 1_000_000, { signer: valid })).rejects.toThrow(
+      TypeError
+    )
+
+    const client = new SynatraClient(RPC_URL, null, '')
+    await expect(client._getAddressLookupTables([1_000_000])).rejects.toThrow(TypeError)
+    await expect(client._getAddressLookupTables('not-an-array')).rejects.toThrow(TypeError)
+    await expect(client.getPools([0], { knownReceiptMints: [0] })).rejects.toThrow(TypeError)
+    await expect(client.getPools([0], { knownReceiptMints: ['1'.repeat(45)] })).rejects.toThrow(/32-44/)
+
+    client.connection.getAccountInfo = async () => null
+    await expect(client.getCurrentSupply(dualBundleBytesOnly)).rejects.toThrow(/Mint account not found/)
+  })
+
+  test('_deserializeInstruction and zap() enforce structural, canonical base64, self-program, foreign-signer, and allowedProgramIds checks (#52)', async () => {
+    const user = Keypair.generate()
+    const foreign = Keypair.generate()
+    const receiptToken = Keypair.generate().publicKey
+    const routerProgram = Keypair.generate().publicKey
+    const client = new SynatraClient(RPC_URL, user, '')
+    client.getPool = async () => ({
+      id: 0,
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      nonce: 0,
+    })
+    client.connection.getLatestBlockhash = async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 100,
+    })
+    let sentCount = 0
+    client.connection.sendRawTransaction = async () => {
+      sentCount += 1
+      return 'sig-hardened-zap'
+    }
+    client.connection.confirmTransaction = async () => ({ value: { err: null } })
+
+    const encodeIx = (ix) => ({
+      programId: ix.programId.toBase58(),
+      accounts: ix.keys.map((k) => ({
+        pubkey: k.pubkey.toBase58(),
+        isSigner: k.isSigner,
+        isWritable: k.isWritable,
+      })),
+      data: Buffer.from(ix.data).toString('base64'),
+    })
+
+    const validSwapIx = {
+      programId: SystemProgram.programId.toBase58(),
+      accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: true, isWritable: true }],
+      data: Buffer.from([1, 2, 3, 4]).toString('base64'),
+    }
+
+    // 1. Structural & canonical base64 checks in _deserializeInstruction
+    for (const badIx of [null, undefined, 'ix', 123, []]) {
+      expect(() => client._deserializeInstruction(badIx)).toThrow(TypeError)
+    }
+    expect(() =>
+      client._deserializeInstruction({ programId: 123, accounts: [], data: '' })
+    ).toThrow(TypeError)
+    expect(() =>
+      client._deserializeInstruction({ programId: SystemProgram.programId.toBase58(), accounts: 'bad', data: '' })
+    ).toThrow(TypeError)
+    expect(() =>
+      client._deserializeInstruction({
+        programId: SystemProgram.programId.toBase58(),
+        accounts: [null],
+        data: '',
+      })
+    ).toThrow(TypeError)
+    expect(() =>
+      client._deserializeInstruction({
+        programId: SystemProgram.programId.toBase58(),
+        accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: 'false', isWritable: true }],
+        data: '',
+      })
+    ).toThrow(TypeError)
+    expect(() =>
+      client._deserializeInstruction({
+        programId: SystemProgram.programId.toBase58(),
+        accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: false, isWritable: 1 }],
+        data: '',
+      })
+    ).toThrow(TypeError)
+    expect(() =>
+      client._deserializeInstruction({
+        programId: SystemProgram.programId.toBase58(),
+        accounts: [{ pubkey: 1_000_000, isSigner: false, isWritable: false }],
+        data: '',
+      })
+    ).toThrow(TypeError)
+
+    for (const badBase64 of ['!!!', 'AA', 'AB==', 'AAB=', 'AAAA\n', 'AAAA ']) {
+      expect(() =>
+        client._deserializeInstruction({
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [],
+          data: badBase64,
+        })
+      ).toThrow(/canonical base64/)
+    }
+
+    const emptyDataIx = client._deserializeInstruction({
+      programId: SystemProgram.programId.toBase58(),
+      accounts: [],
+      data: '',
+    })
+    expect(emptyDataIx.data).toEqual(new Uint8Array(0))
+
+    // Without global Buffer: canonical valid succeeds and non-canonical rejects
+    const originalBuffer = globalThis.Buffer
+    globalThis.Buffer = undefined
+    try {
+      expect(client._deserializeInstruction(validSwapIx).data).toEqual(new Uint8Array([1, 2, 3, 4]))
+      expect(() =>
+        client._deserializeInstruction({
+          programId: SystemProgram.programId.toBase58(),
+          accounts: [],
+          data: 'AB==',
+        })
+      ).toThrow(/canonical base64/)
+    } finally {
+      globalThis.Buffer = originalBuffer
+    }
+
+    // 2. Payload shape validation before RPC calls
+    let getPoolCalled = false
+    const origGetPool = client.getPool
+    client.getPool = async (...args) => {
+      getPoolCalled = true
+      return origGetPool(...args)
+    }
+    await expect(
+      client.zap(
+        0,
+        {
+          swapInstruction: validSwapIx,
+          addressLookupTableAddresses: [1_000_000],
+        },
+        1000
+      )
+    ).rejects.toThrow(TypeError)
+    expect(getPoolCalled).toBe(false)
+    await expect(client.zap(0, [], 1000)).rejects.toThrow(/missing swapInstruction/)
+    await expect(client.zap(0, validSwapIx, 1000)).rejects.toThrow(/missing swapInstruction/)
+    await expect(
+      client.zap(0, { swapInstruction: validSwapIx, setupInstructions: 'bad' }, 1000)
+    ).rejects.toThrow(TypeError)
+    await expect(
+      client.zap(0, { swapInstruction: validSwapIx, otherInstructions: 'bad' }, 1000)
+    ).rejects.toThrow(TypeError)
+    await expect(
+      client.zap(0, { swapInstruction: validSwapIx, computeBudgetInstructions: 'bad' }, 1000)
+    ).rejects.toThrow(TypeError)
+    await expect(client.zap(0, { swapInstruction: validSwapIx }, 1000, 'bad-opts')).rejects.toThrow(TypeError)
+    await expect(
+      client.zap(0, { swapInstruction: validSwapIx }, 1000, { allowedProgramIds: null })
+    ).rejects.toThrow(TypeError)
+
+    // 3. Reject self-program (this.programPublicKey) across all 5 instruction slots even if listed in allowedProgramIds
+    const selfIx = {
+      programId: client.programPublicKey.toBase58(),
+      accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: true, isWritable: false }],
+      data: 'AA==',
+    }
+    for (const payload of [
+      { computeBudgetInstructions: [selfIx], swapInstruction: validSwapIx },
+      { setupInstructions: [selfIx], swapInstruction: validSwapIx },
+      { swapInstruction: selfIx },
+      { swapInstruction: validSwapIx, cleanupInstruction: selfIx },
+      { swapInstruction: validSwapIx, otherInstructions: [selfIx] },
+    ]) {
+      await expect(
+        client.zap(0, payload, 1000, {
+          allowedProgramIds: [client.programPublicKey, SystemProgram.programId],
+        })
+      ).rejects.toThrow(/cannot target Synatra program/)
+    }
+
+    // 4. Reject foreign-signer instructions across all 5 slots (including overridden ComputeBudget price ix)
+    const foreignSignerIx = {
+      programId: SystemProgram.programId.toBase58(),
+      accounts: [{ pubkey: foreign.publicKey.toBase58(), isSigner: true, isWritable: false }],
+      data: 'AA==',
+    }
+    const foreignPriceIx = {
+      programId: ComputeBudgetProgram.programId.toBase58(),
+      accounts: [{ pubkey: foreign.publicKey.toBase58(), isSigner: true, isWritable: false }],
+      data: Buffer.from(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }).data).toString('base64'),
+    }
+    client.setPriorityFee(1000)
+    for (const payload of [
+      { computeBudgetInstructions: [foreignPriceIx], swapInstruction: validSwapIx },
+      { setupInstructions: [foreignSignerIx], swapInstruction: validSwapIx },
+      { swapInstruction: foreignSignerIx },
+      { swapInstruction: validSwapIx, cleanupInstruction: foreignSignerIx },
+      { swapInstruction: validSwapIx, otherInstructions: [foreignSignerIx] },
+    ]) {
+      await expect(client.zap(0, payload, 1000)).rejects.toThrow(/foreign signer/)
+    }
+    client.setPriorityFee(0)
+
+    // 5. JUPITER_V6_ALLOWED_PROGRAMS constant & opt-in allowedProgramIds enforcement
+    expect(Object.isFrozen(JUPITER_V6_ALLOWED_PROGRAMS)).toBe(true)
+    expect(ADMIN_JUPITER_V6_ALLOWED_PROGRAMS).toEqual(JUPITER_V6_ALLOWED_PROGRAMS)
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).toContain('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4')
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).toContain(CORE_TOKEN_PROGRAM_ID.toBase58())
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).toContain('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).toContain(CORE_ASSOCIATED_TOKEN_PROGRAM_ID.toBase58())
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).toContain(ComputeBudgetProgram.programId.toBase58())
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).toContain(SystemProgram.programId.toBase58())
+    expect(JUPITER_V6_ALLOWED_PROGRAMS).not.toContain(SYNATRA_PROGRAM_ADDRESS)
+
+    const customRouterIx = {
+      programId: routerProgram.toBase58(),
+      accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: true, isWritable: false }],
+      data: 'AQID',
+    }
+    const jupiterSwapIx = {
+      programId: 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4',
+      accounts: [{ pubkey: user.publicKey.toBase58(), isSigner: true, isWritable: false }],
+      data: 'AQID',
+    }
+
+    // Default (no opts) allows custom router programs (2.x non-breaking)
+    await expect(client.zap(0, { swapInstruction: customRouterIx }, 1000)).resolves.toBe(
+      'sig-hardened-zap'
+    )
+
+    // With JUPITER_V6_ALLOWED_PROGRAMS, custom router fails while Jupiter v6 passes
+    await expect(
+      client.zap(0, { swapInstruction: customRouterIx }, 1000, {
+        allowedProgramIds: JUPITER_V6_ALLOWED_PROGRAMS,
+      })
+    ).rejects.toThrow(/allowedProgramIds/)
+    await expect(
+      client.zap(
+        0,
+        {
+          computeBudgetInstructions: [encodeIx(ComputeBudgetProgram.setComputeUnitLimit({ units: 120_000 }))],
+          setupInstructions: [validSwapIx],
+          swapInstruction: jupiterSwapIx,
+        },
+        1000,
+        { allowedProgramIds: JUPITER_V6_ALLOWED_PROGRAMS }
+      )
+    ).resolves.toBe('sig-hardened-zap')
+
+    // Custom allowlist without ComputeBudgetProgram still allows SDK-synthesized default CU limit,
+    // while blocking unapproved router instructions inside computeBudgetInstructions
+    await expect(
+      client.zap(0, { swapInstruction: customRouterIx }, 1000, {
+        allowedProgramIds: new Set([routerProgram]),
+      })
+    ).resolves.toBe('sig-hardened-zap')
+    await expect(
+      client.zap(
+        0,
+        {
+          computeBudgetInstructions: [validSwapIx],
+          swapInstruction: customRouterIx,
+        },
+        1000,
+        { allowedProgramIds: [routerProgram] }
+      )
+    ).rejects.toThrow(/allowedProgramIds/)
+    expect(sentCount).toBe(3)
   })
 })

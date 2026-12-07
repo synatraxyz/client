@@ -45,11 +45,13 @@ export function runTypecheck() {
     const fixture = `import type { Wallet } from '@coral-xyz/anchor';
 import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
 import {
+  JUPITER_V6_ALLOWED_PROGRAMS,
   SynatraClient,
   type PoolAccount,
   type PoolLike,
   type U64,
   type WalletLike,
+  type ZapOptions,
   getPoolPda,
 } from 'synatra-client';
 import { SynatraAdminClient } from 'synatra-client/admin';
@@ -101,6 +103,11 @@ async function checkConsumer(
     void fullPoolCheck;
   }
   await client.buildStakeInstruction(0n, '1000000', { pool: partialPool });
+  const zapOpts: ZapOptions = { allowedProgramIds: JUPITER_V6_ALLOWED_PROGRAMS };
+  void zapOpts;
+  await client.zap(0, {}, 1000);
+  await client.zap(0, {}, 1000, { allowedProgramIds: JUPITER_V6_ALLOWED_PROGRAMS });
+  await client.zap(0, {}, 1000, { allowedProgramIds: new Set([pk, JUPITER_V6_ALLOWED_PROGRAMS[0]]) });
   await client.getTransactions(pk);
   await client.getSignatureSlot('sig', { searchTransactionHistory: true });
   getPoolPda(pk, 1n);
