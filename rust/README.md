@@ -30,7 +30,9 @@ let ix = unstake(&user, 1, &pool.receipt_token, pool.nonce, expected_receipt)?;
 // onto solana_program::instruction::Instruction.
 ```
 
-Target undeployed `main` builds or devnet with `ClientConfig`:
+Target undeployed `main` builds or devnet explicitly with `ClientConfig` (`ClientConfig` intentionally
+has no `Default` implementation; pick `ClientConfig::deployed()`, `ClientConfig::latest()`, or
+`ClientConfig::new(...)`):
 
 ```rust
 use synatra_client::{unstake_with_config, ClientConfig, IdlTarget, Pubkey};
@@ -61,13 +63,15 @@ let ix = admin::update_pool_roles(&admin_pk, 0, None, Some(new_oracle))?;
 An unstake does not pay out at once: it opens a claim record (`claim_address(pool_id, nonce)`)
 that the protocol later fulfills.
 
-## Testing
+## Testing & Benchmarks
 
 Tests compare every address, public/admin instruction (`deployed` & `latest`), and decoded account
-(`Pool`, `ClaimRecord`, `Global`) against vectors produced by the JS/Anchor stack (`../test/vectors.json`):
+(`Pool`, `ClaimRecord`, `Global`) against vectors produced by the JS/Anchor stack (`../test/vectors.json`),
+plus strict unit, allocation-budget, and Criterion benchmarks:
 
 ```bash
-cargo test --manifest-path rust/Cargo.toml
+cargo test --manifest-path rust/Cargo.toml --all-targets
+cargo bench --manifest-path rust/Cargo.toml --bench codec
 ```
 
 `publish = false` in `Cargo.toml` until counter says to publish to crates.io.
