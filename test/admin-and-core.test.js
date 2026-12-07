@@ -1,7 +1,7 @@
-import { Keypair, PublicKey, ComputeBudgetProgram, SystemProgram } from '@solana/web3.js'
+import { Keypair, PublicKey, ComputeBudgetProgram, SystemProgram, Transaction, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
 import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getPoolPda, getClaimRecordPda } from '../SynatraClient.js'
-import { BN } from '../src/core.js'
+import { BN, KeypairWallet } from '../src/core.js'
 import { SynatraAdminClient } from '../admin.js'
 
 const RPC_URL = 'https://api.mainnet-beta.solana.com'
@@ -486,5 +486,140 @@ describe('Public vs Admin Surface Separation', () => {
       executable: false,
     })
     expect(await client._fetchPoolCountFromChain()).toBe(7)
+  })
+
+  test('KeypairWallet signs legacy Transaction and VersionedTransaction and zap helpers run without global Buffer (#29)', async () => {
+    const user = Keypair.generate()
+    const wallet = new KeypairWallet(user)
+    expect(wallet.publicKey.equals(user.publicKey)).toBe(true)
+
+    const blockhash = Keypair.generate().publicKey.toBase58()
+    const ix = SystemProgram.transfer({
+      fromPubkey: user.publicKey,
+      toPubkey: user.publicKey,
+      lamports: 1,
+    })
+    const legacyTx = new Transaction({ feePayer: user.publicKey, recentBlockhash: blockhash }).add(ix)
+    const v0Tx = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: user.publicKey,
+        recentBlockhash: blockhash,
+        instructions: [ix],
+      }).compileToV0Message()
+    )
+    const [signedLegacy, signedV0] = await wallet.signAllTransactions([legacyTx, v0Tx])
+    expect(signedLegacy.signatures[0].signature).not.toBeNull()
+    expect(signedV0.signatures[0].some((b) => b !== 0)).toBe(true)
+
+    const limitIx = ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 })
+    const encodedLimit = {
+      programId: limitIx.programId.toBase58(),
+      accounts: [],
+      data: Buffer.from(limitIx.data).toString('base64'),
+    }
+    const encodedSwap = {
+      programId: ix.programId.toBase58(),
+      accounts: ix.keys.map((k) => ({
+        pubkey: k.pubkey.toBase58(),
+        isSigner: k.isSigner,
+        isWritable: k.isWritable,
+      })),
+      data: Buffer.from(ix.data).toString('base64'),
+    }
+
+    const client = new SynatraClient(RPC_URL, user, '')
+    const originalBuffer = globalThis.Buffer
+    globalThis.Buffer = undefined
+    try {
+      const deserialized = client._deserializeInstruction(encodedSwap)
+      expect(deserialized.data).toEqual(new Uint8Array(ix.data))
+      const budget = client._composeComputeBudget([encodedLimit])
+      expect(budget).toHaveLength(2)
+      const view = new DataView(
+        budget[1].data.buffer,
+        budget[1].data.byteOffset,
+        budget[1].data.byteLength
+      )
+      expect(view.getUint32(1, true)).toBe(320_000)
+    } finally {
+      globalThis.Buffer = originalBuffer
+    }
+  })
+
+  test('SynatraCore validates apiTimeoutMs, clones shared _inflight responses, drains errors, and validates URL params (#37)', async () => {
+    for (const badTimeout of [-1, 1.5, NaN, Infinity, '100']) {
+      expect(
+        () => new SynatraClient(RPC_URL, null, 'https://api.example', 0, false, { apiTimeoutMs: badTimeout })
+      ).toThrow(RangeError)
+    }
+
+    const client = new SynatraClient(RPC_URL, null, 'https://api.example', 0, false, {
+      apiTimeoutMs: 50,
+    })
+
+    // Fallback AbortController path when AbortSignal.timeout is absent + _inflight clone isolation
+    const originalFetch = globalThis.fetch
+    const originalAbortSignalTimeout = AbortSignal.timeout
+    let resolvePending
+    globalThis.fetch = () =>
+      new Promise((resolve) => {
+        resolvePending = () =>
+          resolve({
+            ok: true,
+            status: 200,
+            json: async () => [{ id: 1 }, { id: 0 }],
+          })
+      })
+    try {
+      AbortSignal.timeout = undefined
+      const p1 = client._fetchJson('/pools')
+      const p2 = client._fetchJson('/pools')
+      resolvePending()
+      const [a, b] = await Promise.all([p1, p2])
+      expect(a).not.toBe(b)
+      a.push({ id: 99 })
+      expect(b).toHaveLength(2)
+
+      // Cancel response.body on !response.ok
+      let cancelled = false
+      globalThis.fetch = async () => ({
+        ok: false,
+        status: 500,
+        body: {
+          cancel: async () => {
+            cancelled = true
+          },
+        },
+      })
+      await expect(client._fetchJson('/apys')).rejects.toThrow('HTTP error! status: 500')
+      expect(cancelled).toBe(true)
+
+      // getClaims wraps TypeError with cause
+      const causeErr = new TypeError('fetch failed')
+      globalThis.fetch = async () => {
+        throw causeErr
+      }
+      let claimsErr
+      try {
+        await client.getClaims(Keypair.generate().publicKey)
+      } catch (e) {
+        claimsErr = e
+      }
+      expect(claimsErr?.message).toBe('Network error: Unable to fetch claims')
+      expect(claimsErr?.cause).toBe(causeErr)
+    } finally {
+      AbortSignal.timeout = originalAbortSignalTimeout
+      globalThis.fetch = originalFetch
+    }
+
+    await expect(client.getTransactions('../admin')).rejects.toThrow()
+    await expect(client.getTransactions(Keypair.generate().publicKey.toBase58(), -1)).rejects.toThrow()
+    await expect(client.getTransactions(Keypair.generate().publicKey.toBase58(), 10, 1.5)).rejects.toThrow()
+    await expect(client.getPoolApy('../admin')).rejects.toThrow()
+    await expect(client.getPoolApy(undefined)).rejects.toThrow()
+    await expect(client.getPoolsHistory('abc')).rejects.toThrow(RangeError)
+    await expect(client.getPoolsHistory(NaN)).rejects.toThrow(RangeError)
+    await expect(client.getPoolsHistory(1.5)).rejects.toThrow(RangeError)
+    await expect(client.getPoolsHistory(-5)).rejects.toThrow(RangeError)
   })
 })
