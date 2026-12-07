@@ -35,6 +35,14 @@ export const RATE_SCALE = 100_000
 const SET_COMPUTE_UNIT_LIMIT = 2
 const SET_COMPUTE_UNIT_PRICE = 3
 const STAKE_COMPUTE_UNITS = 120_000
+const MAX_COMPUTE_UNIT_LIMIT = 1_400_000
+const MAX_MULTIPLE_ACCOUNTS = 16
+const DEFAULT_CONFIRM_TIMEOUT_MS = 90_000
+
+function isMissingTokenAccountError(err) {
+  const msg = String(err?.message ?? '')
+  return /could not find account|account not found/i.test(msg)
+}
 
 const IDL_MATRIX = {
   deployed: {
@@ -271,6 +279,10 @@ export class SynatraCore {
     this.enableLogging = enableLogging
     /** @type {number} */
     this.apiTimeoutMs = opts.apiTimeoutMs ?? 10_000
+    /** @type {number} */
+    this.confirmTimeoutMs = opts.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS
+    /** @type {string} */
+    this.commitment = commitment
     /** @type {Map<string, Promise<any>>} */
     this._inflight = new Map()
     setProvider(this.provider)
@@ -365,7 +377,10 @@ export class SynatraCore {
         }
       } catch (err) {
         if (err instanceof Error && err.message === 'Insufficient token balance') throw err
-        throw new Error('Token account not found or insufficient balance')
+        if (isMissingTokenAccountError(err)) {
+          throw new Error('Token account not found or insufficient balance')
+        }
+        throw err
       }
     }
   }
@@ -475,9 +490,10 @@ export class SynatraCore {
 
   async _fetchPoolCountFromChain() {
     const info = await this.connection.getAccountInfo(this.globalPublicKey)
-    if (!info || info.data.length < 48) return 0
+    if (!info || info.data.byteLength < 48) return 0
     // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count.
-    return toSafeU64(info.data.readBigUInt64LE(40), 'global.count')
+    const view = new DataView(info.data.buffer, info.data.byteOffset, info.data.byteLength)
+    return toSafeU64(view.getBigUint64(40, true), 'global.count')
   }
 
   /**
@@ -588,45 +604,9 @@ export class SynatraCore {
 
     const pool = await this.getPool(poolId)
     if (!pool) throw new Error('Pool not found')
-    const poolPublicKey = this._getPoolPublicKey(poolId)
-    const { stakeToken, receiptToken } = pool
-    await this._validateTokenBalance(stakeToken, amount)
-    const userReceiptAta = this._getAta(this.userPublicKey, receiptToken)
-
-    if (stakeToken.toString() === SOLANA_TOKEN_ADDRESS) {
-      return this.program.methods
-        .stakeSol(this._toBn(amount))
-        .accounts({
-          signer: this.userPublicKey,
-          payer: this.userPublicKey,
-          pool: poolPublicKey,
-          receiptToken,
-          userReceiptAta,
-          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-          tokenProgram: TOKEN_PROGRAM_ID,
-          systemProgram: SystemProgram.programId,
-        })
-        .preInstructions([this._addPriorityFee()])
-        .rpc()
-    }
-
-    return this.program.methods
-      .stakeToken(this._toBn(amount))
-      .accounts({
-        signer: this.userPublicKey,
-        payer: this.userPublicKey,
-        pool: poolPublicKey,
-        stakeToken,
-        receiptToken,
-        userStakeAta: this._getAta(this.userPublicKey, stakeToken),
-        userReceiptAta,
-        poolStakeAta: this._getAta(poolPublicKey, stakeToken),
-        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-        tokenProgram: TOKEN_PROGRAM_ID,
-        systemProgram: SystemProgram.programId,
-      })
-      .preInstructions([this._addPriorityFee()])
-      .rpc()
+    await this._validateTokenBalance(pool.stakeToken, amount)
+    const ix = await this.buildStakeInstruction(poolId, amount, { pool })
+    return this._sendAndConfirmInstructions([this._addPriorityFee(), ix])
   }
 
   /**
@@ -641,27 +621,9 @@ export class SynatraCore {
 
     const pool = await this.getPool(poolId)
     if (!pool) throw new Error('Pool not found')
-    const poolPublicKey = this._getPoolPublicKey(poolId)
-    const { receiptToken, nonce } = pool
-    await this._validateTokenBalance(receiptToken, receiptAmount)
-    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, nonce)
-    const userReceiptAta = this._getAta(this.userPublicKey, receiptToken)
-
-    return this.program.methods
-      .unstake(this._toBn(receiptAmount))
-      .accounts({
-        signer: this.userPublicKey,
-        payer: this.userPublicKey,
-        pool: poolPublicKey,
-        receiptToken,
-        userReceiptAta,
-        claimRecord: claimRecordPublicKey,
-        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-        tokenProgram: TOKEN_PROGRAM_ID,
-        systemProgram: SystemProgram.programId,
-      })
-      .preInstructions([this._addPriorityFee()])
-      .rpc()
+    await this._validateTokenBalance(pool.receiptToken, receiptAmount)
+    const ix = await this.buildUnstakeInstruction(poolId, receiptAmount, { pool })
+    return this._sendAndConfirmInstructions([this._addPriorityFee(), ix])
   }
 
   _deserializeInstruction(instruction) {
@@ -676,31 +638,48 @@ export class SynatraCore {
     })
   }
 
+  async _getMultipleAccountsInfoBatched(keys = []) {
+    if (!keys.length) return []
+    if (keys.length <= MAX_MULTIPLE_ACCOUNTS) {
+      return this.connection.getMultipleAccountsInfo(keys)
+    }
+    const results = []
+    for (let i = 0; i < keys.length; i += MAX_MULTIPLE_ACCOUNTS) {
+      const batch = await this.connection.getMultipleAccountsInfo(
+        keys.slice(i, i + MAX_MULTIPLE_ACCOUNTS)
+      )
+      results.push(...batch)
+    }
+    return results
+  }
+
   async _getAddressLookupTables(addresses = []) {
     if (!addresses.length) return []
     const keys = addresses.map((address) => new PublicKey(address))
-    const accounts = await this.connection.getMultipleAccountsInfo(keys)
-    return accounts
-      .map((account, i) =>
-        account
-          ? new AddressLookupTableAccount({
-              key: keys[i],
-              state: AddressLookupTableAccount.deserialize(account.data),
-            })
-          : null
-      )
-      .filter(Boolean)
+    const accounts = await this._getMultipleAccountsInfoBatched(keys)
+    return accounts.map((account, i) => {
+      if (!account) {
+        throw new Error(`Address lookup table not found: ${keys[i].toBase58()}`)
+      }
+      return new AddressLookupTableAccount({
+        key: keys[i],
+        state: AddressLookupTableAccount.deserialize(account.data),
+      })
+    })
   }
 
   _composeComputeBudget(jupiterInstructions = []) {
     const budget = [this._addPriorityFee()]
     for (const instruction of jupiterInstructions) {
       const data = Buffer.from(instruction.data, 'base64')
-      if (data[0] === SET_COMPUTE_UNIT_PRICE) continue
-      if (data[0] === SET_COMPUTE_UNIT_LIMIT) {
+      if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_PRICE) continue
+      if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_LIMIT) {
+        if (data.length < 5) {
+          throw new Error('Malformed SetComputeUnitLimit instruction: expected at least 5 bytes')
+        }
         budget.push(
           ComputeBudgetProgram.setComputeUnitLimit({
-            units: data.readUInt32LE(1) + STAKE_COMPUTE_UNITS,
+            units: Math.min(data.readUInt32LE(1) + STAKE_COMPUTE_UNITS, MAX_COMPUTE_UNIT_LIMIT),
           })
         )
         continue
@@ -710,29 +689,68 @@ export class SynatraCore {
     return budget
   }
 
-  /**
-   * Swap through Jupiter and stake the proceeds in a single versioned transaction.
-   * @param {number} poolId
-   * @param {Object} swapInstructions
-   * @param {number} stakeAmount
-   * @returns {Promise<string>} Transaction signature
-   */
-  async zap(poolId, swapInstructions, stakeAmount) {
-    this._validateWallet()
-    const instructions = [
-      ...this._composeComputeBudget(swapInstructions.computeBudgetInstructions),
-      ...(swapInstructions.setupInstructions ?? []).map((i) => this._deserializeInstruction(i)),
-      this._deserializeInstruction(swapInstructions.swapInstruction),
-    ]
-    if (swapInstructions.cleanupInstruction) {
-      instructions.push(this._deserializeInstruction(swapInstructions.cleanupInstruction))
-    }
-    instructions.push(await this.buildStakeInstruction(poolId, stakeAmount))
-
-    const lookupTables = await this._getAddressLookupTables(
-      swapInstructions.addressLookupTableAddresses
+  async _confirmTransactionBounded(signature, blockhash, lastValidBlockHeight, commitment) {
+    const controller = new AbortController()
+    let timer = null
+    let timedOut = false
+    const confirmPromise = this.connection.confirmTransaction(
+      { signature, blockhash, lastValidBlockHeight, abortSignal: controller.signal },
+      commitment
     )
-    const { blockhash, lastValidBlockHeight } = await this.connection.getLatestBlockhash()
+    if (this.confirmTimeoutMs > 0) {
+      confirmPromise.catch(() => {})
+    }
+    try {
+      if (this.confirmTimeoutMs > 0) {
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true
+            controller.abort()
+            const err = new Error(
+              `Transaction confirmation timed out after ${this.confirmTimeoutMs}ms: ${signature}`
+            )
+            err.signature = signature
+            err.timedOut = true
+            reject(err)
+          }, this.confirmTimeoutMs)
+          if (typeof timer.unref === 'function') timer.unref()
+        })
+        return await Promise.race([confirmPromise, timeoutPromise])
+      }
+      return await confirmPromise
+    } catch (err) {
+      if (timedOut || controller.signal.aborted) {
+        if (typeof this.connection.getSignatureStatuses === 'function') {
+          try {
+            const statuses = await this.connection.getSignatureStatuses([signature])
+            const status = statuses?.value?.[0]
+            if (status?.err) {
+              return { value: { err: status.err } }
+            }
+            if (
+              status &&
+              (status.confirmationStatus === 'confirmed' ||
+                status.confirmationStatus === 'finalized')
+            ) {
+              return { value: { err: null } }
+            }
+          } catch {
+            // Preserve the confirmation timeout error with signature attached.
+          }
+        }
+      }
+      if (err && typeof err === 'object' && !err.signature) {
+        err.signature = signature
+      }
+      throw err
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }
+
+  async _sendAndConfirmInstructions(instructions, { lookupTables = [] } = {}) {
+    const commitment = this.commitment || 'confirmed'
+    const { blockhash, lastValidBlockHeight } = await this.connection.getLatestBlockhash(commitment)
     const message = new TransactionMessage({
       payerKey: this.userPublicKey,
       recentBlockhash: blockhash,
@@ -741,9 +759,11 @@ export class SynatraCore {
 
     const signed = await this.provider.wallet.signTransaction(new VersionedTransaction(message))
     const signature = await this.connection.sendRawTransaction(signed.serialize())
-    const confirmation = await this.connection.confirmTransaction(
-      { signature, blockhash, lastValidBlockHeight },
-      'confirmed'
+    const confirmation = await this._confirmTransactionBounded(
+      signature,
+      blockhash,
+      lastValidBlockHeight,
+      commitment
     )
     if (confirmation?.value?.err) {
       const error = new Error(`Transaction failed on-chain: ${signature}`)
@@ -762,12 +782,45 @@ export class SynatraCore {
           const logs = tx?.meta?.logMessages
           if (Array.isArray(logs)) error.logs = logs
         } catch {
-          // Best-effort log attribution; preserve the on-chain error.
+          // Best-effort log attribution; preserve the on-chain error even when /rpc refuses getTransaction.
         }
       }
       throw error
     }
     return signature
+  }
+
+  /**
+   * Swap through Jupiter and stake the proceeds in a single versioned transaction.
+   * @param {number} poolId
+   * @param {Object} swapInstructions
+   * @param {number} stakeAmount
+   * @returns {Promise<string>} Transaction signature
+   */
+  async zap(poolId, swapInstructions, stakeAmount) {
+    this._validateWallet()
+    if (swapInstructions?.tokenLedgerInstruction) {
+      throw new Error('Unsupported Jupiter swap payload: tokenLedgerInstruction is not supported by zap()')
+    }
+    const instructions = [
+      ...this._composeComputeBudget(swapInstructions.computeBudgetInstructions),
+      ...(swapInstructions.setupInstructions ?? []).map((i) => this._deserializeInstruction(i)),
+      this._deserializeInstruction(swapInstructions.swapInstruction),
+    ]
+    if (swapInstructions.cleanupInstruction) {
+      instructions.push(this._deserializeInstruction(swapInstructions.cleanupInstruction))
+    }
+    if (Array.isArray(swapInstructions.otherInstructions) && swapInstructions.otherInstructions.length) {
+      instructions.push(
+        ...swapInstructions.otherInstructions.map((i) => this._deserializeInstruction(i))
+      )
+    }
+    instructions.push(await this.buildStakeInstruction(poolId, stakeAmount))
+
+    const lookupTables = await this._getAddressLookupTables(
+      swapInstructions.addressLookupTableAddresses
+    )
+    return this._sendAndConfirmInstructions(instructions, { lookupTables })
   }
 
   async _fetchJson(path) {
@@ -848,7 +901,7 @@ export class SynatraCore {
     ]
     let infos
     try {
-      infos = await this.connection.getMultipleAccountsInfo([
+      infos = await this._getMultipleAccountsInfoBatched([
         ...poolKeys,
         ...knownMints.map((m) => new PublicKey(m)),
       ])
@@ -856,7 +909,7 @@ export class SynatraCore {
       if (this.enableLogging) {
         console.error('pools not readable from chain:', err)
       }
-      return []
+      throw err
     }
 
     const supplies = new Map()
@@ -888,7 +941,7 @@ export class SynatraCore {
     ]
     if (missing.length) {
       try {
-        const extra = await this.connection.getMultipleAccountsInfo(
+        const extra = await this._getMultipleAccountsInfoBatched(
           missing.map((m) => new PublicKey(m))
         )
         missing.forEach((mint, i) => {
