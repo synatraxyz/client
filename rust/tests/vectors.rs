@@ -206,6 +206,45 @@ fn public_instructions() {
         find(&v["latestPublicInstructions"], "unstake"),
         "latest:unstake",
     );
+
+    let large_sol = find(&v["largeU64Instructions"], "stake_sol");
+    check_vec(
+        stake_sol(
+            &user,
+            0,
+            &ysol,
+            large_sol["amount"].as_str().unwrap().parse().unwrap(),
+        )
+        .unwrap(),
+        large_sol,
+        "large_u64:stake_sol",
+    );
+    let large_tok = find(&v["largeU64Instructions"], "stake_token");
+    check_vec(
+        stake_token(
+            &user,
+            1,
+            &usdc,
+            &yusd,
+            large_tok["amount"].as_str().unwrap().parse().unwrap(),
+        )
+        .unwrap(),
+        large_tok,
+        "large_u64:stake_token",
+    );
+    let large_unstake = find(&v["largeU64Instructions"], "unstake");
+    check_vec(
+        unstake(
+            &user,
+            1,
+            &yusd,
+            large_unstake["nonce"].as_str().unwrap().parse().unwrap(),
+            large_unstake["amount"].as_str().unwrap().parse().unwrap(),
+        )
+        .unwrap(),
+        large_unstake,
+        "large_u64:unstake",
+    );
 }
 
 #[test]

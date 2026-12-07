@@ -3,7 +3,7 @@
 // and legacy `synatra-idl.json`): PDAs, public & admin instruction keys and data across deployed
 // and latest targets, and account decoding (`Pool`, `ClaimRecord`, `Global`).
 // `node test/vectors.js` rewrites test/vectors.json; test/vectors.test.js fails if it is stale.
-import { writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as anchor from '@coral-xyz/anchor'
 import {
@@ -333,26 +333,55 @@ export const buildVectors = async () => {
         }),
         data: coder.encode('withdraw_sol', { amount: new BN(500_000_000) }).toString('hex'),
       },
-      {
-        target,
-        name: 'withdraw_token',
-        params: {
-          manager: MANAGER.toBase58(),
-          pool_id: 1,
-          amount: '250000000',
-          token_mint: USDC.toBase58(),
-          destination: DESTINATION.toBase58(),
+        {
+          target,
+          name: 'withdraw_token',
+          params: {
+            manager: MANAGER.toBase58(),
+            pool_id: 1,
+            amount: '250000000',
+            token_mint: USDC.toBase58(),
+            destination: DESTINATION.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'withdraw_token', {
+            manager: MANAGER,
+            pool: pool1,
+            token: USDC,
+            destination: DESTINATION,
+            pool_ata: ata(pool1, USDC),
+            destination_ata: ata(DESTINATION, USDC),
+          }),
+          data: coder.encode('withdraw_token', { amount: new BN(250_000_000) }).toString('hex'),
         },
-        keys: buildKeysFromIdl(idl, 'withdraw_token', {
-          manager: MANAGER,
-          pool: pool1,
-          token: USDC,
-          destination: DESTINATION,
-          pool_ata: ata(pool1, USDC),
-          destination_ata: ata(DESTINATION, USDC),
-        }),
-        data: coder.encode('withdraw_token', { amount: new BN(250_000_000) }).toString('hex'),
-      },
+        {
+          target,
+          name: 'update_limit',
+          variant: 'u64_max',
+          params: {
+            manager: MANAGER.toBase58(),
+            pool_id: 1,
+            new_limit: '18446744073709551615',
+          },
+          keys: buildKeysFromIdl(idl, 'update_limit', { manager: MANAGER, pool: pool1 }),
+          data: coder.encode('update_limit', { new_limit: new BN('18446744073709551615') }).toString('hex'),
+        },
+        {
+          target,
+          name: 'withdraw_sol',
+          variant: 'gt_2_53',
+          params: {
+            manager: MANAGER.toBase58(),
+            pool_id: 0,
+            amount: '9007199254740993',
+            destination: DESTINATION.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'withdraw_sol', {
+            manager: MANAGER,
+            pool: pool0,
+            destination: DESTINATION,
+          }),
+          data: coder.encode('withdraw_sol', { amount: new BN('9007199254740993') }).toString('hex'),
+        },
     ]
 
     if (target === 'latest') {
@@ -486,6 +515,88 @@ export const buildVectors = async () => {
       rate: '104000',
       expected: previewUnstake(2_500_000n, 104_000n).toString(),
     },
+    {
+      kind: 'stake',
+      amount: '9007199254740993',
+      rate: '104321',
+      expected: previewStake(9_007_199_254_740_993n, 104_321n).toString(),
+    },
+    {
+      kind: 'stake',
+      amount: '18446744073709551615',
+      rate: '104321',
+      expected: previewStake(18_446_744_073_709_551_615n, 104_321n).toString(),
+    },
+    {
+      kind: 'unstake',
+      amount: '9007199254740993',
+      rate: '104000',
+      expected: previewUnstake(9_007_199_254_740_993n, 104_000n).toString(),
+    },
+    {
+      kind: 'unstake',
+      amount: '18446744073709551615',
+      rate: '99999',
+      expected: previewUnstake(18_446_744_073_709_551_615n, 99_999n).toString(),
+    },
+  ]
+
+  const largeU64ClaimNonce = '9007199254740993'
+  const largeU64ClaimPda = PublicKey.findProgramAddressSync(
+    [Buffer.from('claim-1-'), Buffer.from(largeU64ClaimNonce)],
+    PROGRAM_ID
+  )[0]
+  const largeU64Instructions = [
+    {
+      name: 'stake_sol',
+      poolId: 0,
+      amount: '9007199254740993',
+      keys: buildKeysFromIdl(deployedAdminIdl, 'stake_sol', {
+        signer: USER,
+        payer: USER,
+        pool: pool0,
+        receipt_token: RECEIPTS[0],
+        user_receipt_ata: ata(USER, RECEIPTS[0]),
+      }),
+      data: deployedIxCoder
+        .encode('stake_sol', { amount: new BN('9007199254740993') })
+        .toString('hex'),
+    },
+    {
+      name: 'stake_token',
+      poolId: 1,
+      amount: '18446744073709551615',
+      keys: buildKeysFromIdl(deployedAdminIdl, 'stake_token', {
+        signer: USER,
+        payer: USER,
+        pool: pool1,
+        stake_token: USDC,
+        receipt_token: RECEIPTS[1],
+        user_stake_ata: ata(USER, USDC),
+        user_receipt_ata: ata(USER, RECEIPTS[1]),
+        pool_stake_ata: ata(pool1, USDC),
+      }),
+      data: deployedIxCoder
+        .encode('stake_token', { amount: new BN('18446744073709551615') })
+        .toString('hex'),
+    },
+    {
+      name: 'unstake',
+      poolId: 1,
+      nonce: largeU64ClaimNonce,
+      amount: '18446744073709551615',
+      keys: buildKeysFromIdl(deployedAdminIdl, 'unstake', {
+        signer: USER,
+        payer: USER,
+        pool: pool1,
+        receipt_token: RECEIPTS[1],
+        user_receipt_ata: ata(USER, RECEIPTS[1]),
+        claim_record: largeU64ClaimPda,
+      }),
+      data: deployedIxCoder
+        .encode('unstake', { receipt_amount: new BN('18446744073709551615') })
+        .toString('hex'),
+    },
   ]
 
   return {
@@ -503,14 +614,50 @@ export const buildVectors = async () => {
     atas,
     instructions,
     latestPublicInstructions,
+    largeU64Instructions,
     adminInstructions,
     accounts,
     rateMath,
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const path = fileURLToPath(new URL('./vectors.json', import.meta.url))
-  writeFileSync(path, JSON.stringify(await buildVectors(), null, 2) + '\n')
-  console.log(`wrote ${path}`)
+function isExecutedDirectly(metaUrl) {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(metaUrl))
+  } catch {
+    return false
+  }
+}
+
+if (isExecutedDirectly(import.meta.url)) {
+  const args = process.argv.slice(2)
+  let check = false
+  for (const arg of args) {
+    if (arg === '--check') {
+      check = true
+    } else {
+      console.error(`Unknown CLI argument: ${arg}`)
+      process.exit(1)
+    }
+  }
+  const vectorsPath = fileURLToPath(new URL('./vectors.json', import.meta.url))
+  const expected = JSON.stringify(await buildVectors(), null, 2) + '\n'
+  if (check) {
+    let actual
+    try {
+      actual = readFileSync(vectorsPath, 'utf8')
+    } catch {
+      console.error(`Missing ${vectorsPath}; run \`npm run vectors\``)
+      process.exit(1)
+    }
+    if (actual !== expected) {
+      console.error('test/vectors.json is out of date; run `npm run vectors`')
+      process.exit(1)
+    }
+    console.log(`Vectors check passed: ${vectorsPath}`)
+  } else {
+    writeFileSync(vectorsPath, expected)
+    console.log(`wrote ${vectorsPath}`)
+  }
 }

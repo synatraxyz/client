@@ -40,7 +40,14 @@ const LIVE_POOLS = [
   { id: 5, symbol: 'yZEC', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 100500, unstakeRate: 100200, receiptMaxSupply: 1_000_000_000_000, nonce: 9 },
 ]
 
-function makeFixtures({ enableBuild = false, simResult = null, maxRequestsPerMinute = 120, idlTarget = 'deployed' } = {}) {
+function makeFixtures({
+  enableBuild = false,
+  simResult = null,
+  maxRequestsPerMinute = 120,
+  idlTarget = 'deployed',
+  cacheTtlMs = 5000,
+  nowFn = () => 1_796_300_000_000,
+} = {}) {
   const wallet = Keypair.generate().publicKey
   const manager = Keypair.generate().publicKey
   const oracle = Keypair.generate().publicKey
@@ -87,9 +94,10 @@ function makeFixtures({ enableBuild = false, simResult = null, maxRequestsPerMin
   const runtime = createSynatraMcpRuntime({
     enableBuild,
     maxRequestsPerMinute,
+    cacheTtlMs,
     client,
     apiClient,
-    nowFn: () => 1_796_300_000_000,
+    nowFn,
   })
 
   return { runtime, client, wallet, getPoolReads: () => poolReads }
@@ -1076,5 +1084,92 @@ describe('Synatra MCP hardening (#41)', () => {
     })
     rateClock += 60_001
     await expect(runtimeRate.callTool('list_pools', {})).resolves.toMatchObject({ count: 0 })
+  })
+
+  test('uses short read cache via getPoolReads() and enforces full JSON-RPC error/notification matrix (#44)', async () => {
+    let clock = 1_796_300_000_000
+    const { runtime, getPoolReads } = makeFixtures({
+      cacheTtlMs: 1_000,
+      nowFn: () => clock,
+    })
+
+    await runtime.callTool('get_pool', { pool: 0 })
+    expect(getPoolReads()).toBe(1)
+    await runtime.callTool('get_pool', { pool: 0 })
+    expect(getPoolReads()).toBe(1) // served from cache within TTL
+    await runtime.callTool('get_pool', { pool: 1 })
+    expect(getPoolReads()).toBe(2) // separate cache key per pool
+    clock += 1_001
+    await runtime.callTool('get_pool', { pool: 0 })
+    expect(getPoolReads()).toBe(3) // re-reads after TTL expiry
+
+    const handle = createJsonRpcHandler(runtime)
+    // -32600 Invalid Request variants
+    expect(await handle(null)).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    })
+    expect(await handle([])).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: 'Invalid Request' },
+    })
+    expect(await handle({ jsonrpc: '1.0', id: 'req-1', method: 'ping' })).toEqual({
+      jsonrpc: '2.0',
+      id: 'req-1',
+      error: { code: -32600, message: 'Invalid Request' },
+    })
+
+    // -32601 Method not found (request returns error; notification returns null)
+    expect(await handle({ jsonrpc: '2.0', id: 7, method: 'unknown/method' })).toEqual({
+      jsonrpc: '2.0',
+      id: 7,
+      error: { code: -32601, message: 'Method not found: unknown/method' },
+    })
+    expect(await handle({ jsonrpc: '2.0', method: 'unknown/method' })).toBeNull()
+
+    // -32602 Invalid params on tools/call
+    expect(await handle({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: {} })).toEqual({
+      jsonrpc: '2.0',
+      id: 8,
+      error: { code: -32602, message: 'Missing params.name' },
+    })
+    expect(await handle({ jsonrpc: '2.0', method: 'tools/call', params: {} })).toBeNull()
+
+    // -32700 Parse error, -32603 internal error redaction, and silent notifications over startStdioServer
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const lines = []
+    output.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) {
+        if (line.trim()) lines.push(JSON.parse(line))
+      }
+    })
+    const throwingRuntime = {
+      listTools: () => {
+        throw new Error('boom at https://bob:secretpass@rpc.example/?api-key=secret999')
+      },
+      callTool: async () => ({}),
+    }
+    const srv = startStdioServer(throwingRuntime, { input, output })
+    input.write('{bad json\n')
+    input.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+    input.write(JSON.stringify({ jsonrpc: '2.0', method: 'ping' }) + '\n')
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }) + '\n')
+    await new Promise((r) => setTimeout(r, 30))
+    srv.close()
+
+    expect(lines).toEqual([
+      { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
+      {
+        jsonrpc: '2.0',
+        id: 9,
+        error: {
+          code: -32603,
+          message: 'boom at https://[REDACTED]@rpc.example/?api-key=[REDACTED]',
+        },
+      },
+    ])
   })
 })

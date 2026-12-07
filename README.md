@@ -99,14 +99,14 @@ overrides, build all public and admin instructions offline, and decode `Pool`, `
 ## MCP Server (Agents)
 
 A thin, zero-key MCP stdio server wrapping `SynatraClient` + `SynatraApiClient` lives in
-[`mcp/`](mcp/README.md) with its full specification in [`docs/MCP-DESIGN.md`](docs/MCP-DESIGN.md).
-It runs read-only by default across all live pools (`ySOL`, `yUSD`, `yBTC`, `yETH`, `yHYPE`,
-`yZEC`) and optionally exposes unsigned transaction building + simulation with `--enable-build`.
-It is not part of the npm package.
+[`mcp/`](mcp/README.md). It runs read-only by default across all pools discovered dynamically from
+the Synatra API or on-chain `Global.count`, and optionally exposes unsigned transaction building +
+simulation with `--enable-build`. It is not part of the npm package.
 
 ## Testing
 
 ```bash
-npm test          # Jest unit + admin + API + MCP + vector tests
-npm run test:all  # IDL sync + OpenAPI types + JS, Python, and Rust test suites
+npm run check:offline  # IDL sync + OpenAPI types + typecheck + JS, Python, and Rust suites
+npm run test:offline   # TypeScript check + full Jest suite (100% offline mocked)
+npm test               # Jest suite only
 ```

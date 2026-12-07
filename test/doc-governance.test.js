@@ -6,7 +6,7 @@ import { parseConfigFromEnvAndArgs } from '../mcp/server.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const FORBIDDEN_TAG = 'sushicounter' + '/'
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', '.cargo-home'])
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', '.cargo-home', '.venv', '__pycache__', 'dist', 'build'])
 
 function readUtf8(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8')
@@ -60,25 +60,49 @@ describe('Doc governance & repo invariants', () => {
     }
   })
 
-  test('every relative link and cited skill/doc path in AGENTS.md exists', () => {
-    const agents = readUtf8('AGENTS.md')
+  test('every relative link and cited skill/doc path across all *.md files exists', () => {
+    const mdFiles = walkFiles(ROOT, { stopAtSubmodules: true }).filter((rel) => rel.endsWith('.md'))
+    expect(mdFiles.length).toBeGreaterThan(0)
 
-    for (const match of agents.matchAll(/\[[^\]]+\]\(([^)#?\s]+)\)/g)) {
-      const target = match[1]
-      if (/^https?:\/\//.test(target)) continue
-      expect(fs.existsSync(path.join(ROOT, target))).toBe(true)
-    }
+    let checkedLinks = 0
+    for (const relMd of mdFiles) {
+      const content = readUtf8(relMd)
+      const mdDir = path.dirname(path.join(ROOT, relMd))
 
-    for (const match of agents.matchAll(/`((?:\.claude\/skills|docs)\/[^`\s]+?\.md)`/g)) {
-      expect(fs.existsSync(path.join(ROOT, match[1]))).toBe(true)
+      for (const match of content.matchAll(/\[[^\]]+\]\(([^)#?\s]+)(?:[?#][^)\s]*)?\)/g)) {
+        const target = match[1]
+        if (/^(?:https?:\/\/|mailto:)/.test(target)) continue
+        checkedLinks++
+        const resolved = path.resolve(mdDir, target)
+        expect(fs.existsSync(resolved)).toBe(true)
+      }
+
+      for (const match of content.matchAll(/`((?:\.claude\/skills|docs)\/[^`\s]+?\.md)`/g)) {
+        checkedLinks++
+        expect(fs.existsSync(path.join(ROOT, match[1]))).toBe(true)
+      }
     }
+    expect(checkedLinks).toBeGreaterThan(0)
   })
 
   test('.gitignore blocks local secrets/keypairs and npm package files isolate JS/TS artifacts', () => {
     const gitignoreLines = readUtf8('.gitignore')
       .split(/\r?\n/)
       .map((line) => line.trim())
-    for (const pattern of ['.env', '*.keypair', '*.key', 'devnet-wallet.json']) {
+    for (const pattern of [
+      '.env',
+      '.env.*',
+      '!.env.example',
+      '*.pem',
+      'id.json',
+      '*-keypair.json',
+      'wallet*.json',
+      '*.keypair',
+      '*.key',
+      'devnet-wallet.json',
+      '*.tgz',
+      'python/.venv/',
+    ]) {
       expect(gitignoreLines).toContain(pattern)
     }
 
@@ -104,13 +128,24 @@ describe('Doc governance & repo invariants', () => {
     expect(defaults.rpcUrl).toBe('https://api.devnet.solana.com')
     expect(defaults.enableBuild).toBe(false)
 
-    for (const rel of ['mcp/server.js', 'mcp/tools.js']) {
+    const mcpFiles = walkFiles(path.join(ROOT, 'mcp')).filter((rel) =>
+      /\.(?:[cm]?js|ts)$/.test(rel)
+    )
+    expect(mcpFiles.length).toBeGreaterThanOrEqual(2)
+    for (const rel of mcpFiles) {
       const src = readUtf8(rel)
       for (const forbidden of [
         'sendTransaction',
         'sendRawTransaction',
+        'sendAndConfirm',
         'Keypair.fromSecretKey',
         'signTransaction',
+        'signAllTransactions',
+        'SynatraAdminClient',
+        '.stake(',
+        '.unstake(',
+        '.zap(',
+        'readFile',
       ]) {
         expect(src).not.toContain(forbidden)
       }
@@ -127,7 +162,8 @@ describe('Doc governance & repo invariants', () => {
     expect(pyCodecFiles.length).toBeGreaterThan(0)
     expect(rsCodecFiles.length).toBeGreaterThan(0)
 
-    const forbiddenPattern = /\b(urllib|requests|httpx|aiohttp|reqwest|solana_client)\b/
+    const forbiddenPattern =
+      /\b(urllib\d*|requests|httpx|aiohttp|http\.client|socket|reqwest|solana_client|std::net|tokio::net|hyper|ureq)\b/
     for (const rel of [...pyCodecFiles, ...rsCodecFiles]) {
       expect(readUtf8(rel)).not.toMatch(forbiddenPattern)
     }

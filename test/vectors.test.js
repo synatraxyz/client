@@ -2,9 +2,11 @@
 // with the JS stack and the JS client, keeps all canonical IDL copies synced, and keeps the npm
 // package JS/TS-only.
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { Keypair, PublicKey } from '@solana/web3.js'
-import { SynatraClient, previewStake, previewUnstake } from '../SynatraClient.js'
+import { SynatraClient, getAta, previewStake, previewUnstake, toExactU64 } from '../SynatraClient.js'
 import { SynatraAdminClient } from '../admin.js'
 import { syncIdls } from '../scripts/sync-idls.mjs'
 import { buildVectors } from './vectors.js'
@@ -62,6 +64,7 @@ describe('cross-language vectors', () => {
     for (const [target, list] of [
       ['deployed', vectors.instructions],
       ['latest', vectors.latestPublicInstructions],
+      ['deployed', vectors.largeU64Instructions],
     ]) {
       const pub = new SynatraClient('http://127.0.0.1:8899', null, undefined, 0, false, {
         idlTarget: target,
@@ -69,18 +72,18 @@ describe('cross-language vectors', () => {
       for (const v of list) {
         let ix
         if (v.name === 'stake_sol') {
-          ix = await pub.buildStakeInstruction(v.poolId, Number(v.amount), {
+          ix = await pub.buildStakeInstruction(v.poolId, v.amount, {
             userPublicKey: user,
             payerPublicKey: v.payer ? payer : user,
             pool: { stakeToken: sol, receiptToken: ysol, nonce: 0 },
           })
         } else if (v.name === 'stake_token') {
-          ix = await pub.buildStakeInstruction(v.poolId, Number(v.amount), {
+          ix = await pub.buildStakeInstruction(v.poolId, v.amount, {
             userPublicKey: user,
             pool: { stakeToken: usdc, receiptToken: yusd, nonce: 0 },
           })
         } else if (v.name === 'unstake') {
-          ix = await pub.buildUnstakeInstruction(v.poolId, Number(v.amount), {
+          ix = await pub.buildUnstakeInstruction(v.poolId, v.amount, {
             userPublicKey: user,
             pool: { stakeToken: usdc, receiptToken: yusd, nonce: v.nonce },
           })
@@ -99,7 +102,7 @@ describe('cross-language vectors', () => {
         let ix
         switch (v.name) {
           case 'initialize':
-            ix = await admin.buildInitializeInstruction(p.admin, Number(p.count), p.allow_public_pool_creation, {
+            ix = await admin.buildInitializeInstruction(p.admin, p.count, p.allow_public_pool_creation, {
               signer: p.signer,
             })
             break
@@ -111,21 +114,21 @@ describe('cross-language vectors', () => {
                 oracle: p.oracle,
                 stakeToken: p.stake_token,
                 receiptToken: p.receipt_token,
-                stakeRate: Number(p.stake_rate),
-                unstakeRate: Number(p.unstake_rate),
-                receiptMaxSupply: Number(p.receipt_max_supply),
-                nonce: Number(p.nonce),
+                stakeRate: p.stake_rate,
+                unstakeRate: p.unstake_rate,
+                receiptMaxSupply: p.receipt_max_supply,
+                nonce: p.nonce,
               },
               { signer: p.signer }
             )
             break
           case 'set_rates':
-            ix = await admin.buildSetRatesInstruction(p.pool_id, Number(p.stake_rate), Number(p.unstake_rate), {
+            ix = await admin.buildSetRatesInstruction(p.pool_id, p.stake_rate, p.unstake_rate, {
               signer: p.signer,
             })
             break
           case 'update_limit':
-            ix = await admin.buildUpdateLimitInstruction(p.pool_id, Number(p.new_limit), {
+            ix = await admin.buildUpdateLimitInstruction(p.pool_id, p.new_limit, {
               manager: p.manager,
             })
             break
@@ -143,14 +146,14 @@ describe('cross-language vectors', () => {
             })
             break
           case 'withdraw_sol':
-            ix = await admin.buildWithdrawSolInstruction(p.pool_id, Number(p.amount), p.destination, {
+            ix = await admin.buildWithdrawSolInstruction(p.pool_id, p.amount, p.destination, {
               manager: p.manager,
             })
             break
           case 'withdraw_token':
             ix = await admin.buildWithdrawTokenInstruction(
               p.pool_id,
-              Number(p.amount),
+              p.amount,
               p.token_mint,
               p.destination,
               { manager: p.manager }
@@ -171,6 +174,64 @@ describe('cross-language vectors', () => {
         }
         expect(normalizeKeys(ix)).toEqual(v.keys)
         expect(Buffer.from(ix.data).toString('hex')).toBe(v.data)
+      }
+    }
+  })
+
+  test('vectors.atas match getAta and client._getAta', () => {
+    const vectors = read('./vectors.json')
+    const client = new SynatraClient('http://127.0.0.1:8899', null, '')
+    expect(vectors.atas.length).toBeGreaterThan(0)
+    for (const a of vectors.atas) {
+      expect(getAta(a.owner, a.mint).toBase58()).toBe(a.address)
+      expect(client._getAta(new PublicKey(a.owner), new PublicKey(a.mint)).toBase58()).toBe(a.address)
+    }
+  })
+
+  test('vectors.accounts decode Pool, ClaimRecord, and Global with exact u64 precision', () => {
+    const vectors = read('./vectors.json')
+    const admin = new SynatraAdminClient('http://127.0.0.1:8899', null, '')
+    expect(vectors.accounts).toHaveLength(3)
+
+    const accountMap = {
+      Pool: { idlName: 'pool', normalize: (v) => (typeof v === 'boolean' ? v : v.toBase58 ? v.toBase58() : String(toExactU64(v))) },
+      ClaimRecord: { idlName: 'claimRecord', normalize: (v) => (typeof v === 'boolean' ? v : v.toBase58 ? v.toBase58() : String(toExactU64(v))) },
+      Global: { idlName: 'global', normalize: (v) => (typeof v === 'boolean' ? v : v.toBase58 ? v.toBase58() : String(toExactU64(v))) },
+    }
+    const fieldMap = {
+      Pool: {
+        id: 'id',
+        manager: 'manager',
+        oracle: 'oracle',
+        stake_token: 'stakeToken',
+        receipt_token: 'receiptToken',
+        stake_rate: 'stakeRate',
+        unstake_rate: 'unstakeRate',
+        receipt_max_supply: 'receiptMaxSupply',
+        nonce: 'nonce',
+      },
+      ClaimRecord: {
+        pool_id: 'poolId',
+        claimer: 'claimer',
+        nonce: 'nonce',
+        receipt_amount: 'receiptAmount',
+        unstake_rate: 'unstakeRate',
+        fulfilled: 'fulfilled',
+      },
+      Global: {
+        admin: 'admin',
+        count: 'count',
+        allow_public_pool_creation: 'allowPublicPoolCreation',
+      },
+    }
+
+    for (const v of vectors.accounts) {
+      const spec = accountMap[v.name]
+      const decoded = admin.program.coder.accounts.decode(spec.idlName, Buffer.from(v.data, 'base64'))
+      const mapping = fieldMap[v.name]
+      expect(Object.keys(v.fields).sort()).toEqual(Object.keys(mapping).sort())
+      for (const [vecKey, jsKey] of Object.entries(mapping)) {
+        expect(spec.normalize(decoded[jsKey])).toEqual(v.fields[vecKey])
       }
     }
   })
@@ -241,16 +302,22 @@ describe('cross-language vectors', () => {
   })
 
   test('npm pack ships no Python, Rust, MCP, or docs files', () => {
-    const out = execFileSync('npm', ['pack', '--dry-run', '--json'], {
-      cwd: new URL('..', import.meta.url),
-      encoding: 'utf8',
-    })
-    const parsed = JSON.parse(out)
-    const pack = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0]
-    const files = pack.files.map((f) => f.path)
-    expect(files.filter((f) => /^(python|rust|mcp|docs)\//.test(f))).toEqual([])
-    expect(files).toContain('SynatraClient.js')
-    expect(files).toContain('admin.js')
-    expect(files).toContain('api.js')
+    const cacheDir = mkdtempSync(path.join(tmpdir(), 'synatra-npm-cache-'))
+    try {
+      const out = execFileSync('npm', ['pack', '--dry-run', '--json'], {
+        cwd: new URL('..', import.meta.url),
+        encoding: 'utf8',
+        env: { ...process.env, npm_config_cache: cacheDir },
+      })
+      const parsed = JSON.parse(out)
+      const pack = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0]
+      const files = pack.files.map((f) => f.path)
+      expect(files.filter((f) => /^(python|rust|mcp|docs)\//.test(f))).toEqual([])
+      expect(files).toContain('SynatraClient.js')
+      expect(files).toContain('admin.js')
+      expect(files).toContain('api.js')
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
   })
 })

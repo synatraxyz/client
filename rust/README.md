@@ -9,9 +9,8 @@ It separates the **public** customer surface (crate root `synatra_client::*`) fr
 in JS. It never touches private keys, never signs, and does not talk to an RPC node: fetch account
 data and send transactions with the Solana crates of your choice.
 
-All amounts are integers in base units. Rates are integers scaled by `RATE_SCALE` (`100_000`). Live
-pools (`0–5`: `ySOL`, `yUSD`, `yBTC`, `yETH`, `yHYPE`, `yZEC`) should be discovered dynamically from
-`GET https://api.synatra.xyz/pools` or on-chain `Global.count`.
+All amounts are integers in base units. Rates are integers scaled by `RATE_SCALE` (`100_000`). Discover
+active pools dynamically from `GET https://api.synatra.xyz/pools` or on-chain `Global.count`.
 
 ## Public Surface (`synatra_client`)
 
@@ -49,15 +48,15 @@ let ix = unstake_with_config(&user, 0, &pool.receipt_token, pool.nonce, 1_000_00
 Zero-private-key unsigned instruction builders for multisig / operator tooling:
 
 ```rust
-use synatra_client::{admin, ClientConfig, Global};
+use synatra_client::{admin, Global};
 
 let global = Global::decode(&global_account_data)?;
 let ix = admin::set_rates(&manager, 0, 105_000, 104_500)?;
 let ix = admin::fulfill(&fulfiller, &pool, &claim_record)?;
 let ix = admin::withdraw(&manager, &pool, 1_000_000, &destination)?;
 
-// Undeployed `main` instructions require IdlTarget::Latest:
-let ix = admin::update_pool_roles(&admin_pk, 0, None, Some(new_oracle))?;
+// Undeployed `main` instructions target IdlTarget::Latest (only the pool manager can set `new_oracle`; global admin rotates `new_manager`):
+let ix = admin::update_pool_roles(&manager, 0, None, Some(new_oracle))?;
 ```
 
 An unstake does not pay out at once: it opens a claim record (`claim_address(pool_id, nonce)`)
