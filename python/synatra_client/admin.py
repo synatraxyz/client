@@ -28,7 +28,7 @@ from .client import (
 _ZERO_PUBKEY = Pubkey(b'\x00' * 32)
 
 
-def decode_global(data: bytes, *, idl_target: str = 'deployed') -> dict:
+def decode_global(data: Union[bytes, bytearray, memoryview], *, idl_target: str = 'deployed') -> dict:
     """Decode a Global account's raw bytes."""
     return decode_account('Global', data, idl_target=idl_target, surface='admin')
 

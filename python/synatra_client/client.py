@@ -6,21 +6,21 @@ import json
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 _PKG_DIR = Path(__file__).parent
 _IDL_DIR = _PKG_DIR / 'idl'
 
-IDL = json.loads((_PKG_DIR / 'synatra-idl.json').read_text())
+IDL = json.loads((_PKG_DIR / 'synatra-idl.json').read_text(encoding='utf-8'))
 
 _IDL_MATRIX: Dict[str, Dict[str, dict]] = {
     'deployed': {
-        'public': json.loads((_IDL_DIR / 'deployed-public.json').read_text()),
-        'admin': json.loads((_IDL_DIR / 'deployed.json').read_text()),
+        'public': json.loads((_IDL_DIR / 'deployed-public.json').read_text(encoding='utf-8')),
+        'admin': json.loads((_IDL_DIR / 'deployed.json').read_text(encoding='utf-8')),
     },
     'latest': {
-        'public': json.loads((_IDL_DIR / 'latest-public.json').read_text()),
-        'admin': json.loads((_IDL_DIR / 'latest.json').read_text()),
+        'public': json.loads((_IDL_DIR / 'latest-public.json').read_text(encoding='utf-8')),
+        'admin': json.loads((_IDL_DIR / 'latest.json').read_text(encoding='utf-8')),
     },
 }
 
@@ -53,18 +53,26 @@ def b58decode(text: str) -> bytes:
     return b'\0' * pad + body
 
 
+_PUBKEY_B58_MIN_LEN = 32
+_PUBKEY_B58_MAX_LEN = 44
+
+
 class Pubkey:
     """A 32-byte Solana public key. Build it from base58 text or raw bytes."""
 
     __slots__ = ('_bytes',)
 
-    def __init__(self, value: Union['Pubkey', str, bytes, bytearray]):
+    def __init__(self, value: Union['Pubkey', str, bytes, bytearray, memoryview]):
         if isinstance(value, Pubkey):
             raw = value._bytes
         elif isinstance(value, str):
+            if not (_PUBKEY_B58_MIN_LEN <= len(value) <= _PUBKEY_B58_MAX_LEN):
+                raise ValueError('a public key is 32 bytes')
             raw = b58decode(value)
-        else:
+        elif isinstance(value, (bytes, bytearray, memoryview)):
             raw = bytes(value)
+        else:
+            raise TypeError(f'expected Pubkey, base58 str, or bytes-like object, got {type(value).__name__}')
         if len(raw) != 32:
             raise ValueError('a public key is 32 bytes')
         self._bytes = raw
@@ -85,7 +93,7 @@ class Pubkey:
         return hash(self._bytes)
 
 
-def _as_pubkey(value: Union[Pubkey, str, bytes, bytearray]) -> Pubkey:
+def _as_pubkey(value: Union[Pubkey, str, bytes, bytearray, memoryview]) -> Pubkey:
     return value if isinstance(value, Pubkey) else Pubkey(value)
 
 
@@ -128,9 +136,22 @@ _P = 2**255 - 19
 _D = (-121665 * pow(121666, _P - 2, _P)) % _P
 
 
-def is_on_curve(key: bytes) -> bool:
+_MAX_SEEDS = 16
+_MAX_SEED_LEN = 32
+
+
+class _OnCurveError(ValueError):
+    """Internal error raised when a candidate PDA lands on the Ed25519 curve."""
+
+
+def is_on_curve(key: Union[bytes, bytearray, memoryview]) -> bool:
     """True if the 32 bytes decompress to an Ed25519 point (as curve25519-dalek decides)."""
-    y = int.from_bytes(key, 'little') & ((1 << 255) - 1)
+    if not isinstance(key, (bytes, bytearray, memoryview)):
+        raise TypeError(f'expected a 32-byte bytes-like object, got {type(key).__name__}')
+    raw = bytes(key)
+    if len(raw) != 32:
+        raise ValueError('a public key is 32 bytes')
+    y = int.from_bytes(raw, 'little') & ((1 << 255) - 1)
     y2 = y * y % _P
     u = (y2 - 1) % _P
     v = (_D * y2 + 1) % _P
@@ -140,30 +161,38 @@ def is_on_curve(key: bytes) -> bool:
     return x2 == 0 or pow(x2, (_P - 1) // 2, _P) == 1
 
 
-def create_program_address(seeds: Sequence[bytes], program_id: Pubkey = PROGRAM_ID) -> Pubkey:
+def create_program_address(
+    seeds: Sequence[Union[bytes, bytearray, memoryview]], program_id: Pubkey = PROGRAM_ID
+) -> Pubkey:
     program = _as_pubkey(program_id)
+    if len(seeds) > _MAX_SEEDS:
+        raise ValueError(f'at most {_MAX_SEEDS} seeds are allowed')
     h = hashlib.sha256()
     for seed in seeds:
-        if len(seed) > 32:
+        if not isinstance(seed, (bytes, bytearray, memoryview)):
+            raise TypeError(f'seed must be bytes-like, got {type(seed).__name__}')
+        seed_bytes = bytes(seed)
+        if len(seed_bytes) > _MAX_SEED_LEN:
             raise ValueError('a seed is at most 32 bytes')
-        h.update(seed)
+        h.update(seed_bytes)
     h.update(bytes(program))
     h.update(b'ProgramDerivedAddress')
     digest = h.digest()
     if is_on_curve(digest):
-        raise ValueError('address is on the curve')
+        raise _OnCurveError('address is on the curve')
     return Pubkey(digest)
 
 
 def find_program_address(
-    seeds: Sequence[bytes], program_id: Pubkey = PROGRAM_ID
+    seeds: Sequence[Union[bytes, bytearray, memoryview]], program_id: Pubkey = PROGRAM_ID
 ) -> Tuple[Pubkey, int]:
     """Return (address, bump) for the first bump from 255 down that is off the curve."""
     program = _as_pubkey(program_id)
+    seed_list = list(seeds)
     for bump in range(255, -1, -1):
         try:
-            return create_program_address([*seeds, bytes([bump])], program), bump
-        except ValueError:
+            return create_program_address([*seed_list, bytes([bump])], program), bump
+        except _OnCurveError:
             continue
     raise ValueError('no viable bump seed')
 
@@ -203,7 +232,7 @@ class AccountMeta:
 @dataclass(frozen=True)
 class Instruction:
     program_id: Pubkey
-    accounts: list
+    accounts: List[AccountMeta]
     data: bytes
 
 
@@ -430,12 +459,16 @@ _SIZES = {'u64': 8, 'pubkey': 32, 'bool': 1}
 
 def decode_account(
     name: str,
-    data: bytes,
+    data: Union[bytes, bytearray, memoryview],
     *,
     idl_target: str = 'deployed',
     surface: Optional[str] = None,
 ) -> dict:
     """Decode a Pool, ClaimRecord, or Global account's raw data; keys are the IDL's snake_case names."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError(f'account data must be bytes-like, got {type(data).__name__}')
+    raw = bytes(data)
+
     surfaces = (surface,) if surface is not None else ('public', 'admin')
     account_def = None
     type_def = None
@@ -450,22 +483,25 @@ def decode_account(
         raise ValueError(f'unknown account type {name!r}')
 
     discriminator = bytes(account_def['discriminator'])
-    if data[:8] != discriminator:
+    if raw[:8] != discriminator:
         raise ValueError(f'not a {name} account')
     out, offset = {}, 8
     for field in type_def['type']['fields']:
         kind = field['type']
-        size = _SIZES.get(kind)
+        size = _SIZES.get(kind) if isinstance(kind, str) else None
         if size is None:
             raise ValueError(f'unsupported IDL type {kind!r}')
-        if offset + size > len(data):
+        if offset + size > len(raw):
             raise ValueError(f'{name} account data is too short')
-        chunk = data[offset : offset + size]
+        chunk = raw[offset : offset + size]
         if kind == 'u64':
             out[field['name']] = struct.unpack('<Q', chunk)[0]
         elif kind == 'pubkey':
             out[field['name']] = Pubkey(chunk)
         else:
-            out[field['name']] = chunk[0] != 0
+            val = chunk[0]
+            if val not in (0, 1):
+                raise ValueError(f'invalid Borsh bool byte 0x{val:02x} for {name}.{field["name"]}')
+            out[field['name']] = val == 1
         offset += size
     return out
