@@ -16,6 +16,7 @@ export interface SynatraClientOptions {
   idlTarget?: IdlTarget;
   commitment?: Commitment;
   apiTimeoutMs?: number;
+  confirmTimeoutMs?: number;
 }
 
 export interface ResolveIdlOptions {

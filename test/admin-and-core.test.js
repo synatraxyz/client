@@ -272,4 +272,219 @@ describe('Public vs Admin Surface Separation', () => {
     expect(caught.failedProgramId).toBe(SystemProgram.programId.toBase58())
     expect(caught.logs).toEqual(['Program failed'])
   })
+
+  test('_composeComputeBudget clamps CU limit to 1_400_000 and rejects <5-byte SetComputeUnitLimit (#26)', () => {
+    const client = new SynatraClient(RPC_URL, null, '', 2500)
+    const maxIx = ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 })
+    const composed = client._composeComputeBudget([
+      {
+        programId: maxIx.programId.toBase58(),
+        accounts: [],
+        data: Buffer.from(maxIx.data).toString('base64'),
+      },
+    ])
+    expect(composed).toHaveLength(2)
+    expect(Buffer.from(composed[1].data).readUInt32LE(1)).toBe(1_400_000)
+
+    expect(() =>
+      client._composeComputeBudget([
+        {
+          programId: maxIx.programId.toBase58(),
+          accounts: [],
+          data: Buffer.from([2, 1]).toString('base64'),
+        },
+      ])
+    ).toThrow(/Malformed SetComputeUnitLimit/)
+  })
+
+  test('_getAddressLookupTables chunks >16 keys and throws on missing/null ALT (#26)', async () => {
+    const client = new SynatraClient(RPC_URL, null, '')
+    const missing = Keypair.generate().publicKey.toBase58()
+    client.connection.getMultipleAccountsInfo = async () => [null]
+    await expect(client._getAddressLookupTables([missing])).rejects.toThrow(
+      `Address lookup table not found: ${missing}`
+    )
+
+    const keys = Array.from({ length: 17 }, () => Keypair.generate().publicKey)
+    const batches = []
+    client.connection.getMultipleAccountsInfo = async (batch) => {
+      batches.push(batch.length)
+      return batch.map(() => null)
+    }
+    await expect(client._getAddressLookupTables(keys.map((k) => k.toBase58()))).rejects.toThrow(
+      /Address lookup table not found/
+    )
+    expect(batches).toEqual([16, 1])
+  })
+
+  test('zap rejects unsupported tokenLedgerInstruction and includes otherInstructions (#26)', async () => {
+    const user = Keypair.generate()
+    const receiptToken = Keypair.generate().publicKey
+    const client = new SynatraClient(RPC_URL, user, '')
+    client.getPool = async () => ({
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      nonce: 0,
+    })
+    const swapIx = SystemProgram.transfer({
+      fromPubkey: user.publicKey,
+      toPubkey: user.publicKey,
+      lamports: 1,
+    })
+    const encode = (ix) => ({
+      programId: ix.programId.toBase58(),
+      accounts: ix.keys.map((k) => ({ ...k, pubkey: k.pubkey.toBase58() })),
+      data: Buffer.from(ix.data).toString('base64'),
+    })
+    await expect(
+      client.zap(
+        0,
+        { swapInstruction: encode(swapIx), tokenLedgerInstruction: encode(swapIx) },
+        '1000'
+      )
+    ).rejects.toThrow(/tokenLedgerInstruction/)
+
+    client.provider.wallet = { signTransaction: async (tx) => tx }
+    client.connection.getLatestBlockhash = async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 100,
+    })
+    client.connection.sendRawTransaction = async () => 'sig-other-ix'
+    client.connection.confirmTransaction = async () => ({ value: { err: null } })
+    const sig = await client.zap(
+      0,
+      {
+        swapInstruction: encode(swapIx),
+        otherInstructions: [encode(swapIx)],
+        addressLookupTableAddresses: [],
+      },
+      '1000'
+    )
+    expect(sig).toBe('sig-other-ix')
+  })
+
+  test('confirmTransaction bounds hangs via abortSignal and checks getSignatureStatuses before timeout (#27)', async () => {
+    const user = Keypair.generate()
+    const receiptToken = Keypair.generate().publicKey
+    const client = new SynatraClient(RPC_URL, user, '', 0, false, { confirmTimeoutMs: 25 })
+    client.getPool = async () => ({
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      nonce: 0,
+    })
+    client.connection.getBalance = async () => 10_000_000
+    client.connection.getLatestBlockhash = async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 100,
+    })
+    client.connection.sendRawTransaction = async () => 'sig-timeout'
+
+    let capturedSignal
+    client.connection.confirmTransaction = async (strategy) => {
+      capturedSignal = strategy.abortSignal
+      return new Promise(() => {})
+    }
+    client.connection.getSignatureStatuses = async () => ({ value: [null] })
+
+    let caught
+    try {
+      await client.stake(0, 1000)
+    } catch (e) {
+      caught = e
+    }
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(caught?.timedOut).toBe(true)
+    expect(caught?.signature).toBe('sig-timeout')
+
+    // If the final getSignatureStatuses shows confirmed, avoid false timeout / double-submit.
+    client.connection.getSignatureStatuses = async () => ({
+      value: [{ confirmationStatus: 'confirmed', err: null }],
+    })
+    expect(await client.stake(0, 1000)).toBe('sig-timeout')
+  })
+
+  test('stake and unstake preserve Anchor txError and signature when /rpc refuses getTransaction with 400 (#27)', async () => {
+    const user = Keypair.generate()
+    const receiptToken = Keypair.generate().publicKey
+    const client = new SynatraClient(RPC_URL, user, '')
+    client.getPool = async () => ({
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      nonce: 2,
+    })
+    client.connection.getBalance = async () => 10_000_000
+    client.connection.getTokenAccountBalance = async () => ({ value: { amount: '10000000' } })
+    client.connection.getLatestBlockhash = async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 100,
+    })
+    client.connection.sendRawTransaction = async () => 'sig-failed-6001'
+    client.connection.confirmTransaction = async () => ({
+      value: { err: { InstructionError: [1, { Custom: 6001 }] } },
+    })
+    client.connection.getTransaction = async () => {
+      throw new Error("400 Bad Request: Method 'getTransaction' not allowed")
+    }
+
+    for (const run of [() => client.stake(0, 1000), () => client.unstake(0, 1000)]) {
+      let caught
+      try {
+        await run()
+      } catch (e) {
+        caught = e
+      }
+      expect(caught?.signature).toBe('sig-failed-6001')
+      expect(caught?.txError).toEqual({ InstructionError: [1, { Custom: 6001 }] })
+      expect(caught?.failedProgramId).toBe(client.programPublicKey.toBase58())
+    }
+  })
+
+  test('_validateTokenBalance rethrows RPC 429/500 verbatim while preserving missing-account message (#27)', async () => {
+    const user = Keypair.generate()
+    const mint = Keypair.generate().publicKey
+    const client = new SynatraClient(RPC_URL, user, '')
+
+    client.connection.getTokenAccountBalance = async () => {
+      throw new Error('429 Too Many Requests')
+    }
+    await expect(client._validateTokenBalance(mint, 100)).rejects.toThrow('429 Too Many Requests')
+
+    client.connection.getTokenAccountBalance = async () => {
+      throw new Error('failed to get token account balance: Invalid param: could not find account')
+    }
+    await expect(client._validateTokenBalance(mint, 100)).rejects.toThrow(
+      'Token account not found or insufficient balance'
+    )
+  })
+
+  test('_getPoolsFromChain rethrows RPC errors, chunks >16 keys, and _fetchPoolCountFromChain uses DataView (#27)', async () => {
+    const client = new SynatraClient(RPC_URL, null, '')
+    client.connection.getMultipleAccountsInfo = async () => {
+      throw new Error('RPC 429 rate limited')
+    }
+    await expect(client.getPools([0, 1])).rejects.toThrow('RPC 429 rate limited')
+
+    const batches = []
+    client.connection.getMultipleAccountsInfo = async (keys) => {
+      batches.push(keys.length)
+      return keys.map(() => null)
+    }
+    const mints = Array.from({ length: 9 }, () => Keypair.generate().publicKey.toBase58())
+    const pools = await client.getPools([0, 1, 2, 3, 4, 5, 6, 7, 8], {
+      knownReceiptMints: mints,
+    })
+    expect(pools).toEqual([])
+    expect(batches).toEqual([16, 2])
+
+    // Plain Uint8Array without Buffer.prototype.readBigUInt64LE
+    const raw = new Uint8Array(48)
+    new DataView(raw.buffer).setBigUint64(40, 7n, true)
+    client.connection.getAccountInfo = async () => ({
+      data: raw,
+      owner: client.programPublicKey,
+      lamports: 1,
+      executable: false,
+    })
+    expect(await client._fetchPoolCountFromChain()).toBe(7)
+  })
 })
