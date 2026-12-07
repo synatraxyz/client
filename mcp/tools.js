@@ -1,4 +1,11 @@
-import { ComputeBudgetProgram, PublicKey, Transaction } from '@solana/web3.js'
+import {
+  ComputeBudgetProgram,
+  PACKET_DATA_SIZE,
+  PublicKey,
+  SendTransactionError,
+  Transaction,
+  VersionedTransaction,
+} from '@solana/web3.js'
 import {
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
@@ -7,15 +14,59 @@ import {
   SynatraClient,
   getAta,
   getClaimRecordPda,
+  getGlobalPda,
   getPoolPda,
   previewStake,
   previewUnstake,
+  resolveIdl,
+  toExactU64,
 } from '../SynatraClient.js'
 import { SynatraApiClient } from '../api.js'
-import { fetchSplMint, parsePositiveU64 } from '../src/core.js'
+import {
+  TOKEN_PROGRAM_ID,
+  fetchSplMint,
+  isMissingTokenAccountError,
+  parsePositiveU64,
+  parseSplMintAccount,
+} from '../src/core.js'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const SYMBOL_RE = /^y[A-Za-z0-9]{1,12}$/
+const SYMBOL_RE = /^y[A-Za-z0-9]{1,12}$/i
+
+const MAX_POOL_ID = 10_000
+const MAX_POSITION_POOLS = 128
+const MAX_CACHE_ENTRIES_DEFAULT = 256
+const MAX_CACHE_TTL_MS = 3_600_000
+const MAX_RATE_LIMIT_PER_MIN = 100_000
+const DEFAULT_API_TIMEOUT_MS = 10_000
+const MAX_API_TIMEOUT_MS = 300_000
+const MAX_TX_WIRE_BYTES = PACKET_DATA_SIZE
+const MAX_TX_BASE64_LEN = Math.ceil(MAX_TX_WIRE_BYTES / 3) * 4
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+const SPL_TOKEN_ACCOUNT_SIZE = 165
+const RPC_BATCH_CHUNK_SIZE = 100
+const MAX_SIMULATION_LOGS = 64
+const MAX_SIMULATION_LOG_LINE_CHARS = 512
+const MAX_SIMULATION_TOTAL_LOG_CHARS = 16_384
+const MAX_SANITIZED_ERROR_CHARS = 2048
+
+const KEYPAIR_ARRAY_RE =
+  /\[\s*(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\s*,\s*){63}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\s*\]/g
+const URL_BASIC_AUTH_RE = /((?:https?|wss?):\/\/)([^/\s@]+)@/gi
+const ALCHEMY_INFURA_PATH_KEY_RE = /((?:https?|wss?):\/\/[^/\s]+\/(?:v2|v3))\/([A-Za-z0-9._-]{8,})/gi
+const QUICKNODE_PATH_KEY_RE =
+  /((?:https?|wss?):\/\/[A-Za-z0-9.-]*(?:quiknode\.pro|quicknode\.com))\/([A-Za-z0-9_-]{8,})(\/?)/gi
+const GENERIC_PATH_KEY_RE =
+  /((?:https?|wss?):\/\/[^/\s]+\/(?:api[-_]?key|apikey|key|token))\/([A-Za-z0-9._-]{8,})/gi
+const KV_SECRET_RE =
+  /([?&;\s,]|^)(api[-_]?key|apikey|x[-_]api[-_]key|access[-_]?token|auth[-_]?token|refresh[-_]?token|client[-_]?secret|private[-_]?key|token|secret|key|auth|password|passwd|pwd)=([^&\s'"#,;)}\]]+)/gi
+const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{6,})/gi
+const AUTH_HEADER_RE =
+  /\b(Authorization|X-API-Key|X-Auth-Token|Api-Key)\s*:\s*(?!Bearer\b|Basic\b)([^\s,;'"}\]]+)/gi
+
+const PROGRAM_INVOKE_RE = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) invoke \[(\d+)\]$/
+const PROGRAM_SUCCESS_RE = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) success$/
+const PROGRAM_FAILED_RE = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) failed:\s*(.*)$/
 
 export class McpToolError extends Error {
   constructor(code, message, { retryable = false, details = null } = {}) {
@@ -29,19 +80,99 @@ export class McpToolError extends Error {
   toPayload() {
     const out = {
       code: this.code,
-      message: this.message,
+      message: sanitizeErrorMessage(this.message),
       retryable: this.retryable,
     }
-    if (this.details !== null) out.details = this.details
+    if (this.details !== null && this.details !== undefined) {
+      out.details = sanitizeStructuredValue(this.details)
+    }
     return out
   }
 }
 
 export function sanitizeErrorMessage(message) {
-  return String(message || 'Unknown error').replace(
-    /(api[-_]?key|token|secret)=([^&\s]+)/gi,
-    '$1=[REDACTED]'
-  )
+  if (message === null || message === undefined || message === '') {
+    return 'Unknown error'
+  }
+  const raw = message instanceof Error ? message.message || message.name || 'Unknown error' : String(message)
+  if (!raw) return 'Unknown error'
+
+  let sanitized = raw
+    .replace(KEYPAIR_ARRAY_RE, '[REDACTED_KEYPAIR]')
+    .replace(URL_BASIC_AUTH_RE, '$1[REDACTED]@')
+    .replace(ALCHEMY_INFURA_PATH_KEY_RE, '$1/[REDACTED]')
+    .replace(QUICKNODE_PATH_KEY_RE, '$1/[REDACTED]$3')
+    .replace(GENERIC_PATH_KEY_RE, '$1/[REDACTED]')
+    .replace(KV_SECRET_RE, '$1$2=[REDACTED]')
+    .replace(AUTH_SCHEME_RE, '$1 [REDACTED]')
+    .replace(AUTH_HEADER_RE, '$1: [REDACTED]')
+
+  if (sanitized.length > MAX_SANITIZED_ERROR_CHARS) {
+    sanitized = sanitized.slice(0, MAX_SANITIZED_ERROR_CHARS) + '... [truncated]'
+  }
+  return sanitized
+}
+
+function sanitizeStructuredValue(value, depth = 0) {
+  if (value === null || value === undefined) return value ?? null
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return typeof value === 'number' && !Number.isFinite(value) ? null : value
+  }
+  if (typeof value === 'bigint') return value.toString()
+  if (typeof value === 'string') {
+    const clean = sanitizeErrorMessage(value)
+    return clean.length > MAX_SIMULATION_LOG_LINE_CHARS
+      ? clean.slice(0, MAX_SIMULATION_LOG_LINE_CHARS) + '... [truncated]'
+      : clean
+  }
+  if (depth >= 6) return '[Truncated]'
+  if (Array.isArray(value)) {
+    return value.slice(0, 64).map((item) => sanitizeStructuredValue(item, depth + 1))
+  }
+  if (typeof value === 'object') {
+    const out = {}
+    let count = 0
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_KEYS.has(k)) continue
+      if (count >= 32) break
+      out[k] = sanitizeStructuredValue(v, depth + 1)
+      count++
+    }
+    return out
+  }
+  return sanitizeErrorMessage(String(value))
+}
+
+function sanitizeSimulationLogs(rawLogs) {
+  if (!Array.isArray(rawLogs)) return []
+  let selected = rawLogs
+  if (rawLogs.length > MAX_SIMULATION_LOGS) {
+    const omitted = rawLogs.length - (MAX_SIMULATION_LOGS - 1)
+    selected = [
+      ...rawLogs.slice(0, 32),
+      `... [${omitted} log lines truncated]`,
+      ...rawLogs.slice(-(MAX_SIMULATION_LOGS - 33)),
+    ]
+  }
+  const out = []
+  let totalChars = 0
+  for (const line of selected) {
+    let clean = sanitizeErrorMessage(line === '' ? ' ' : line)
+    if (line === '') clean = ''
+    if (clean.length > MAX_SIMULATION_LOG_LINE_CHARS) {
+      clean = clean.slice(0, MAX_SIMULATION_LOG_LINE_CHARS) + '... [truncated]'
+    }
+    if (totalChars + clean.length > MAX_SIMULATION_TOTAL_LOG_CHARS) {
+      const remaining = MAX_SIMULATION_TOTAL_LOG_CHARS - totalChars
+      if (remaining > 16) {
+        out.push(clean.slice(0, remaining) + '... [truncated]')
+      }
+      break
+    }
+    out.push(clean)
+    totalChars += clean.length
+  }
+  return out
 }
 
 function assertPlainObject(args, allowedKeys) {
@@ -88,23 +219,91 @@ function parseNonNegativeSafeInt(value, label, max = Number.MAX_SAFE_INTEGER) {
   return value
 }
 
+function parseOptionalBoolean(value, label, defaultValue) {
+  if (value === undefined) return defaultValue
+  if (typeof value !== 'boolean') {
+    throw new McpToolError('INVALID_ARGUMENT', `Invalid ${label}: expected boolean`)
+  }
+  return value
+}
+
+function parseStrictPoolId(raw) {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0 && raw <= MAX_POOL_ID ? raw : null
+  }
+  if (typeof raw === 'string' && /^\d+$/.test(raw)) {
+    const id = Number(raw)
+    return Number.isSafeInteger(id) && id >= 0 && id <= MAX_POOL_ID ? id : null
+  }
+  return null
+}
+
+function extractPoolIdFromMeta(meta) {
+  if (!meta || typeof meta !== 'object') return null
+  return parseStrictPoolId(meta.id ?? meta.poolId ?? meta.pool_id)
+}
+
+function extractClaimPoolId(claim) {
+  if (!claim || typeof claim !== 'object') return null
+  return parseStrictPoolId(claim.poolId ?? claim.pool_id)
+}
+
+function extractPoolSymbol(meta) {
+  if (!meta || typeof meta !== 'object') return null
+  const candidates = [
+    meta.symbol,
+    meta.receiptSymbol,
+    meta.receipt_symbol,
+    meta.receiptToken,
+    meta.name,
+  ]
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (SYMBOL_RE.test(trimmed)) return trimmed
+  }
+  return null
+}
+
+function extractAllPoolSymbolsLower(meta) {
+  if (!meta || typeof meta !== 'object') return []
+  const candidates = [
+    meta.symbol,
+    meta.receiptSymbol,
+    meta.receipt_symbol,
+    meta.receiptToken,
+    meta.name,
+  ]
+  const out = []
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue
+    const trimmed = raw.trim()
+    if (SYMBOL_RE.test(trimmed)) {
+      out.push(trimmed.toLowerCase())
+    }
+  }
+  return out
+}
+
 function parsePoolRef(value) {
   if (typeof value === 'number') {
-    if (!Number.isSafeInteger(value) || value < 0 || value > 10000) {
+    const id = parseStrictPoolId(value)
+    if (id === null) {
       throw new McpToolError('INVALID_ARGUMENT', 'Invalid pool: expected non-negative pool ID')
     }
-    return { kind: 'id', value }
+    return { kind: 'id', value: id }
   }
   if (typeof value === 'string') {
     if (/^\d+$/.test(value)) {
-      const id = Number(value)
-      if (!Number.isSafeInteger(id) || id < 0 || id > 10000) {
+      const id = parseStrictPoolId(value)
+      if (id === null) {
         throw new McpToolError('INVALID_ARGUMENT', 'Invalid pool: expected non-negative pool ID')
       }
       return { kind: 'id', value: id }
     }
-    if (SYMBOL_RE.test(value)) {
-      return { kind: 'symbol', value: value.toLowerCase() }
+    const trimmed = value.trim()
+    if (trimmed === value && SYMBOL_RE.test(trimmed)) {
+      return { kind: 'symbol', value: trimmed.toLowerCase() }
     }
   }
   throw new McpToolError(
@@ -113,9 +312,188 @@ function parsePoolRef(value) {
   )
 }
 
-export function decodeIdlProgramError(idl, err, logs = []) {
+function pubkeyString(value) {
+  if (value instanceof PublicKey) return value.toBase58()
+  if (typeof value === 'string') return value
+  return String(value)
+}
+
+function validateHttpUrl(value, label) {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Invalid ${label}: expected non-empty http(s) URL`)
+  }
+  let parsed
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new Error(`Invalid ${label}: expected valid http(s) URL`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid ${label}: unsupported protocol "${parsed.protocol}"`)
+  }
+  return parsed
+}
+
+function isNonMainnetRpcUrl(rpcUrl) {
+  try {
+    const parsed = new URL(rpcUrl)
+    const host = parsed.hostname.toLowerCase()
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+      return true
+    }
+    return /(^|[.-])(devnet|testnet)([.-]|$)/i.test(host)
+  } catch {
+    return false
+  }
+}
+
+function parseSplTokenAccountAmount(accountInfo, expectedOwner, expectedMint) {
+  if (!accountInfo) return 0n
+  if (!accountInfo.owner || !accountInfo.owner.equals(TOKEN_PROGRAM_ID)) {
+    throw new Error('Invalid SPL Token account owner')
+  }
+  const raw = accountInfo.data
+  if (!(raw instanceof Uint8Array) || raw.byteLength < SPL_TOKEN_ACCOUNT_SIZE) {
+    throw new Error('Invalid SPL Token account data length')
+  }
+  if (raw[108] === 0) {
+    throw new Error('SPL Token account is not initialized')
+  }
+  const accountMint = new PublicKey(raw.subarray(0, 32))
+  if (!accountMint.equals(expectedMint)) {
+    throw new Error('SPL Token account mint mismatch')
+  }
+  const accountOwner = new PublicKey(raw.subarray(32, 64))
+  if (!accountOwner.equals(expectedOwner)) {
+    throw new Error('SPL Token account owner mismatch')
+  }
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+  return view.getBigUint64(64, true)
+}
+
+function toVersionedTransaction(tx) {
+  if (tx instanceof VersionedTransaction) return tx
+  if (tx instanceof Transaction) {
+    const serialized = tx.serialize({ requireAllSignatures: false, verifySignatures: false })
+    return VersionedTransaction.deserialize(serialized)
+  }
+  if (tx && typeof tx === 'object' && 'message' in tx && typeof tx.serialize === 'function') {
+    return tx
+  }
+  throw new TypeError('Expected Transaction or VersionedTransaction')
+}
+
+function resolveTopLevelInstructionProgram(tx, err) {
+  if (!tx || typeof tx !== 'object' || !err || typeof err !== 'object') return null
+  if (!Array.isArray(err.InstructionError) || typeof err.InstructionError[0] !== 'number') {
+    return null
+  }
+  const ixIdx = err.InstructionError[0]
+  const compiled = tx.message?.compiledInstructions
+  const keys = tx.message?.staticAccountKeys
+  if (!Array.isArray(compiled) || !Array.isArray(keys)) return null
+  const ix = compiled[ixIdx]
+  if (!ix || typeof ix.programIdIndex !== 'number') return null
+  const pk = keys[ix.programIdIndex]
+  return pk instanceof PublicKey ? pk.toBase58() : typeof pk === 'string' ? pk : null
+}
+
+function buildFullSynatraErrorIdl(programPublicKey, clientIdl) {
+  const merged = new Map()
+  for (const target of ['deployed', 'latest']) {
+    const full = resolveIdl({ target, surface: 'admin', programAddress: programPublicKey })
+    if (Array.isArray(full?.errors)) {
+      for (const entry of full.errors) {
+        if (entry && typeof entry.code === 'number') {
+          merged.set(entry.code, entry)
+        }
+      }
+    }
+  }
+  if (Array.isArray(clientIdl?.errors)) {
+    for (const entry of clientIdl.errors) {
+      if (entry && typeof entry.code === 'number') {
+        merged.set(entry.code, entry)
+      }
+    }
+  }
+  return {
+    address: programPublicKey.toBase58(),
+    errors: [...merged.values()],
+  }
+}
+
+export function decodeIdlProgramError(idl, err, logs = [], opts = {}) {
   const errors = Array.isArray(idl?.errors) ? idl.errors : []
   const byCode = new Map(errors.map((e) => [e.code, e]))
+  const targetProgram = opts?.programAddress
+    ? String(opts.programAddress)
+    : typeof idl?.address === 'string'
+      ? idl.address
+      : null
+
+  let logCode = null
+  let logErrorProgram = null
+  let innermostFailedProgram = null
+  let innermostFailedCode = null
+  let sawProgramInvoke = false
+
+  if (Array.isArray(logs)) {
+    const stack = []
+    for (const rawLine of logs) {
+      if (typeof rawLine !== 'string') continue
+      const invokeMatch = PROGRAM_INVOKE_RE.exec(rawLine)
+      if (invokeMatch) {
+        sawProgramInvoke = true
+        stack.push(invokeMatch[1])
+        continue
+      }
+      const successMatch = PROGRAM_SUCCESS_RE.exec(rawLine)
+      if (successMatch) {
+        if (stack.length > 0) stack.pop()
+        continue
+      }
+      const failedMatch = PROGRAM_FAILED_RE.exec(rawLine)
+      if (failedMatch) {
+        const failedProg = failedMatch[1]
+        if (innermostFailedProgram === null) {
+          innermostFailedProgram = failedProg
+          const hexInFail = /custom program error:\s*0x([0-9a-f]+)/i.exec(failedMatch[2])
+          if (hexInFail) {
+            innermostFailedCode = parseInt(hexInFail[1], 16)
+          }
+        }
+        if (stack.length > 0) stack.pop()
+        continue
+      }
+      if (logCode === null) {
+        const decMatch = /Error Number:\s*(\d+)/.exec(rawLine)
+        if (decMatch) {
+          logCode = Number(decMatch[1])
+          logErrorProgram = stack.length > 0 ? stack[stack.length - 1] : null
+          continue
+        }
+        const hexMatch = /custom program error:\s*0x([0-9a-f]+)/i.exec(rawLine)
+        if (hexMatch) {
+          logCode = parseInt(hexMatch[1], 16)
+          logErrorProgram = stack.length > 0 ? stack[stack.length - 1] : null
+        }
+      }
+    }
+  }
+
+  const topLevelProgramId =
+    opts?.failedProgramId || resolveTopLevelInstructionProgram(opts?.tx, err)
+
+  if (targetProgram !== null) {
+    if (innermostFailedProgram !== null) {
+      if (innermostFailedProgram !== targetProgram) return null
+    } else if (sawProgramInvoke && logErrorProgram !== null) {
+      if (logErrorProgram !== targetProgram) return null
+    } else if (topLevelProgramId !== null) {
+      if (topLevelProgramId !== targetProgram) return null
+    }
+  }
 
   // 1. Anchor/Solana InstructionError: { InstructionError: [idx, { Custom: 6015 }] }
   let code = null
@@ -126,19 +504,8 @@ export function decodeIdlProgramError(idl, err, logs = []) {
     }
   }
   // 2. Anchor log line: "Error Number: 6015." or "custom program error: 0x177f"
-  if (code === null && Array.isArray(logs)) {
-    for (const line of logs) {
-      const decMatch = /Error Number:\s*(\d+)/.exec(line)
-      if (decMatch) {
-        code = Number(decMatch[1])
-        break
-      }
-      const hexMatch = /custom program error:\s*0x([0-9a-f]+)/i.exec(line)
-      if (hexMatch) {
-        code = parseInt(hexMatch[1], 16)
-        break
-      }
-    }
+  if (code === null) {
+    code = logCode ?? innermostFailedCode
   }
   if (code !== null && byCode.has(code)) {
     const entry = byCode.get(code)
@@ -339,99 +706,287 @@ const BUILD_TOOL_NAMES = new Set(BUILD_TOOL_DEFINITIONS.map((t) => t.name))
 export function createSynatraMcpRuntime(options = {}) {
   const {
     rpcUrl = 'https://api.devnet.solana.com',
-    apiUrl = SYNATRA_API_URL,
+    apiUrl: rawApiUrl,
     programAddress = SYNATRA_PROGRAM_ADDRESS,
     idlTarget = 'deployed',
     enableBuild = false,
     cacheTtlMs = 5000,
     maxRequestsPerMinute = 120,
+    apiTimeoutMs = DEFAULT_API_TIMEOUT_MS,
+    maxCacheEntries = MAX_CACHE_ENTRIES_DEFAULT,
     client: injectedClient = null,
     apiClient: injectedApi = null,
     getMintFn = fetchSplMint,
     nowFn = () => Date.now(),
   } = options
 
-  // Never pass a keypair into SynatraClient.
+  if (typeof enableBuild !== 'boolean') {
+    throw new TypeError('Invalid enableBuild: expected boolean')
+  }
+  if (
+    typeof cacheTtlMs !== 'number' ||
+    !Number.isSafeInteger(cacheTtlMs) ||
+    cacheTtlMs < 0 ||
+    cacheTtlMs > MAX_CACHE_TTL_MS
+  ) {
+    throw new RangeError(`Invalid cacheTtlMs: expected integer in [0, ${MAX_CACHE_TTL_MS}]`)
+  }
+  if (
+    typeof maxRequestsPerMinute !== 'number' ||
+    !Number.isSafeInteger(maxRequestsPerMinute) ||
+    maxRequestsPerMinute < 1 ||
+    maxRequestsPerMinute > MAX_RATE_LIMIT_PER_MIN
+  ) {
+    throw new RangeError(
+      `Invalid maxRequestsPerMinute: expected integer in [1, ${MAX_RATE_LIMIT_PER_MIN}]`
+    )
+  }
+  if (
+    typeof apiTimeoutMs !== 'number' ||
+    !Number.isSafeInteger(apiTimeoutMs) ||
+    apiTimeoutMs < 1 ||
+    apiTimeoutMs > MAX_API_TIMEOUT_MS
+  ) {
+    throw new RangeError(`Invalid apiTimeoutMs: expected integer in [1, ${MAX_API_TIMEOUT_MS}]`)
+  }
+  if (
+    typeof maxCacheEntries !== 'number' ||
+    !Number.isSafeInteger(maxCacheEntries) ||
+    maxCacheEntries < 1
+  ) {
+    throw new RangeError('Invalid maxCacheEntries: expected positive safe integer')
+  }
+  if (idlTarget !== 'deployed' && idlTarget !== 'latest') {
+    throw new Error(`Invalid idlTarget "${idlTarget}". Expected "deployed" or "latest".`)
+  }
+  if (!injectedClient) {
+    validateHttpUrl(rpcUrl, 'rpcUrl')
+  }
+
+  let api = null
+  if (injectedApi) {
+    api = injectedApi
+  } else if (rawApiUrl === '' || rawApiUrl === null) {
+    api = null
+  } else if (rawApiUrl === undefined) {
+    if (!isNonMainnetRpcUrl(rpcUrl)) {
+      api = new SynatraApiClient({ baseUrl: SYNATRA_API_URL, timeoutMs: apiTimeoutMs })
+    }
+  } else {
+    validateHttpUrl(rawApiUrl, 'apiUrl')
+    api = new SynatraApiClient({ baseUrl: rawApiUrl, timeoutMs: apiTimeoutMs })
+  }
+
+  // Never pass a keypair into SynatraClient. Pass `null` for API URL so RPC fallback never double-calls API.
   const client =
     injectedClient ||
-    new SynatraClient(rpcUrl, null, apiUrl, 0, false, {
+    new SynatraClient(rpcUrl, null, null, 0, false, {
       programAddress,
       idlTarget,
+      apiTimeoutMs,
     })
-  const api = injectedApi || new SynatraApiClient({ baseUrl: apiUrl })
+
+  const resolvedProgramKey =
+    client.programPublicKey instanceof PublicKey
+      ? client.programPublicKey
+      : new PublicKey(client.programPublicKey || programAddress)
+  const resolvedIdlTarget = client.idlTarget || idlTarget
+  const resolvedGlobalKey =
+    client.globalPublicKey instanceof PublicKey
+      ? client.globalPublicKey
+      : client.globalPublicKey
+        ? new PublicKey(client.globalPublicKey)
+        : getGlobalPda(resolvedProgramKey)
+
+  const fullErrorIdl = buildFullSynatraErrorIdl(resolvedProgramKey, client.idl)
 
   const cache = new Map()
-  const requestTimestamps = []
+  const inFlight = new Map()
+  let cacheGeneration = 0
+
+  // O(1) circular ring buffer for sliding-window rate limiting
+  const rateRing = new Float64Array(maxRequestsPerMinute)
+  let rateHead = 0
+  let rateCount = 0
 
   function checkRateLimit() {
     const now = nowFn()
     const cutoff = now - 60_000
-    while (requestTimestamps.length > 0 && requestTimestamps[0] < cutoff) {
-      requestTimestamps.shift()
+    while (rateCount > 0 && rateRing[rateHead] < cutoff) {
+      rateHead = (rateHead + 1) % maxRequestsPerMinute
+      rateCount--
     }
-    if (requestTimestamps.length >= maxRequestsPerMinute) {
+    if (rateCount >= maxRequestsPerMinute) {
       throw new McpToolError(
         'RATE_LIMITED',
         `Rate limit exceeded (${maxRequestsPerMinute} requests/min)`,
         { retryable: true }
       )
     }
-    requestTimestamps.push(now)
+    const tail = (rateHead + rateCount) % maxRequestsPerMinute
+    rateRing[tail] = now
+    rateCount++
+  }
+
+  function pruneAndEvictCache(now) {
+    for (const [k, entry] of cache.entries()) {
+      if (entry.expiresAt <= now) {
+        cache.delete(k)
+      }
+    }
+    while (cache.size >= maxCacheEntries) {
+      const oldestKey = cache.keys().next().value
+      if (oldestKey === undefined) break
+      cache.delete(oldestKey)
+    }
+  }
+
+  function setCacheValue(key, value) {
+    if (cacheTtlMs <= 0 || value === null || value === undefined) return
+    const now = nowFn()
+    if (cache.has(key)) {
+      cache.delete(key)
+    } else if (cache.size >= maxCacheEntries) {
+      pruneAndEvictCache(now)
+    }
+    cache.set(key, { value, expiresAt: now + cacheTtlMs })
   }
 
   async function cached(key, loader) {
-    if (cacheTtlMs <= 0) return loader()
-    const now = nowFn()
-    const hit = cache.get(key)
-    if (hit && hit.expiresAt > now) return hit.value
-    const value = await loader()
-    cache.set(key, { value, expiresAt: now + cacheTtlMs })
-    return value
+    if (cacheTtlMs > 0) {
+      const now = nowFn()
+      const hit = cache.get(key)
+      if (hit) {
+        if (hit.expiresAt > now) {
+          cache.delete(key)
+          cache.set(key, hit)
+          return hit.value
+        }
+        cache.delete(key)
+      }
+    }
+    if (inFlight.has(key)) {
+      return inFlight.get(key)
+    }
+    const gen = cacheGeneration
+    const promise = Promise.resolve()
+      .then(() => loader())
+      .then((value) => {
+        if (gen === cacheGeneration) {
+          setCacheValue(key, value)
+        }
+        return value
+      })
+      .finally(() => {
+        if (inFlight.get(key) === promise) {
+          inFlight.delete(key)
+        }
+      })
+    inFlight.set(key, promise)
+    return promise
+  }
+
+  function makeApiRequestOptions() {
+    const opts = { timeoutMs: apiTimeoutMs }
+    if (typeof AbortSignal?.timeout === 'function') {
+      opts.signal = AbortSignal.timeout(apiTimeoutMs)
+    }
+    return opts
   }
 
   async function fetchLivePools() {
     return cached('pools:list', async () => {
-      try {
-        const list = await api.getPools()
-        if (Array.isArray(list)) return { source: 'api', pools: list }
-      } catch {
-        // Fallback to dynamic on-chain discovery via Global.count
+      if (api !== null) {
+        try {
+          const list = await api.getPools(makeApiRequestOptions())
+          if (Array.isArray(list)) return { source: 'api', pools: list }
+        } catch {
+          // Fallback to dynamic on-chain discovery via Global.count
+        }
       }
-      const pools = await client.getPools()
+      const pools =
+        !Object.hasOwn(client, 'getPools') && typeof client._getPoolsFromChain === 'function'
+          ? await client._getPoolsFromChain()
+          : await client.getPools()
       return { source: 'rpc', pools: Array.isArray(pools) ? pools : [] }
     })
   }
 
-  async function resolvePoolId(ref) {
-    const parsed = parsePoolRef(ref)
-    if (parsed.kind === 'id') return parsed.value
-    const { pools } = await fetchLivePools()
-    const match = pools.find((p) => {
-      const candidates = [p.symbol, p.receiptSymbol, p.receipt_symbol, p.name]
-        .filter((s) => typeof s === 'string')
-        .map((s) => s.toLowerCase())
-      return candidates.includes(parsed.value)
-    })
-    if (!match) {
-      throw new McpToolError('POOL_NOT_FOUND', `Unknown pool symbol "${ref}"`)
+  function findApiMetaByPoolId(pools, poolId) {
+    if (!Array.isArray(pools)) return null
+    return pools.find((p) => extractPoolIdFromMeta(p) === poolId) || null
+  }
+
+  function verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta) {
+    if (!apiMeta || typeof apiMeta !== 'object') return
+    const expectedPoolAddress = getPoolPda(resolvedProgramKey, poolId).toBase58()
+    const expectedReceiptMint = pubkeyString(pool.receiptToken)
+
+    if (apiMeta.address !== undefined && apiMeta.address !== null) {
+      if (typeof apiMeta.address !== 'string' || apiMeta.address !== expectedPoolAddress) {
+        throw new McpToolError(
+          'UPSTREAM_ERROR',
+          `API metadata address mismatch for pool ${poolId}`,
+          { retryable: false }
+        )
+      }
     }
-    const id = Number(match.id ?? match.poolId ?? match.pool_id)
-    if (!Number.isInteger(id) || id < 0) {
-      throw new McpToolError('POOL_NOT_FOUND', `Pool metadata for "${ref}" is missing a valid numeric ID`)
+    if (apiMeta.receiptTokenMint !== undefined && apiMeta.receiptTokenMint !== null) {
+      if (
+        typeof apiMeta.receiptTokenMint !== 'string' ||
+        apiMeta.receiptTokenMint !== expectedReceiptMint
+      ) {
+        throw new McpToolError(
+          'UPSTREAM_ERROR',
+          `API metadata receiptTokenMint mismatch for pool ${poolId}`,
+          { retryable: false }
+        )
+      }
     }
-    return id
+  }
+
+  async function resolvePoolRef(parsedRef, rawRef) {
+    if (parsedRef.kind === 'id') return { poolId: parsedRef.value, apiMeta: null }
+    const { source, pools } = await fetchLivePools()
+    const matches = pools.filter((p) => extractAllPoolSymbolsLower(p).includes(parsedRef.value))
+    if (matches.length === 0) {
+      throw new McpToolError('POOL_NOT_FOUND', `Unknown pool symbol "${rawRef}"`)
+    }
+    const resolvedIds = new Set()
+    for (const match of matches) {
+      const id = extractPoolIdFromMeta(match)
+      if (id === null) {
+        throw new McpToolError(
+          'POOL_NOT_FOUND',
+          `Pool metadata for "${rawRef}" is missing a valid numeric ID`
+        )
+      }
+      resolvedIds.add(id)
+    }
+    if (resolvedIds.size > 1) {
+      throw new McpToolError(
+        'UPSTREAM_ERROR',
+        `Ambiguous pool metadata for symbol "${rawRef}"`,
+        { retryable: false }
+      )
+    }
+    const [poolId] = resolvedIds
+    return {
+      poolId,
+      apiMeta: source === 'api' ? matches[0] : null,
+    }
   }
 
   function formatOnChainPool(pool, poolId, apiMeta = null) {
     return {
       poolId,
-      symbol: apiMeta?.symbol ?? apiMeta?.receiptSymbol ?? null,
-      poolAddress: getPoolPda(client.programPublicKey, poolId).toBase58(),
-      manager: pool.manager.toBase58(),
-      oracle: pool.oracle.toBase58(),
-      stakeToken: pool.stakeToken.toBase58(),
-      receiptToken: pool.receiptToken.toBase58(),
-      isNativeSol: pool.stakeToken.toBase58() === SOLANA_TOKEN_ADDRESS,
+      symbol: extractPoolSymbol(apiMeta),
+      poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+      manager: pubkeyString(pool.manager),
+      oracle: pubkeyString(pool.oracle),
+      stakeToken: pubkeyString(pool.stakeToken),
+      receiptToken: pubkeyString(pool.receiptToken),
+      isNativeSol: pubkeyString(pool.stakeToken) === SOLANA_TOKEN_ADDRESS,
       stakeRate: pool.stakeRate,
       unstakeRate: pool.unstakeRate,
       rateScale: RATE_SCALE,
@@ -440,17 +995,131 @@ export function createSynatraMcpRuntime(options = {}) {
     }
   }
 
+  async function fetchPoolsBatch(poolIds) {
+    const out = new Map()
+    const missingIds = []
+    const now = nowFn()
+    for (const poolId of poolIds) {
+      const hit = cacheTtlMs > 0 ? cache.get(`pool:${poolId}`) : null
+      if (hit && hit.expiresAt > now) {
+        cache.delete(`pool:${poolId}`)
+        cache.set(`pool:${poolId}`, hit)
+        out.set(poolId, hit.value)
+      } else {
+        missingIds.push(poolId)
+      }
+    }
+    if (missingIds.length === 0) return out
+
+    const canBatchDecode =
+      !Object.hasOwn(client, 'getPool') &&
+      typeof client.connection?.getMultipleAccountsInfo === 'function' &&
+      typeof client.program?.coder?.accounts?.decode === 'function'
+
+    if (canBatchDecode) {
+      const pdaKeys = missingIds.map((id) => getPoolPda(resolvedProgramKey, id))
+      const infos = []
+      for (let i = 0; i < pdaKeys.length; i += RPC_BATCH_CHUNK_SIZE) {
+        const chunk = await client.connection.getMultipleAccountsInfo(
+          pdaKeys.slice(i, i + RPC_BATCH_CHUNK_SIZE)
+        )
+        infos.push(...chunk)
+      }
+      for (let i = 0; i < missingIds.length; i++) {
+        const poolId = missingIds[i]
+        const info = infos[i]
+        if (!info || !info.owner || !info.owner.equals(resolvedProgramKey)) {
+          out.set(poolId, null)
+          continue
+        }
+        const raw = client.program.coder.accounts.decode('pool', info.data)
+        const normalized = {
+          ...raw,
+          id: toExactU64(raw.id),
+          stakeRate: toExactU64(raw.stakeRate),
+          unstakeRate: toExactU64(raw.unstakeRate),
+          receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
+          nonce: toExactU64(raw.nonce),
+        }
+        setCacheValue(`pool:${poolId}`, normalized)
+        out.set(poolId, normalized)
+      }
+      return out
+    }
+
+    const fetched = await Promise.all(
+      missingIds.map(async (poolId) => [poolId, await cached(`pool:${poolId}`, () => client.getPool(poolId))])
+    )
+    for (const [poolId, pool] of fetched) {
+      out.set(poolId, pool)
+    }
+    return out
+  }
+
   async function simulateUnsignedTx(tx) {
-    const res = await client.connection.simulateTransaction(tx, undefined, false)
+    const vtx = toVersionedTransaction(tx)
+    const commitment = client.commitment || client.connection?.commitment || 'confirmed'
+    let res
+    try {
+      res = await client.connection.simulateTransaction(vtx, {
+        sigVerify: false,
+        replaceRecentBlockhash: false,
+        commitment,
+      })
+    } catch (simErr) {
+      const isSendTxError =
+        simErr instanceof SendTransactionError ||
+        simErr?.name === 'SendTransactionError' ||
+        simErr?.code === -32002 ||
+        simErr?.transactionError !== undefined ||
+        (simErr?.data &&
+          typeof simErr.data === 'object' &&
+          ('err' in simErr.data || Array.isArray(simErr.data.logs)))
+      if (!isSendTxError) {
+        throw simErr
+      }
+      const rawLogs = Array.isArray(simErr.transactionLogs)
+        ? simErr.transactionLogs
+        : Array.isArray(simErr.logs)
+          ? simErr.logs
+          : Array.isArray(simErr.data?.logs)
+            ? simErr.data.logs
+            : []
+      const rawErr =
+        simErr.data?.err ??
+        simErr.transactionError?.message ??
+        simErr.transactionMessage ??
+        simErr.message ??
+        'Transaction simulation failed'
+      const decodedProgramError = decodeIdlProgramError(fullErrorIdl, rawErr, rawLogs, {
+        programAddress: resolvedProgramKey.toBase58(),
+        tx: vtx,
+      })
+      return {
+        ok: false,
+        err: sanitizeStructuredValue(rawErr),
+        decodedProgramError,
+        unitsConsumed:
+          typeof simErr.data?.unitsConsumed === 'number' ? simErr.data.unitsConsumed : null,
+        logs: sanitizeSimulationLogs(rawLogs),
+      }
+    }
+
     const value = res?.value || res
-    const logs = Array.isArray(value?.logs) ? value.logs : []
-    const err = value?.err ?? null
+    const rawLogs = Array.isArray(value?.logs) ? value.logs : []
+    const rawErr = value?.err ?? null
+    const decodedProgramError = rawErr
+      ? decodeIdlProgramError(fullErrorIdl, rawErr, rawLogs, {
+          programAddress: resolvedProgramKey.toBase58(),
+          tx: vtx,
+        })
+      : null
     return {
-      ok: err === null,
-      err,
-      decodedProgramError: err ? decodeIdlProgramError(client.idl, err, logs) : null,
+      ok: rawErr === null,
+      err: rawErr === null ? null : sanitizeStructuredValue(rawErr),
+      decodedProgramError,
       unitsConsumed: typeof value?.unitsConsumed === 'number' ? value.unitsConsumed : null,
-      logs,
+      logs: sanitizeSimulationLogs(rawLogs),
     }
   }
 
@@ -480,8 +1149,8 @@ export function createSynatraMcpRuntime(options = {}) {
           return {
             asOf,
             source,
-            programAddress: client.programPublicKey.toBase58(),
-            idlTarget: client.idlTarget,
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
             count: pools.length,
             pools,
           }
@@ -489,18 +1158,25 @@ export function createSynatraMcpRuntime(options = {}) {
 
         case 'get_pool': {
           const args = assertPlainObject(rawArgs, ['pool'])
-          const poolId = await resolvePoolId(args.pool)
-          const [pool, { pools }] = await Promise.all([
+          const poolRef = parsePoolRef(args.pool)
+          const { poolId, apiMeta: resolvedMeta } = await resolvePoolRef(poolRef, args.pool)
+          const [pool, livePools] = await Promise.all([
             cached(`pool:${poolId}`, () => client.getPool(poolId)),
-            fetchLivePools(),
+            !resolvedMeta && api !== null
+              ? fetchLivePools()
+              : Promise.resolve({ source: resolvedMeta ? 'api' : 'rpc', pools: [] }),
           ])
           if (!pool) {
             throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
           }
+          const apiMeta =
+            resolvedMeta ||
+            (livePools.source === 'api' ? findApiMetaByPoolId(livePools.pools, poolId) : null)
+          verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+
           const supply = await cached(`supply:${poolId}`, () =>
             client.getCurrentSupply(pool.receiptToken)
           )
-          const apiMeta = pools.find((p) => Number(p.id ?? p.poolId ?? p.pool_id) === poolId) || null
           const cap = BigInt(pool.receiptMaxSupply)
           const supplyBn = BigInt(supply)
           return {
@@ -515,7 +1191,15 @@ export function createSynatraMcpRuntime(options = {}) {
 
         case 'get_rates': {
           const args = assertPlainObject(rawArgs, ['pool', 'stakeAmount', 'unstakeReceiptAmount'])
-          const poolId = await resolvePoolId(args.pool)
+          const poolRef = parsePoolRef(args.pool)
+          const stakeAmount =
+            args.stakeAmount !== undefined ? parseU64Arg(args.stakeAmount, 'stakeAmount') : null
+          const unstakeReceiptAmount =
+            args.unstakeReceiptAmount !== undefined
+              ? parseU64Arg(args.unstakeReceiptAmount, 'unstakeReceiptAmount')
+              : null
+
+          const { poolId } = await resolvePoolRef(poolRef, args.pool)
           const pool = await cached(`pool:${poolId}`, () => client.getPool(poolId))
           if (!pool) {
             throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
@@ -530,18 +1214,32 @@ export function createSynatraMcpRuntime(options = {}) {
             stakeRateDecimal: pool.stakeRate / RATE_SCALE,
             unstakeRateDecimal: pool.unstakeRate / RATE_SCALE,
           }
-          if (args.stakeAmount !== undefined) {
-            const amt = parseU64Arg(args.stakeAmount, 'stakeAmount')
+          if (stakeAmount !== null) {
+            const stakeRateBn = BigInt(pool.stakeRate)
+            if (stakeRateBn <= 0n) {
+              throw new McpToolError(
+                'UPSTREAM_ERROR',
+                `Pool ${poolId} has invalid on-chain stakeRate (${pool.stakeRate})`,
+                { retryable: false }
+              )
+            }
             result.stakePreview = {
-              inputAmount: amt.toString(),
-              expectedReceipt: previewStake(amt, BigInt(pool.stakeRate)).toString(),
+              inputAmount: stakeAmount.toString(),
+              expectedReceipt: previewStake(stakeAmount, stakeRateBn).toString(),
             }
           }
-          if (args.unstakeReceiptAmount !== undefined) {
-            const amt = parseU64Arg(args.unstakeReceiptAmount, 'unstakeReceiptAmount')
+          if (unstakeReceiptAmount !== null) {
+            const unstakeRateBn = BigInt(pool.unstakeRate)
+            if (unstakeRateBn <= 0n) {
+              throw new McpToolError(
+                'UPSTREAM_ERROR',
+                `Pool ${poolId} has invalid on-chain unstakeRate (${pool.unstakeRate})`,
+                { retryable: false }
+              )
+            }
             result.unstakePreview = {
-              receiptAmount: amt.toString(),
-              expectedOwed: previewUnstake(amt, BigInt(pool.unstakeRate)).toString(),
+              receiptAmount: unstakeReceiptAmount.toString(),
+              expectedOwed: previewUnstake(unstakeReceiptAmount, unstakeRateBn).toString(),
             }
           }
           return result
@@ -550,80 +1248,224 @@ export function createSynatraMcpRuntime(options = {}) {
         case 'get_user_position': {
           const args = assertPlainObject(rawArgs, ['wallet'])
           const wallet = parsePubkey(args.wallet, 'wallet')
-          const [{ pools }, claims] = await Promise.all([
+          const walletStr = wallet.toBase58()
+
+          const [livePools, claimsResult] = await Promise.all([
             fetchLivePools(),
-            api.getUserClaims(wallet.toBase58()).catch(() => []),
+            api !== null
+              ? api
+                  .getUserClaims(walletStr, undefined, makeApiRequestOptions())
+                  .then((data) =>
+                    Array.isArray(data)
+                      ? { ok: true, claims: data }
+                      : { ok: false, claims: null }
+                  )
+                  .catch(() => ({ ok: false, claims: null }))
+              : Promise.resolve({ ok: false, claims: null }),
           ])
-          const claimList = Array.isArray(claims) ? claims : []
-          const positions = []
-          for (const meta of pools) {
-            const poolId = Number(meta.id ?? meta.poolId ?? meta.pool_id)
-            if (!Number.isInteger(poolId) || poolId < 0) continue
-            const pool = await cached(`pool:${poolId}`, () => client.getPool(poolId))
+
+          const seenPoolIds = new Set()
+          const candidates = []
+          for (const meta of livePools.pools) {
+            const poolId = extractPoolIdFromMeta(meta)
+            if (poolId === null || seenPoolIds.has(poolId)) continue
+            seenPoolIds.add(poolId)
+            candidates.push({ poolId, meta })
+            if (candidates.length >= MAX_POSITION_POOLS) break
+          }
+
+          const poolMap = await fetchPoolsBatch(candidates.map((c) => c.poolId))
+          const activePools = []
+          for (const { poolId, meta } of candidates) {
+            const pool = poolMap.get(poolId)
             if (!pool) continue
-            const receiptAta = getAta(wallet, pool.receiptToken)
-            let balance = 0n
-            let decimals = null
-            try {
-              const bal = await client.connection.getTokenAccountBalance(receiptAta)
-              balance = BigInt(bal.value.amount)
-              decimals = bal.value.decimals
-            } catch {
-              // No ATA means 0 balance; fetch decimals if needed
-              try {
-                const mint = await cached(`mint:${pool.receiptToken.toBase58()}`, () =>
-                  getMintFn(client.connection, pool.receiptToken)
+            if (livePools.source === 'api') {
+              verifyApiPoolMetaAgainstOnChain(poolId, pool, meta)
+            }
+            activePools.push({
+              poolId,
+              meta,
+              pool,
+              receiptAta: getAta(wallet, pool.receiptToken),
+            })
+          }
+
+          const balancesAndDecimals = new Array(activePools.length)
+          if (typeof client.connection?.getMultipleAccountsInfo === 'function') {
+            const ataKeys = activePools.map((entry) => entry.receiptAta)
+            const mintKeys = []
+            const mintIndexByKey = new Map()
+            const cachedDecimalsByMint = new Map()
+            const now = nowFn()
+
+            for (const entry of activePools) {
+              const mintStr = pubkeyString(entry.pool.receiptToken)
+              const hit = cacheTtlMs > 0 ? cache.get(`mint:${mintStr}`) : null
+              if (hit && hit.expiresAt > now) {
+                cache.delete(`mint:${mintStr}`)
+                cache.set(`mint:${mintStr}`, hit)
+                cachedDecimalsByMint.set(mintStr, hit.value.decimals)
+              } else if (!mintIndexByKey.has(mintStr)) {
+                mintIndexByKey.set(mintStr, ataKeys.length + mintKeys.length)
+                mintKeys.push(
+                  entry.pool.receiptToken instanceof PublicKey
+                    ? entry.pool.receiptToken
+                    : new PublicKey(mintStr)
                 )
-                decimals = mint.decimals
-              } catch {
-                decimals = null
               }
             }
-            const redeemable =
-              balance > 0n ? previewUnstake(balance, BigInt(pool.unstakeRate)) : 0n
-            const poolClaims = claimList.filter(
-              (c) => Number(c.poolId ?? c.pool_id) === poolId
+
+            const allKeys = [...ataKeys, ...mintKeys]
+            const infos = []
+            for (let i = 0; i < allKeys.length; i += RPC_BATCH_CHUNK_SIZE) {
+              const chunk = await client.connection.getMultipleAccountsInfo(
+                allKeys.slice(i, i + RPC_BATCH_CHUNK_SIZE)
+              )
+              infos.push(...chunk)
+            }
+
+            for (const [mintStr, idx] of mintIndexByKey.entries()) {
+              const mintInfo = infos[idx]
+              if (mintInfo) {
+                const parsedMint = parseSplMintAccount(mintInfo)
+                setCacheValue(`mint:${mintStr}`, { decimals: parsedMint.decimals })
+                cachedDecimalsByMint.set(mintStr, parsedMint.decimals)
+              } else {
+                cachedDecimalsByMint.set(mintStr, null)
+              }
+            }
+
+            for (let i = 0; i < activePools.length; i++) {
+              const entry = activePools[i]
+              const ataInfo = infos[i]
+              const mintKey =
+                entry.pool.receiptToken instanceof PublicKey
+                  ? entry.pool.receiptToken
+                  : new PublicKey(pubkeyString(entry.pool.receiptToken))
+              const balance = ataInfo
+                ? parseSplTokenAccountAmount(ataInfo, wallet, mintKey)
+                : 0n
+              const decimals = cachedDecimalsByMint.get(mintKey.toBase58()) ?? null
+              balancesAndDecimals[i] = { balance, decimals }
+            }
+          } else {
+            const fetched = await Promise.all(
+              activePools.map(async ({ pool, receiptAta }) => {
+                try {
+                  const bal = await client.connection.getTokenAccountBalance(receiptAta)
+                  return {
+                    balance: BigInt(bal.value.amount),
+                    decimals: bal.value.decimals,
+                  }
+                } catch (err) {
+                  const isMissing =
+                    isMissingTokenAccountError(err) ||
+                    err?.name === 'TokenAccountNotFoundError' ||
+                    /TokenAccountNotFoundError/i.test(String(err?.message ?? ''))
+                  if (!isMissing) throw err
+                  try {
+                    const mint = await cached(`mint:${pubkeyString(pool.receiptToken)}`, () =>
+                      getMintFn(client.connection, pool.receiptToken)
+                    )
+                    return {
+                      balance: 0n,
+                      decimals: typeof mint?.decimals === 'number' ? mint.decimals : null,
+                    }
+                  } catch (mintErr) {
+                    const isMintMissing =
+                      isMissingTokenAccountError(mintErr) ||
+                      mintErr?.name === 'TokenAccountNotFoundError' ||
+                      /TokenAccountNotFoundError/i.test(String(mintErr?.message ?? ''))
+                    if (!isMintMissing) throw mintErr
+                    return { balance: 0n, decimals: null }
+                  }
+                }
+              })
             )
-            const openClaims = poolClaims.filter((c) => !c.fulfilled)
-            positions.push({
+            for (let i = 0; i < fetched.length; i++) {
+              balancesAndDecimals[i] = fetched[i]
+            }
+          }
+
+          const claimList = claimsResult.ok ? claimsResult.claims : null
+          const positions = activePools.map(({ poolId, meta, pool, receiptAta }, i) => {
+            const { balance, decimals } = balancesAndDecimals[i]
+            const unstakeRateBn = BigInt(pool.unstakeRate)
+            let redeemableUnderlying = '0'
+            if (balance > 0n) {
+              redeemableUnderlying =
+                unstakeRateBn > 0n ? previewUnstake(balance, unstakeRateBn).toString() : null
+            }
+
+            let openClaimsCount = null
+            let totalClaimsCount = null
+            if (claimList !== null) {
+              const poolClaims = claimList.filter((c) => extractClaimPoolId(c) === poolId)
+              openClaimsCount = poolClaims.filter((c) => !c.fulfilled).length
+              totalClaimsCount = poolClaims.length
+            }
+
+            return {
               poolId,
-              symbol: meta.symbol ?? meta.receiptSymbol ?? null,
-              receiptToken: pool.receiptToken.toBase58(),
+              symbol: extractPoolSymbol(meta),
+              receiptToken: pubkeyString(pool.receiptToken),
               receiptAta: receiptAta.toBase58(),
               balance: balance.toString(),
               decimals,
               unstakeRate: pool.unstakeRate,
               rateScale: RATE_SCALE,
-              redeemableUnderlying: redeemable.toString(),
-              openClaimsCount: openClaims.length,
-              totalClaimsCount: poolClaims.length,
-            })
-          }
-          return {
+              redeemableUnderlying,
+              openClaimsCount,
+              totalClaimsCount,
+            }
+          })
+
+          const out = {
             asOf,
-            source: 'rpc+api',
-            wallet: wallet.toBase58(),
+            source: claimsResult.ok ? 'rpc+api' : 'rpc',
+            wallet: walletStr,
             positions,
           }
+          if (!claimsResult.ok) {
+            out.claimsUnavailable = true
+          }
+          return out
         }
 
         case 'get_pending_claims': {
           const args = assertPlainObject(rawArgs, ['wallet', 'pool', 'includeFulfilled'])
           const wallet = parsePubkey(args.wallet, 'wallet')
-          const includeFulfilled = Boolean(args.includeFulfilled)
+          const includeFulfilled = parseOptionalBoolean(
+            args.includeFulfilled,
+            'includeFulfilled',
+            false
+          )
+          const poolRef = args.pool !== undefined ? parsePoolRef(args.pool) : null
+
+          if (api === null) {
+            throw new McpToolError(
+              'API_DISABLED',
+              'Pending claims require Synatra API, which is disabled in this runtime',
+              { retryable: false }
+            )
+          }
+
+          const query = includeFulfilled ? undefined : { fulfilled: false }
+          const reqOpts = makeApiRequestOptions()
+          const walletStr = wallet.toBase58()
           let claims
-          if (args.pool !== undefined) {
-            const poolId = await resolvePoolId(args.pool)
-            claims = await api.getPoolUserClaims(poolId, wallet.toBase58())
+          if (poolRef !== null) {
+            const { poolId } = await resolvePoolRef(poolRef, args.pool)
+            claims = await api.getPoolUserClaims(poolId, walletStr, query, reqOpts)
           } else {
-            claims = await api.getUserClaims(wallet.toBase58())
+            claims = await api.getUserClaims(walletStr, query, reqOpts)
           }
           const list = Array.isArray(claims) ? claims : []
           const filtered = includeFulfilled ? list : list.filter((c) => !c.fulfilled)
           return {
             asOf,
             source: 'api',
-            wallet: wallet.toBase58(),
+            wallet: walletStr,
             includeFulfilled,
             count: filtered.length,
             payoutNote:
@@ -634,21 +1476,28 @@ export function createSynatraMcpRuntime(options = {}) {
 
         case 'get_pool_config': {
           const args = assertPlainObject(rawArgs, ['pool'])
-          const poolId = await resolvePoolId(args.pool)
-          const [pool, { pools }] = await Promise.all([
+          const poolRef = parsePoolRef(args.pool)
+          const { poolId, apiMeta: resolvedMeta } = await resolvePoolRef(poolRef, args.pool)
+          const [pool, livePools] = await Promise.all([
             cached(`pool:${poolId}`, () => client.getPool(poolId)),
-            fetchLivePools(),
+            !resolvedMeta && api !== null
+              ? fetchLivePools()
+              : Promise.resolve({ source: resolvedMeta ? 'api' : 'rpc', pools: [] }),
           ])
           if (!pool) {
             throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
           }
-          const apiMeta = pools.find((p) => Number(p.id ?? p.poolId ?? p.pool_id) === poolId) || null
+          const apiMeta =
+            resolvedMeta ||
+            (livePools.source === 'api' ? findApiMetaByPoolId(livePools.pools, poolId) : null)
+          verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+
           return {
             asOf,
             source: apiMeta ? 'rpc+api' : 'rpc',
-            programAddress: client.programPublicKey.toBase58(),
-            idlTarget: client.idlTarget,
-            globalAddress: client.globalPublicKey.toBase58(),
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
+            globalAddress: resolvedGlobalKey.toBase58(),
             ...formatOnChainPool(pool, poolId, apiMeta),
           }
         }
@@ -662,7 +1511,7 @@ export function createSynatraMcpRuntime(options = {}) {
             'priorityFeeMicroLamports',
             'simulate',
           ])
-          const poolId = await resolvePoolId(args.pool)
+          const poolRef = parsePoolRef(args.pool)
           const wallet = parsePubkey(args.wallet, 'wallet')
           const payer = args.payer !== undefined ? parsePubkey(args.payer, 'payer') : wallet
           const amount = parseU64Arg(args.amount, 'amount')
@@ -670,13 +1519,34 @@ export function createSynatraMcpRuntime(options = {}) {
             args.priorityFeeMicroLamports !== undefined
               ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
               : 0
-          const shouldSimulate = args.simulate !== false
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
 
           // Fresh pool read (no stale cache)
           const pool = await client.getPool(poolId)
           if (!pool) {
             throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
           }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const stakeRateBn = BigInt(pool.stakeRate)
+          if (stakeRateBn <= 0n) {
+            throw new McpToolError(
+              'UPSTREAM_ERROR',
+              `Pool ${poolId} has invalid on-chain stakeRate (${pool.stakeRate})`,
+              { retryable: false }
+            )
+          }
+          const expectedReceipt = previewStake(amount, stakeRateBn)
+          if (expectedReceipt === 0n) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              'Stake amount is too small: expected receipt amount rounds down to 0'
+            )
+          }
+
           const ix = await client.buildStakeInstruction(poolId, amount, {
             userPublicKey: wallet,
             payerPublicKey: payer,
@@ -693,7 +1563,8 @@ export function createSynatraMcpRuntime(options = {}) {
             .serialize({ requireAllSignatures: false, verifySignatures: false })
             .toString('base64')
           const simulation = shouldSimulate ? await simulateUnsignedTx(tx) : null
-          const isSol = pool.stakeToken.toBase58() === SOLANA_TOKEN_ADDRESS
+          const stakeToken = pubkeyString(pool.stakeToken)
+          const isSol = stakeToken === SOLANA_TOKEN_ADDRESS
 
           return {
             asOf,
@@ -701,12 +1572,17 @@ export function createSynatraMcpRuntime(options = {}) {
             signed: false,
             instructionName: isSol ? 'stake_sol' : 'stake_token',
             poolId,
-            programAddress: client.programPublicKey.toBase58(),
-            idlTarget: client.idlTarget,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken,
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),
             payer: payer.toBase58(),
             amount: amount.toString(),
-            expectedReceipt: previewStake(amount, BigInt(pool.stakeRate)).toString(),
+            expectedReceipt: expectedReceipt.toString(),
             blockhash,
             lastValidBlockHeight,
             unsignedTransactionBase64,
@@ -723,7 +1599,7 @@ export function createSynatraMcpRuntime(options = {}) {
             'priorityFeeMicroLamports',
             'simulate',
           ])
-          const poolId = await resolvePoolId(args.pool)
+          const poolRef = parsePoolRef(args.pool)
           const wallet = parsePubkey(args.wallet, 'wallet')
           const payer = args.payer !== undefined ? parsePubkey(args.payer, 'payer') : wallet
           const receiptAmount = parseU64Arg(args.receiptAmount, 'receiptAmount')
@@ -731,13 +1607,34 @@ export function createSynatraMcpRuntime(options = {}) {
             args.priorityFeeMicroLamports !== undefined
               ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
               : 0
-          const shouldSimulate = args.simulate !== false
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
 
           // Fresh pool read so `pool.nonce` is current for the ClaimRecord PDA
           const pool = await client.getPool(poolId)
           if (!pool) {
             throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
           }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const unstakeRateBn = BigInt(pool.unstakeRate)
+          if (unstakeRateBn <= 0n) {
+            throw new McpToolError(
+              'UPSTREAM_ERROR',
+              `Pool ${poolId} has invalid on-chain unstakeRate (${pool.unstakeRate})`,
+              { retryable: false }
+            )
+          }
+          const expectedOwed = previewUnstake(receiptAmount, unstakeRateBn)
+          if (expectedOwed === 0n) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              'Unstake amount is too small: expected payout amount rounds down to 0'
+            )
+          }
+
           const ix = await client.buildUnstakeInstruction(poolId, receiptAmount, {
             userPublicKey: wallet,
             payerPublicKey: payer,
@@ -755,7 +1652,7 @@ export function createSynatraMcpRuntime(options = {}) {
             .toString('base64')
           const simulation = shouldSimulate ? await simulateUnsignedTx(tx) : null
           const claimRecordAddress = getClaimRecordPda(
-            client.programPublicKey,
+            resolvedProgramKey,
             poolId,
             pool.nonce
           ).toBase58()
@@ -766,14 +1663,21 @@ export function createSynatraMcpRuntime(options = {}) {
             signed: false,
             instructionName: 'unstake',
             poolId,
-            programAddress: client.programPublicKey.toBase58(),
-            idlTarget: client.idlTarget,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken: pubkeyString(pool.stakeToken),
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),
             payer: payer.toBase58(),
             receiptAmount: receiptAmount.toString(),
             nonce: pool.nonce,
+            nonceWarning:
+              'Pool nonce is shared across all users of this pool; if another unstake lands before this transaction confirms, pool.nonce advances and this ClaimRecord PDA becomes stale.',
             claimRecordAddress,
-            expectedOwed: previewUnstake(receiptAmount, BigInt(pool.unstakeRate)).toString(),
+            expectedOwed: expectedOwed.toString(),
             payoutNote:
               'Unstaking burns receipt tokens and opens a ClaimRecord; payout is fulfilled later by the protocol.',
             blockhash,
@@ -785,26 +1689,65 @@ export function createSynatraMcpRuntime(options = {}) {
 
         case 'simulate_tx': {
           const args = assertPlainObject(rawArgs, ['unsignedTransactionBase64'])
+          const b64 = args.unsignedTransactionBase64
           if (
-            typeof args.unsignedTransactionBase64 !== 'string' ||
-            args.unsignedTransactionBase64.length === 0 ||
-            !/^[A-Za-z0-9+/=]+$/.test(args.unsignedTransactionBase64)
+            typeof b64 !== 'string' ||
+            b64.length === 0 ||
+            b64.length > MAX_TX_BASE64_LEN ||
+            b64.length % 4 !== 0 ||
+            !STRICT_BASE64_RE.test(b64)
           ) {
             throw new McpToolError(
               'INVALID_ARGUMENT',
-              'Invalid unsignedTransactionBase64: expected non-empty base64 string'
+              `Invalid unsignedTransactionBase64: expected canonical base64 string within ${MAX_TX_WIRE_BYTES} wire bytes`
             )
           }
-          let tx
+          const bytes = Buffer.from(b64, 'base64')
+          if (
+            bytes.length === 0 ||
+            bytes.length > MAX_TX_WIRE_BYTES ||
+            bytes.toString('base64') !== b64
+          ) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              `Invalid unsignedTransactionBase64: expected canonical base64 payload <= ${MAX_TX_WIRE_BYTES} bytes`
+            )
+          }
+          let vtx
           try {
-            tx = Transaction.from(Buffer.from(args.unsignedTransactionBase64, 'base64'))
+            vtx = VersionedTransaction.deserialize(bytes)
+            if (vtx.serialize().length !== bytes.length) {
+              throw new Error('trailing bytes')
+            }
           } catch {
             throw new McpToolError(
               'INVALID_ARGUMENT',
               'Invalid unsignedTransactionBase64: could not deserialize Solana Transaction'
             )
           }
-          const simulation = await simulateUnsignedTx(tx)
+          if (
+            !Array.isArray(vtx.signatures) ||
+            vtx.signatures.length === 0 ||
+            vtx.signatures.some((sig) => sig.some((byte) => byte !== 0))
+          ) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              'simulate_tx only accepts unsigned transactions (all signature slots must be empty)'
+            )
+          }
+          const staticKeys = vtx.message?.staticAccountKeys || []
+          const compiledIxs = vtx.message?.compiledInstructions || []
+          const targetsSynatra = compiledIxs.some((ix) => {
+            const pid = staticKeys[ix.programIdIndex]
+            return pid instanceof PublicKey && pid.equals(resolvedProgramKey)
+          })
+          if (!targetsSynatra) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              `simulate_tx only simulates transactions targeting Synatra program ${resolvedProgramKey.toBase58()}`
+            )
+          }
+          const simulation = await simulateUnsignedTx(vtx)
           return { asOf, ...simulation }
         }
 
@@ -823,6 +1766,10 @@ export function createSynatraMcpRuntime(options = {}) {
     enableBuild,
     listTools,
     callTool,
-    clearCache: () => cache.clear(),
+    clearCache: () => {
+      cacheGeneration++
+      cache.clear()
+      inFlight.clear()
+    },
   }
 }
