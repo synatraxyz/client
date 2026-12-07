@@ -3,14 +3,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Keypair, PublicKey } from '@solana/web3.js'
 import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { SynatraClient } from '../SynatraClient.js'
-import { BN } from '../src/core.js'
+import { SynatraClient, toExactU64 } from '../SynatraClient.js'
+import { BN, U64_MAX } from '../src/core.js'
 import { SynatraAdminClient } from '../admin.js'
 import { createSynatraMcpRuntime } from '../mcp/tools.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
-const RPC_URL = 'https://api.mainnet-beta.solana.com'
+const RPC_URL = 'http://127.0.0.1:8899'
 const LARGE_U64_BIGINT = 9007199254740993n // 2^53 + 1; Number() silently rounds to 9007199254740992
 const LARGE_U64_STR = LARGE_U64_BIGINT.toString(10)
 
@@ -31,36 +31,72 @@ function makeMintAccountInfo(supply) {
   return { data, owner: TOKEN_PROGRAM_ID, lamports: 1, executable: false }
 }
 
+const ALLOWED_CONVERSION_FUNCS = {
+  'src/core.js': [/^export function toExactU64\b/],
+  'mcp/tools.js': [/^function parseStrictPoolId\b/, /^export function decodeIdlProgramError\b/],
+}
+
 function findDisallowedNumberCalls(relPath) {
   const lines = fs.readFileSync(path.join(ROOT, relPath), 'utf8').split(/\r?\n/)
+  const patterns = ALLOWED_CONVERSION_FUNCS[relPath] || []
   const hits = []
-  let inToExactU64 = false
+  let allowedBraceDepth = 0
+  let inAllowed = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    if (relPath === 'src/core.js' && /^export function toExactU64\b/.test(line)) {
-      inToExactU64 = true
+    if (!inAllowed && patterns.some((re) => re.test(line))) {
+      inAllowed = true
+      allowedBraceDepth = 0
     }
-    if (!inToExactU64 && /\bNumber\(/.test(line)) {
+    if (inAllowed) {
+      for (const ch of line) {
+        if (ch === '{') allowedBraceDepth++
+        else if (ch === '}') allowedBraceDepth--
+      }
+      if (allowedBraceDepth <= 0 && line.includes('}')) {
+        inAllowed = false
+      }
+      continue
+    }
+    if (/\bNumber\(|\.toNumber\(|\bparseInt\(/.test(line)) {
       hits.push(`${relPath}:${i + 1}: ${line.trim()}`)
-    }
-    if (inToExactU64 && /^\}/.test(line)) {
-      inToExactU64 = false
     }
   }
   return hits
 }
 
 describe('Lossless u64 reads', () => {
-  test('src/core.js and admin.js contain no lossy Number(...) calls outside toExactU64', () => {
+  test('SDK and MCP runtime contain no disallowed Number(...)/.toNumber(...)/parseInt(...) calls', () => {
     const hits = [
       ...findDisallowedNumberCalls('src/core.js'),
       ...findDisallowedNumberCalls('admin.js'),
+      ...findDisallowedNumberCalls('SynatraClient.js'),
+      ...findDisallowedNumberCalls('mcp/tools.js'),
     ]
     if (hits.length > 0) {
       throw new Error(
-        `Lossy Number(...) calls found (use toExactU64 instead):\n${hits.join('\n')}`
+        `Lossy Number/.toNumber/parseInt calls found (use toExactU64 instead):\n${hits.join('\n')}`
       )
     }
+  })
+
+  test('toExactU64 handles 0n, MAX_SAFE_INTEGER, MAX_SAFE_INTEGER + 1, MAX_SAFE_INTEGER + 2, and U64_MAX boundaries', () => {
+    const maxSafe = BigInt(Number.MAX_SAFE_INTEGER)
+    const boundaryCases = [
+      [0n, 0],
+      [maxSafe, Number.MAX_SAFE_INTEGER],
+      [maxSafe + 1n, '9007199254740992'],
+      [maxSafe + 2n, '9007199254740993'],
+      [U64_MAX, '18446744073709551615'],
+    ]
+
+    for (const [bigVal, expected] of boundaryCases) {
+      expect(toExactU64(bigVal)).toBe(expected)
+      expect(toExactU64(bigVal.toString(10))).toBe(expected)
+      expect(toExactU64(new BN(bigVal.toString(10)))).toBe(expected)
+    }
+    expect(toExactU64(0)).toBe(0)
+    expect(toExactU64(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER)
   })
 
   test('getPool preserves u64 values above MAX_SAFE_INTEGER and returns numbers for small values', async () => {

@@ -6,45 +6,113 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const DEFAULT_SPEC_PATH = path.join(ROOT, 'openapi', 'synatra-api.json')
 const DEFAULT_OUT_PATH = path.join(ROOT, 'types', 'api.d.ts')
+const VALID_TS_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+export const MAX_SCHEMA_DEPTH = 32
 
-function refName(ref) {
+function isExecutedDirectly(metaUrl) {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl))
+  } catch {
+    return false
+  }
+}
+
+function validateTypeName(name, label = 'type name') {
+  if (typeof name !== 'string' || !VALID_TS_IDENTIFIER.test(name)) {
+    throw new Error(`Invalid ${label}: "${name}"`)
+  }
+  return name
+}
+
+function refName(ref, knownSchemas) {
   const prefix = '#/components/schemas/'
-  if (!ref.startsWith(prefix)) {
+  if (typeof ref !== 'string' || !ref.startsWith(prefix)) {
     throw new Error(`Unsupported $ref: ${ref}`)
   }
-  return ref.slice(prefix.length)
+  const name = validateTypeName(ref.slice(prefix.length), '$ref target')
+  if (knownSchemas && !knownSchemas.has(name)) {
+    throw new Error(`Unresolved $ref target: ${ref}`)
+  }
+  return name
 }
 
 function escapePropKey(key) {
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? key : JSON.stringify(key)
+  return VALID_TS_IDENTIFIER.test(key) ? key : JSON.stringify(key)
 }
 
 function renderLiteral(value) {
   return JSON.stringify(value)
 }
 
-function schemaToTs(schema, indent = 0) {
+function hasTopLevelUnion(ts) {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < ts.length; i++) {
+    const ch = ts[i]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '(' || ch === '[' || ch === '{' || ch === '<') {
+      depth++
+    } else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') {
+      if (depth > 0) depth--
+    } else if (ch === '|' && depth === 0) {
+      return true
+    }
+  }
+  return false
+}
+
+export function schemaToTs(schema, indent = 0, ctx = {}) {
+  const depth = ctx.depth ?? 0
+  const maxDepth = ctx.maxDepth ?? MAX_SCHEMA_DEPTH
+  if (depth > maxDepth) {
+    throw new Error(`OpenAPI schema exceeds maximum recursion depth (${maxDepth})`)
+  }
   if (!schema || typeof schema !== 'object') return 'unknown'
-  if (schema.$ref) return refName(schema.$ref)
+  if (schema.$ref) return refName(schema.$ref, ctx.knownSchemas)
+
+  const nextCtx = { ...ctx, depth: depth + 1, maxDepth }
 
   if (Array.isArray(schema.oneOf)) {
-    return schema.oneOf.map((item) => schemaToTs(item, indent)).join(' | ')
+    return schema.oneOf.length === 0
+      ? 'never'
+      : schema.oneOf.map((item) => schemaToTs(item, indent, nextCtx)).join(' | ')
   }
   if (Array.isArray(schema.anyOf)) {
-    return schema.anyOf.map((item) => schemaToTs(item, indent)).join(' | ')
+    return schema.anyOf.length === 0
+      ? 'never'
+      : schema.anyOf.map((item) => schemaToTs(item, indent, nextCtx)).join(' | ')
   }
   if (Array.isArray(schema.allOf)) {
-    return schema.allOf.map((item) => schemaToTs(item, indent)).join(' & ')
+    if (schema.allOf.length === 0) return 'unknown'
+    return schema.allOf
+      .map((item) => {
+        const ts = schemaToTs(item, indent, nextCtx)
+        return hasTopLevelUnion(ts) ? `(${ts})` : ts
+      })
+      .join(' & ')
   }
   if (Array.isArray(schema.enum)) {
-    return schema.enum.map(renderLiteral).join(' | ')
+    return schema.enum.length === 0 ? 'never' : schema.enum.map(renderLiteral).join(' | ')
   }
   if ('const' in schema) {
     return renderLiteral(schema.const)
   }
 
   if (Array.isArray(schema.type)) {
-    const types = schema.type.map((t) => schemaToTs({ ...schema, type: t }, indent))
+    const types = schema.type.map((t) => schemaToTs({ ...schema, type: t }, indent, nextCtx))
     return [...new Set(types)].join(' | ')
   }
 
@@ -60,21 +128,21 @@ function schemaToTs(schema, indent = 0) {
       return 'boolean'
     case 'array': {
       if (Array.isArray(schema.prefixItems)) {
-        const elems = schema.prefixItems.map((item) => schemaToTs(item, indent))
+        const elems = schema.prefixItems.map((item) => schemaToTs(item, indent, nextCtx))
         return `[${elems.join(', ')}]`
       }
-      const elem = schemaToTs(schema.items, indent)
+      const elem = schemaToTs(schema.items, indent, nextCtx)
       return elem.includes(' ') || elem.includes('|') || elem.includes('&')
         ? `Array<${elem}>`
         : `${elem}[]`
     }
     case 'object': {
       const props = schema.properties || {}
-      const propKeys = Object.keys(props)
+      const propKeys = Object.keys(props).sort()
       const required = new Set(schema.required || [])
       if (propKeys.length === 0) {
         if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-          return `Record<string, ${schemaToTs(schema.additionalProperties, indent)}>`
+          return `Record<string, ${schemaToTs(schema.additionalProperties, indent, nextCtx)}>`
         }
         return 'Record<string, unknown>'
       }
@@ -82,12 +150,12 @@ function schemaToTs(schema, indent = 0) {
       const closePad = ' '.repeat(indent)
       const lines = propKeys.map((key) => {
         const opt = required.has(key) ? '' : '?'
-        const valueType = schemaToTs(props[key], indent + 2)
+        const valueType = schemaToTs(props[key], indent + 2, nextCtx)
         return `${pad}${escapePropKey(key)}${opt}: ${valueType};`
       })
       if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
-        const extraType = schemaToTs(schema.additionalProperties, indent + 2)
-        const propTypes = propKeys.map((key) => schemaToTs(props[key], indent + 2))
+        const extraType = schemaToTs(schema.additionalProperties, indent + 2, nextCtx)
+        const propTypes = propKeys.map((key) => schemaToTs(props[key], indent + 2, nextCtx))
         const hasOptionalProp = propKeys.some((key) => !required.has(key))
         const unionTypes = [...new Set([extraType, ...propTypes])]
         if (hasOptionalProp && !unionTypes.includes('undefined')) {
@@ -99,7 +167,7 @@ function schemaToTs(schema, indent = 0) {
     }
     default:
       if (schema.properties) {
-        return schemaToTs({ ...schema, type: 'object' }, indent)
+        return schemaToTs({ ...schema, type: 'object' }, indent, nextCtx)
       }
       return 'unknown'
   }
@@ -287,6 +355,14 @@ const DEPRECATED_QUERY_FIELDS = {
   ],
 }
 
+function getKnownSchemas(spec) {
+  const schemas = spec?.components?.schemas
+  if (!schemas || typeof schemas !== 'object' || Array.isArray(schemas)) {
+    return null
+  }
+  return new Set(Object.keys(schemas))
+}
+
 export function resolveRouteQueryParams(spec, route) {
   const op = spec?.paths?.[route]?.get
   if (!op) {
@@ -295,7 +371,7 @@ export function resolveRouteQueryParams(spec, route) {
   return (op.parameters || []).filter((param) => param.in === 'query')
 }
 
-export function resolveRouteResponseTs(spec, route) {
+export function resolveRouteResponseTs(spec, route, ctx = null) {
   const op = spec?.paths?.[route]?.get
   if (!op) {
     throw new Error(`OpenAPI spec is missing GET operation for "${route}"`)
@@ -304,10 +380,11 @@ export function resolveRouteResponseTs(spec, route) {
   if (!schema) {
     throw new Error(`OpenAPI spec GET ${route} is missing 200 application/json response schema`)
   }
-  return schemaToTs(schema, 0)
+  const effectiveCtx = ctx || { knownSchemas: getKnownSchemas(spec), depth: 0, maxDepth: MAX_SCHEMA_DEPTH }
+  return schemaToTs(schema, 0, effectiveCtx)
 }
 
-function buildQueryInterfaceBlocks(spec) {
+function buildQueryInterfaceBlocks(spec, ctx) {
   const byName = new Map()
   for (const endpoint of API_ENDPOINTS) {
     if (!endpoint.queryType) continue
@@ -315,7 +392,7 @@ function buildQueryInterfaceBlocks(spec) {
     const fields = params.map((param) => ({
       name: param.name,
       required: Boolean(param.required),
-      ts: schemaToTs(param.schema, 0),
+      ts: schemaToTs(param.schema, 0, ctx),
     }))
     const signature = fields.map((f) => `${f.name}:${f.required ? '1' : '0'}:${f.ts}`).join('|')
     const existing = byName.get(endpoint.queryType)
@@ -346,10 +423,10 @@ function buildQueryInterfaceBlocks(spec) {
   return blocks.join('\n\n')
 }
 
-function buildMethodDeclarations(spec) {
+function buildMethodDeclarations(spec, ctx) {
   const decls = []
   for (const endpoint of API_ENDPOINTS) {
-    const returnTs = resolveRouteResponseTs(spec, endpoint.route)
+    const returnTs = resolveRouteResponseTs(spec, endpoint.route, ctx)
     const pathArgs = (endpoint.pathParams || []).map(([name, ts]) => `${name}: ${ts}`)
     if (endpoint.optionsOverload && endpoint.queryType) {
       decls.push(
@@ -382,8 +459,19 @@ function buildMethodDeclarations(spec) {
 }
 
 export function generateApiDts(spec) {
-  const schemas = spec?.components?.schemas || {}
+  const schemas = spec?.components?.schemas
+  if (!schemas || typeof schemas !== 'object' || Array.isArray(schemas) || Object.keys(schemas).length === 0) {
+    throw new Error('OpenAPI spec is missing components.schemas')
+  }
   const names = Object.keys(schemas).sort()
+  for (const name of names) {
+    validateTypeName(name, 'OpenAPI schema name')
+  }
+  const ctx = {
+    knownSchemas: new Set(names),
+    depth: 0,
+    maxDepth: MAX_SCHEMA_DEPTH,
+  }
 
   const lines = [
     '// AUTO-GENERATED from openapi/synatra-api.json (synatraxyz/api).',
@@ -393,7 +481,7 @@ export function generateApiDts(spec) {
 
   for (const name of names) {
     const def = schemas[name]
-    const ts = schemaToTs(def, 0)
+    const ts = schemaToTs(def, 0, ctx)
     lines.push(`export type ${name} = ${ts};`)
     lines.push('')
   }
@@ -412,7 +500,7 @@ export interface ApiRequestOptions<Q = never> {
   query?: Q;
 }
 
-${buildQueryInterfaceBlocks(spec)}
+${buildQueryInterfaceBlocks(spec, ctx)}
 
 export declare const SYNATRA_API_URL: string;
 
@@ -420,7 +508,7 @@ export declare class SynatraApiClient {
   readonly baseUrl: string;
   constructor(options?: string | SynatraApiClientOptions);
 
-${buildMethodDeclarations(spec)}
+${buildMethodDeclarations(spec, ctx)}
 }
 `)
 
@@ -450,16 +538,47 @@ export function runCheck({ specPath = DEFAULT_SPEC_PATH, outPath = DEFAULT_OUT_P
   console.log(`API types check passed: ${path.relative(ROOT, outPath)} matches ${path.relative(ROOT, specPath)}`)
 }
 
-const isMain =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+export function parseGenerateArgs(argv = process.argv.slice(2), cwd = process.cwd()) {
+  let check = false
+  let specPath = DEFAULT_SPEC_PATH
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--check') {
+      check = true
+      continue
+    }
+    if (arg === '--spec') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('--')) {
+        throw new Error('Missing value for --spec')
+      }
+      specPath = path.resolve(cwd, value)
+      i++
+      continue
+    }
+    if (arg.startsWith('--spec=')) {
+      const value = arg.slice('--spec='.length)
+      if (!value || value.startsWith('--')) {
+        throw new Error('Missing value for --spec')
+      }
+      specPath = path.resolve(cwd, value)
+      continue
+    }
+    throw new Error(`Unknown or unexpected argument: ${arg}`)
+  }
+  return { check, specPath }
+}
 
-if (isMain) {
-  const args = process.argv.slice(2)
-  const specIdx = args.indexOf('--spec')
-  const specPath = specIdx !== -1 && args[specIdx + 1] ? path.resolve(process.cwd(), args[specIdx + 1]) : DEFAULT_SPEC_PATH
-  if (args.includes('--check')) {
-    runCheck({ specPath })
-  } else {
-    runGenerate({ specPath })
+if (isExecutedDirectly(import.meta.url)) {
+  try {
+    const { check, specPath } = parseGenerateArgs()
+    if (check) {
+      runCheck({ specPath })
+    } else {
+      runGenerate({ specPath })
+    }
+  } catch (err) {
+    console.error(err.message)
+    process.exit(1)
   }
 }

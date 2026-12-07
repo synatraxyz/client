@@ -209,9 +209,15 @@ void checkConsumer;
   console.log('Typecheck passed across types/*.d.ts and nodenext/bundler/node consumers')
 }
 
-const isMain =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+function isExecutedDirectly(metaUrl) {
+  if (!process.argv[1]) return false
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl))
+  } catch {
+    return false
+  }
+}
 
-if (isMain) {
+if (isExecutedDirectly(import.meta.url)) {
   runTypecheck()
 }

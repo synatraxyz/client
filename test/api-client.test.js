@@ -451,4 +451,96 @@ describe('SynatraApiClient & OpenAPI types', () => {
       }
     }
   })
+
+  test('validates encodeSegment, merges options.signal/headers, and cleans up SynatraCore._fetchJson errors (#44)', async () => {
+    const captured = []
+    const api = new SynatraApiClient({
+      baseUrl: SYNATRA_API_URL,
+      headers: { 'X-Base': 'base-val', 'X-Override': 'from-base' },
+      fetch: async (url, init) => {
+        captured.push({ url, init })
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      },
+    })
+
+    // encodeSegment encoding & bigint support + error cases
+    await api.getPool(2n)
+    await api.getTransaction('a/b c?d=1#e')
+    expect(captured.map((c) => c.url)).toEqual([
+      `${SYNATRA_API_URL}/pools/2`,
+      `${SYNATRA_API_URL}/transactions/a%2Fb%20c%3Fd%3D1%23e`,
+    ])
+    expect(() => api.getPool(undefined)).toThrow(/Missing pool/)
+    expect(() => api.getPool('   ')).toThrow(/Missing pool/)
+    expect(() => api.getPool(NaN)).toThrow(/Invalid pool/)
+    expect(() => api.getPool({})).toThrow(/Invalid pool/)
+    expect(() => api.getPartner('..')).toThrow(/dot-segment/)
+
+    // options.signal with timeoutMs: 0 and case-insensitive options.headers merge without mutating base headers
+    const controller = new AbortController()
+    captured.length = 0
+    await api.getPrices({ timeoutMs: 0, signal: controller.signal, headers: { 'x-override': 'per-call', 'X-Extra': 'extra-val' } })
+    expect(captured[0].init.signal).toBe(controller.signal)
+    expect(captured[0].init.headers).toEqual({
+      'X-Base': 'base-val',
+      'x-override': 'per-call',
+      'X-Extra': 'extra-val',
+    })
+    await api.getPrices()
+    expect(captured[1].init.headers).toEqual({
+      'X-Base': 'base-val',
+      'X-Override': 'from-base',
+    })
+
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('cancelled early'))
+    const abortCheckApi = new SynatraApiClient({
+      baseUrl: SYNATRA_API_URL,
+      fetch: async (_url, init) => {
+        if (init.signal?.aborted) throw init.signal.reason || new Error('aborted')
+        return { ok: true, status: 200, json: async () => ({}) }
+      },
+    })
+    await expect(abortCheckApi.getPrices({ signal: preAborted.signal })).rejects.toThrow(/cancelled early/)
+
+    // SynatraCore._fetchJson cleans up _inflight on network rejection, non-OK HTTP, body.cancel failure, and AbortController timer fallback
+    const core = new SynatraClient('http://127.0.0.1:8899', null, 'https://api.example.test', 0, false, {
+      apiTimeoutMs: 5000,
+    })
+    const origFetch = globalThis.fetch
+    const origTimeoutFn = AbortSignal.timeout
+    let mode = 'reject'
+    globalThis.fetch = async () => {
+      if (mode === 'reject') throw new TypeError('network down')
+      if (mode === 'cancel-throws') {
+        return {
+          ok: false,
+          status: 503,
+          body: {
+            cancel: async () => {
+              throw new Error('stream locked')
+            },
+          },
+        }
+      }
+      return { ok: true, status: 200, json: async () => [{ id: 0 }] }
+    }
+    try {
+      await expect(core.getApys()).rejects.toThrow('network down')
+      expect(core._inflight.size).toBe(0)
+
+      mode = 'cancel-throws'
+      await expect(core.getApys()).rejects.toThrow('HTTP error! status: 503')
+      expect(core._inflight.size).toBe(0)
+
+      // Exercise AbortController timer fallback path when AbortSignal.timeout is absent
+      AbortSignal.timeout = undefined
+      mode = 'ok'
+      await expect(core.getApys()).resolves.toEqual([{ id: 0 }])
+      expect(core._inflight.size).toBe(0)
+    } finally {
+      globalThis.fetch = origFetch
+      AbortSignal.timeout = origTimeoutFn
+    }
+  })
 })

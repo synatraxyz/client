@@ -437,6 +437,173 @@
       "data": "5a5f6b2acd7c32e100ca9a3b00000000"
     }
   ],
+  "largeU64Instructions": [
+    {
+      "name": "stake_sol",
+      "poolId": 0,
+      "amount": "9007199254740993",
+      "keys": [
+        {
+          "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "yso11GJ3cEsFbmLV9XaFNg2rAmH9yN4oNNbGSDUAVq6",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "Crgowsjcg26p2EGeQjwzWnznCL2LbAQVGgzkcVRKoDBh",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "11111111111111111111111111111111",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "data": "c8269d9bf539eca80100000000002000"
+    },
+    {
+      "name": "stake_token",
+      "poolId": 1,
+      "amount": "18446744073709551615",
+      "keys": [
+        {
+          "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "Fm8E4fEAiRraWP2EhMfycyYzYdvNgzQiKUwhxCCUB4ho",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "yUSDGaRxJ2Xh4nJdqaR1JRHLxEr7BTCqdnfhSaaETPE",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "C4PRXFV6Gf5mytVZb6RoeLsG8CjcFWzR2EJ3dvwPTUJH",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "7FMmXWhG1FaMU8ZdoRgxpjrmGUfzhea8PLEZFarxuHfM",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "DME9KG2K16wTWvpMrijFHDzsENZAf1YS7DLwzWG2AiHU",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "11111111111111111111111111111111",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "data": "bf7fc165256057d3ffffffffffffffff"
+    },
+    {
+      "name": "unstake",
+      "poolId": 1,
+      "nonce": "9007199254740993",
+      "amount": "18446744073709551615",
+      "keys": [
+        {
+          "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "Fm8E4fEAiRraWP2EhMfycyYzYdvNgzQiKUwhxCCUB4ho",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "yUSDGaRxJ2Xh4nJdqaR1JRHLxEr7BTCqdnfhSaaETPE",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "7FMmXWhG1FaMU8ZdoRgxpjrmGUfzhea8PLEZFarxuHfM",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "3WiEsz5tdPr1USNRJVyTnSZHDpFRim41LDmaynnUsCLQ",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "11111111111111111111111111111111",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "data": "5a5f6b2acd7c32e1ffffffffffffffff"
+    }
+  ],
   "adminInstructions": [
     {
       "target": "deployed",
@@ -755,6 +922,63 @@
       "data": "88ebb505656d395180b2e60e00000000"
     },
     {
+      "target": "deployed",
+      "name": "update_limit",
+      "variant": "u64_max",
+      "params": {
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "pool_id": 1,
+        "new_limit": "18446744073709551615"
+      },
+      "keys": [
+        {
+          "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "signer": true,
+          "writable": false
+        },
+        {
+          "pubkey": "Fm8E4fEAiRraWP2EhMfycyYzYdvNgzQiKUwhxCCUB4ho",
+          "signer": false,
+          "writable": true
+        }
+      ],
+      "data": "b54b2434455c5a41ffffffffffffffff"
+    },
+    {
+      "target": "deployed",
+      "name": "withdraw_sol",
+      "variant": "gt_2_53",
+      "params": {
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "pool_id": 0,
+        "amount": "9007199254740993",
+        "destination": "SysvarRent111111111111111111111111111111111"
+      },
+      "keys": [
+        {
+          "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "SysvarRent111111111111111111111111111111111",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "11111111111111111111111111111111",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "data": "91834a8841892a260100000000002000"
+    },
+    {
       "target": "latest",
       "name": "initialize",
       "params": {
@@ -1067,6 +1291,58 @@
     },
     {
       "target": "latest",
+      "name": "update_limit",
+      "variant": "u64_max",
+      "params": {
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "pool_id": 1,
+        "new_limit": "18446744073709551615"
+      },
+      "keys": [
+        {
+          "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "signer": true,
+          "writable": false
+        },
+        {
+          "pubkey": "Fm8E4fEAiRraWP2EhMfycyYzYdvNgzQiKUwhxCCUB4ho",
+          "signer": false,
+          "writable": true
+        }
+      ],
+      "data": "b54b2434455c5a41ffffffffffffffff"
+    },
+    {
+      "target": "latest",
+      "name": "withdraw_sol",
+      "variant": "gt_2_53",
+      "params": {
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "pool_id": 0,
+        "amount": "9007199254740993",
+        "destination": "SysvarRent111111111111111111111111111111111"
+      },
+      "keys": [
+        {
+          "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "signer": true,
+          "writable": false
+        },
+        {
+          "pubkey": "2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "SysvarRent111111111111111111111111111111111",
+          "signer": false,
+          "writable": true
+        }
+      ],
+      "data": "91834a8841892a260100000000002000"
+    },
+    {
+      "target": "latest",
       "name": "update_config",
       "variant": "both_some",
       "params": {
@@ -1191,6 +1467,30 @@
       "amount": "2500000",
       "rate": "104000",
       "expected": "2600000"
+    },
+    {
+      "kind": "stake",
+      "amount": "9007199254740993",
+      "rate": "104321",
+      "expected": "8634118973879653"
+    },
+    {
+      "kind": "stake",
+      "amount": "18446744073709551615",
+      "rate": "104321",
+      "expected": "17682675658505527760"
+    },
+    {
+      "kind": "unstake",
+      "amount": "9007199254740993",
+      "rate": "104000",
+      "expected": "9367487224930632"
+    },
+    {
+      "kind": "unstake",
+      "amount": "18446744073709551615",
+      "rate": "99999",
+      "expected": "18446559606268814519"
     }
   ]
 }

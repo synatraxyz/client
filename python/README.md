@@ -9,9 +9,8 @@ It separates the **public** customer surface (`synatra_client`) from the full-ID
 touches private keys, never signs, and does not call an RPC node: fetch account data and send
 transactions with the Solana library of your choice (for example `solders` or `solana-py`).
 
-All amounts are integers in base units. Rates are integers scaled by `RATE_SCALE = 100_000`. Live
-pools (`0–5`: `ySOL`, `yUSD`, `yBTC`, `yETH`, `yHYPE`, `yZEC`) should be discovered dynamically from
-`GET https://api.synatra.xyz/pools` or on-chain `Global.count`.
+All amounts are integers in base units. Rates are integers scaled by `RATE_SCALE = 100_000`. Discover
+active pools dynamically from `GET https://api.synatra.xyz/pools` or on-chain `Global.count`.
 
 ## Public Surface (`synatra_client`)
 
@@ -57,8 +56,8 @@ ix = sc_admin.set_rates_instruction(manager_pubkey, pool_id=0, stake_rate=105_00
 ix = sc_admin.fulfill_instruction(fulfiller_pubkey, pool, claim_record)
 ix = sc_admin.withdraw_instruction(manager_pubkey, pool, 1_000_000, destination_pubkey)
 
-# Undeployed `main` instructions require idl_target='latest':
-ix = sc_admin.update_pool_roles_instruction(admin_pubkey, pool_id=0, new_oracle=new_oracle_pubkey, idl_target='latest')
+# Undeployed `main` instructions require idl_target='latest' (only the pool manager can set `new_oracle`; global admin rotates `new_manager`):
+ix = sc_admin.update_pool_roles_instruction(manager_pubkey, pool_id=0, new_oracle=new_oracle_pubkey, idl_target='latest')
 ```
 
 An unstake does not pay out at once: it opens a claim record (`sc.claim_address(pool_id, nonce)`)

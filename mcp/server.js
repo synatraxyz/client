@@ -5,6 +5,7 @@
  * Read-only by default. Pass `--enable-build` (or `SYNATRA_MCP_ENABLE_BUILD=1`) to expose
  * unsigned transaction build + simulate tools. Never holds keys, never signs, never broadcasts.
  */
+import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
@@ -629,10 +630,16 @@ export function startStdioServer(
   return { close }
 }
 
-const isMain =
-  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+function isExecutedDirectly(metaUrl) {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(metaUrl))
+  } catch {
+    return false
+  }
+}
 
-if (isMain) {
+if (isExecutedDirectly(import.meta.url)) {
   try {
     const config = parseConfigFromEnvAndArgs()
     const runtime = createSynatraMcpRuntime(config)

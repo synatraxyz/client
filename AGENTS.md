@@ -13,12 +13,6 @@ Org rules for `synatraxyz/client` are enforced locally via CLI checks in `synatr
 
 ## Checks
 
-Requires Node >= 20.10. Offline verification commands:
-
 ```sh
-npm run idl:check
-npm run api:types:check
-npm run test:offline
-npm run test:python
-npm run test:rust
+npm run check:offline
 ```

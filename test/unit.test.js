@@ -4,11 +4,13 @@
  * Run with: npm test
  */
 
-import { SynatraClient } from "../SynatraClient.js";
-import { Keypair } from "@solana/web3.js";
+import { SynatraClient, SOLANA_TOKEN_ADDRESS } from "../SynatraClient.js";
+import { BN } from "../src/core.js";
+import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
 // Test configuration
-const RPC_URL = "https://api.mainnet-beta.solana.com";
+const RPC_URL = "http://127.0.0.1:8899";
 const SOL_POOL_ID = 0; // SOL staking pool (receipt: ySOL)
 const USDC_POOL_ID = 1; // USDC staking pool (receipt: yUSD)
 const TEST_SOL_AMOUNT = 1000000; // 0.001 SOL in lamports
@@ -169,260 +171,252 @@ describe("SynatraClient", () => {
     });
   });
 
-  describe("Comprehensive Staking Tests", () => {
+  describe("Comprehensive Staking Tests (offline mocked)", () => {
     let testKeypair;
     let testWallet;
+    let stakeMint;
+    let solReceiptMint;
+    let usdcReceiptMint;
+
+    function makeMintAccountInfo(supply) {
+      const data = Buffer.alloc(MINT_SIZE);
+      MintLayout.encode(
+        {
+          mintAuthorityOption: 0,
+          mintAuthority: PublicKey.default,
+          supply: BigInt(supply),
+          decimals: 9,
+          isInitialized: true,
+          freezeAuthorityOption: 0,
+          freezeAuthority: PublicKey.default,
+        },
+        data
+      );
+      return { data, owner: TOKEN_PROGRAM_ID, lamports: 1, executable: false };
+    }
+
+    function makeRawPool({ id, stakeToken, receiptToken, stakeRate = 105_000, unstakeRate = 104_500, nonce = 7 }) {
+      return {
+        id: new BN(id),
+        manager: testKeypair.publicKey,
+        oracle: testKeypair.publicKey,
+        stakeToken,
+        receiptToken,
+        stakeRate: new BN(stakeRate),
+        unstakeRate: new BN(unstakeRate),
+        receiptMaxSupply: new BN(10_000_000_000),
+        nonce: new BN(nonce),
+      };
+    }
+
+    function makeClient() {
+      const client = new SynatraClient(RPC_URL, testKeypair, "", 0, false);
+      client.setWallet(testWallet);
+      return client;
+    }
 
     beforeEach(() => {
       testKeypair = Keypair.generate();
+      stakeMint = Keypair.generate().publicKey;
+      solReceiptMint = Keypair.generate().publicKey;
+      usdcReceiptMint = Keypair.generate().publicKey;
       testWallet = {
         publicKey: testKeypair.publicKey,
         signTransaction: async (tx) => {
-          tx.partialSign(testKeypair);
+          if (tx instanceof VersionedTransaction) {
+            tx.sign([testKeypair]);
+          } else {
+            tx.partialSign(testKeypair);
+          }
           return tx;
         },
       };
     });
 
-    test("SOL Pool - fetch pool data", async () => {
-      const client = new SynatraClient(
-        RPC_URL,
-        testKeypair,
-        undefined,
-        0,
-        true
-      );
-      client.setWallet(testWallet);
+    test("SOL Pool - fetch pool data & supply (and null when missing)", async () => {
+      const client = makeClient();
+      const rawSolPool = makeRawPool({
+        id: SOL_POOL_ID,
+        stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
+        receiptToken: solReceiptMint,
+        stakeRate: 108_500,
+      });
 
-      try {
-        const pool = await client.getPool(SOL_POOL_ID);
-        if (!pool) {
-          console.log(
-            "    ℹ️  SOL pool not found - expected in test environment"
-          );
-          return;
-        }
+      client.program.account.pool.fetch = async () => rawSolPool;
+      client.connection.getAccountInfo = async () => makeMintAccountInfo(555_000_000n);
 
-        console.log(
-          `    📊 SOL Pool - Stake Rate: ${pool.stakeRate}, ID: ${pool.id}`
-        );
-        const supply = await client.getCurrentSupply(SOL_POOL_ID);
-        console.log(`    📊 Current Supply: ${supply}`);
-      } catch (error) {
-        if (
-          error.message.includes("_bn") ||
-          error.message.includes("Cannot read properties of undefined")
-        ) {
-          console.log(
-            "    ⚠️  Node.js compatibility issue detected - continuing with other tests"
-          );
-          return; // Consider this a pass since it's a known issue
-        }
-        throw error;
-      }
+      const pool = await client.getPool(SOL_POOL_ID);
+      expect(pool).not.toBeNull();
+      expect(pool.id).toBe(SOL_POOL_ID);
+      expect(pool.stakeRate).toBe(108_500);
+      expect(pool.receiptToken.equals(solReceiptMint)).toBe(true);
+
+      const supply = await client.getCurrentSupply(SOL_POOL_ID);
+      expect(supply).toBe(555_000_000);
+
+      client.program.account.pool.fetch = async () => {
+        throw new Error("Account does not exist or has no data");
+      };
+      await expect(client.getPool(SOL_POOL_ID)).resolves.toBeNull();
     });
 
-    test("USDC Pool - fetch pool data", async () => {
-      const client = new SynatraClient(
-        RPC_URL,
-        testKeypair,
-        undefined,
-        0,
-        true
-      );
-      client.setWallet(testWallet);
+    test("USDC Pool - fetch pool data & supply", async () => {
+      const client = makeClient();
+      const rawUsdcPool = makeRawPool({
+        id: USDC_POOL_ID,
+        stakeToken: stakeMint,
+        receiptToken: usdcReceiptMint,
+        stakeRate: 102_000,
+        unstakeRate: 101_500,
+      });
 
-      try {
-        const pool = await client.getPool(USDC_POOL_ID);
-        if (!pool) {
-          console.log(
-            "    ℹ️  USDC pool not found - expected in test environment"
-          );
-          return;
-        }
+      client.program.account.pool.fetch = async () => rawUsdcPool;
+      client.connection.getAccountInfo = async () => makeMintAccountInfo(123_456_789n);
 
-        console.log(
-          `    📊 USDC Pool - Stake Rate: ${pool.stakeRate}, ID: ${pool.id}`
-        );
-        const supply = await client.getCurrentSupply(USDC_POOL_ID);
-        console.log(`    📊 Current Supply: ${supply}`);
-      } catch (error) {
-        if (
-          error.message.includes("_bn") ||
-          error.message.includes("Cannot read properties of undefined")
-        ) {
-          console.log(
-            "    ⚠️  Node.js compatibility issue detected - continuing with other tests"
-          );
-          return; // Consider this a pass since it's a known issue
-        }
-        throw error;
-      }
+      const pool = await client.getPool(USDC_POOL_ID);
+      expect(pool).not.toBeNull();
+      expect(pool.id).toBe(USDC_POOL_ID);
+      expect(pool.stakeRate).toBe(102_000);
+      expect(pool.unstakeRate).toBe(101_500);
+
+      const supply = await client.getCurrentSupply(USDC_POOL_ID);
+      expect(supply).toBe(123_456_789);
     });
 
-    test("SOL Staking - stake() method call", async () => {
-      const client = new SynatraClient(
-        RPC_URL,
-        testKeypair,
-        undefined,
-        0,
-        true
-      );
-      client.setWallet(testWallet);
+    test("SOL Staking - stake() validates balance/missing pool and broadcasts signed tx", async () => {
+      const client = makeClient();
 
-      try {
-        const txSignature = await client.stake(SOL_POOL_ID, 10000); // 0.00001 SOL
-        console.log(`    🎉 SOL Staking successful: ${txSignature}`);
-      } catch (error) {
-        if (error.message.includes("Insufficient SOL balance")) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - validation working`
-          );
-          return; // This is success - validation is working
-        }
-        if (error.message.includes("Pool not found")) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - pools may not exist yet`
-          );
-          return; // This is success - method executed correctly
-        }
-        if (
-          error.message.includes("_bn") ||
-          error.message.includes("Cannot read properties of undefined")
-        ) {
-          console.log(
-            "    ⚠️  Node.js compatibility issue - test framework working"
-          );
-          return;
-        }
-        throw error;
-      }
+      // Missing pool fails closed
+      client.program.account.pool.fetch = async () => {
+        throw new Error("Account does not exist");
+      };
+      await expect(client.stake(SOL_POOL_ID, 10_000)).rejects.toThrow("Pool not found");
+
+      // Insufficient SOL balance fails closed
+      client.program.account.pool.fetch = async () =>
+        makeRawPool({
+          id: SOL_POOL_ID,
+          stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
+          receiptToken: solReceiptMint,
+        });
+      client.connection.getBalance = async () => 500;
+      await expect(client.stake(SOL_POOL_ID, 10_000)).rejects.toThrow("Insufficient SOL balance");
+
+      // Happy path confirms signed transaction
+      let sentBytes = null;
+      client.connection.getBalance = async () => 5_000_000;
+      client.connection.getLatestBlockhash = async () => ({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 123,
+      });
+      client.connection.sendRawTransaction = async (raw) => {
+        sentBytes = raw;
+        return "sig-sol-stake-ok";
+      };
+      client.connection.confirmTransaction = async () => ({ value: { err: null } });
+
+      const txSignature = await client.stake(SOL_POOL_ID, 10_000);
+      expect(txSignature).toBe("sig-sol-stake-ok");
+      expect(sentBytes).toBeInstanceOf(Uint8Array);
+      expect(sentBytes.length).toBeGreaterThan(0);
     });
 
-    test("USDC Staking - stake() method call", async () => {
-      const client = new SynatraClient(
-        RPC_URL,
-        testKeypair,
-        undefined,
-        0,
-        true
-      );
-      client.setWallet(testWallet);
+    test("USDC Staking - stake() validates token ATA/balance and broadcasts signed tx", async () => {
+      const client = makeClient();
+      client.program.account.pool.fetch = async () =>
+        makeRawPool({
+          id: USDC_POOL_ID,
+          stakeToken: stakeMint,
+          receiptToken: usdcReceiptMint,
+        });
 
-      try {
-        const txSignature = await client.stake(USDC_POOL_ID, 1000); // Small amount
-        console.log(`    🎉 USDC Staking successful: ${txSignature}`);
-      } catch (error) {
-        if (
-          error.message.includes("Insufficient token balance") ||
-          error.message.includes("Token account not found")
-        ) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - validation working`
-          );
-          return; // This is success - validation is working
-        }
-        if (error.message.includes("Pool not found")) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - pools may not exist yet`
-          );
-          return; // This is success - method executed correctly
-        }
-        if (
-          error.message.includes("_bn") ||
-          error.message.includes("Cannot read properties of undefined")
-        ) {
-          console.log(
-            "    ⚠️  Node.js compatibility issue - test framework working"
-          );
-          return;
-        }
-        throw error;
-      }
+      // Missing ATA
+      client.connection.getTokenAccountBalance = async () => {
+        throw new Error("could not find account");
+      };
+      await expect(client.stake(USDC_POOL_ID, 1000)).rejects.toThrow(
+        "Token account not found or insufficient balance"
+      );
+
+      // Insufficient token balance
+      client.connection.getTokenAccountBalance = async () => ({
+        value: { amount: "500", decimals: 6 },
+      });
+      await expect(client.stake(USDC_POOL_ID, 1000)).rejects.toThrow("Insufficient token balance");
+
+      // Happy path
+      client.connection.getTokenAccountBalance = async () => ({
+        value: { amount: "5000", decimals: 6 },
+      });
+      client.connection.getLatestBlockhash = async () => ({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 456,
+      });
+      client.connection.sendRawTransaction = async () => "sig-usdc-stake-ok";
+      client.connection.confirmTransaction = async () => ({ value: { err: null } });
+
+      const txSignature = await client.stake(USDC_POOL_ID, 1000);
+      expect(txSignature).toBe("sig-usdc-stake-ok");
     });
 
-    test("SOL Unstaking - unstake() method call", async () => {
-      const client = new SynatraClient(
-        RPC_URL,
-        testKeypair,
-        undefined,
-        0,
-        true
-      );
-      client.setWallet(testWallet);
+    test("SOL Unstaking - unstake() validates receipt balance and broadcasts signed tx", async () => {
+      const client = makeClient();
+      client.program.account.pool.fetch = async () =>
+        makeRawPool({
+          id: SOL_POOL_ID,
+          stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
+          receiptToken: solReceiptMint,
+        });
 
-      try {
-        const txSignature = await client.unstake(SOL_POOL_ID, 10000);
-        console.log(`    🎉 SOL Unstaking successful: ${txSignature}`);
-      } catch (error) {
-        if (
-          error.message.includes("Insufficient token balance") ||
-          error.message.includes("Token account not found")
-        ) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - validation working`
-          );
-          return; // This is success - validation is working
-        }
-        if (error.message.includes("Pool not found")) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - pools may not exist yet`
-          );
-          return; // This is success - method executed correctly
-        }
-        if (
-          error.message.includes("_bn") ||
-          error.message.includes("Cannot read properties of undefined")
-        ) {
-          console.log(
-            "    ⚠️  Node.js compatibility issue - test framework working"
-          );
-          return;
-        }
-        throw error;
-      }
+      client.connection.getTokenAccountBalance = async () => ({
+        value: { amount: "100", decimals: 9 },
+      });
+      await expect(client.unstake(SOL_POOL_ID, 10_000)).rejects.toThrow(
+        "Insufficient token balance"
+      );
+
+      client.connection.getTokenAccountBalance = async () => ({
+        value: { amount: "20000", decimals: 9 },
+      });
+      client.connection.getLatestBlockhash = async () => ({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 789,
+      });
+      client.connection.sendRawTransaction = async () => "sig-sol-unstake-ok";
+      client.connection.confirmTransaction = async () => ({ value: { err: null } });
+
+      const txSignature = await client.unstake(SOL_POOL_ID, 10_000);
+      expect(txSignature).toBe("sig-sol-unstake-ok");
     });
 
-    test("USDC Unstaking - unstake() method call", async () => {
-      const client = new SynatraClient(
-        RPC_URL,
-        testKeypair,
-        undefined,
-        0,
-        true
-      );
-      client.setWallet(testWallet);
+    test("USDC Unstaking - unstake() validates missing ATA and broadcasts signed tx", async () => {
+      const client = makeClient();
+      client.program.account.pool.fetch = async () =>
+        makeRawPool({
+          id: USDC_POOL_ID,
+          stakeToken: stakeMint,
+          receiptToken: usdcReceiptMint,
+        });
 
-      try {
-        const txSignature = await client.unstake(USDC_POOL_ID, 1000);
-        console.log(`    🎉 USDC Unstaking successful: ${txSignature}`);
-      } catch (error) {
-        if (
-          error.message.includes("Insufficient token balance") ||
-          error.message.includes("Token account not found")
-        ) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - validation working`
-          );
-          return; // This is success - validation is working
-        }
-        if (error.message.includes("Pool not found")) {
-          console.log(
-            `    ℹ️  Expected: ${error.message} - pools may not exist yet`
-          );
-          return; // This is success - method executed correctly
-        }
-        if (
-          error.message.includes("_bn") ||
-          error.message.includes("Cannot read properties of undefined")
-        ) {
-          console.log(
-            "    ⚠️  Node.js compatibility issue - test framework working"
-          );
-          return;
-        }
-        throw error;
-      }
+      client.connection.getTokenAccountBalance = async () => {
+        throw new Error("Account not found");
+      };
+      await expect(client.unstake(USDC_POOL_ID, 1000)).rejects.toThrow(
+        "Token account not found or insufficient balance"
+      );
+
+      client.connection.getTokenAccountBalance = async () => ({
+        value: { amount: "5000", decimals: 6 },
+      });
+      client.connection.getLatestBlockhash = async () => ({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 999,
+      });
+      client.connection.sendRawTransaction = async () => "sig-usdc-unstake-ok";
+      client.connection.confirmTransaction = async () => ({ value: { err: null } });
+
+      const txSignature = await client.unstake(USDC_POOL_ID, 1000);
+      expect(txSignature).toBe("sig-usdc-unstake-ok");
     });
 
     test("Staking input validation - invalid pool ID", async () => {

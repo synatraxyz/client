@@ -178,6 +178,12 @@ describe('Public vs Admin Surface Separation', () => {
     }))
     const composed = client._composeComputeBudget(encoded)
     expect(composed.length).toBe(2)
+    const priceDecoded = composed.find((ix) => ix.data[0] === 3)
+    const limitDecoded = composed.find((ix) => ix.data[0] === 2)
+    expect(priceDecoded).toBeDefined()
+    expect(limitDecoded).toBeDefined()
+    expect(Buffer.from(priceDecoded.data).readBigUInt64LE(1)).toBe(2500n)
+    expect(Buffer.from(limitDecoded.data).readUInt32LE(1)).toBe(200_000 + 120_000)
   })
 
   test('getPools reads dynamically from API without hardcoded [0, 1] filter', async () => {
@@ -1332,5 +1338,178 @@ describe('Public vs Admin Surface Separation', () => {
     expect(pubNames).not.toContain('set_rates')
     const fullAdminIdl = resolveIdl({ surface: 'admin' })
     expect(fullAdminIdl.instructions.map((ix) => ix.name)).toContain('withdraw_sol')
+  })
+
+  test('offline mutators: all 12 SynatraAdminClient .rpc() methods, setProvider/removeWallet, getPool errors, and stake/unstake/zap happy paths (#44)', async () => {
+    const signer = Keypair.generate()
+    const manager = Keypair.generate().publicKey
+    const oracle = Keypair.generate().publicKey
+    const stakeToken = Keypair.generate().publicKey
+    const receiptToken = Keypair.generate().publicKey
+    const claimer = Keypair.generate().publicKey
+    const destination = Keypair.generate().publicKey
+
+    // 1. All 12 signed admin mutators (deployed + latest)
+    const sentPayloads = []
+    const admin = new SynatraAdminClient(RPC_URL, signer, '', 1500, false, {
+      idlTarget: 'latest',
+    })
+    admin.connection.getLatestBlockhash = async () => ({
+      blockhash: Keypair.generate().publicKey.toBase58(),
+      lastValidBlockHeight: 500,
+    })
+    admin.connection.sendRawTransaction = async (raw) => {
+      const tx = VersionedTransaction.deserialize(raw)
+      sentPayloads.push(tx)
+      return `sig-admin-${sentPayloads.length}`
+    }
+    admin.connection.confirmTransaction = async () => ({ value: { err: null } })
+
+    const solPool = {
+      id: 0,
+      manager: signer.publicKey,
+      oracle,
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken,
+      stakeRate: 100_000,
+      unstakeRate: 100_000,
+      receiptMaxSupply: 1_000_000,
+      nonce: 1,
+    }
+    const splPool = {
+      id: 1,
+      manager: signer.publicKey,
+      oracle,
+      stakeToken,
+      receiptToken,
+      stakeRate: 100_000,
+      unstakeRate: 100_000,
+      receiptMaxSupply: 1_000_000,
+      nonce: 2,
+    }
+    admin.getPool = async (poolId) => (Number(poolId) === 0 ? solPool : splPool)
+    admin.getClaimRecord = async (poolId, nonce) => ({
+      poolId: Number(poolId),
+      nonce: Number(nonce),
+      claimer,
+      fulfilled: false,
+    })
+
+    expect(await admin.initialize(signer.publicKey, 0, false)).toBe('sig-admin-1')
+    expect(
+      await admin.createPool({
+        poolId: 2,
+        manager,
+        oracle,
+        stakeToken,
+        receiptToken,
+        stakeRate: 100_000,
+        unstakeRate: 100_000,
+        receiptMaxSupply: 1_000_000,
+      })
+    ).toBe('sig-admin-2')
+    expect(await admin.setRates(0, 105_000, 104_500)).toBe('sig-admin-3')
+    expect(await admin.updateLimit(1, 5_000_000)).toBe('sig-admin-4')
+    expect(await admin.fulfillSol(0, 1)).toBe('sig-admin-5')
+    expect(await admin.fulfillToken(1, 2)).toBe('sig-admin-6')
+    expect(await admin.fulfill(0, 1)).toBe('sig-admin-7')
+    expect(await admin.fulfill(1, 2)).toBe('sig-admin-8')
+    expect(await admin.withdrawSol(0, 1_000, destination)).toBe('sig-admin-9')
+    expect(await admin.withdrawToken(1, 1_000, stakeToken, destination)).toBe('sig-admin-10')
+    expect(await admin.withdraw(0, 1_000, destination)).toBe('sig-admin-11')
+    expect(await admin.withdraw(1, 1_000, destination)).toBe('sig-admin-12')
+    expect(await admin.updateConfig(manager, true)).toBe('sig-admin-13')
+    expect(await admin.updatePoolRoles(0, manager, oracle)).toBe('sig-admin-14')
+
+    expect(sentPayloads).toHaveLength(14)
+    for (const tx of sentPayloads) {
+      // Every signed admin tx includes priority fee + instruction and valid signature
+      expect(tx.message.compiledInstructions.length).toBe(2)
+      expect(tx.signatures[0].some((b) => b !== 0)).toBe(true)
+    }
+
+    // 2. setProvider & removeWallet
+    const client = new SynatraClient(RPC_URL, signer, '')
+    expect(() => client.setProvider(null)).toThrow('provider must be an object')
+    expect(() => client.setProvider('invalid')).toThrow('provider must be an object')
+
+    const customConn = {
+      commitment: 'confirmed',
+      getLatestBlockhash: async () => ({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 777,
+      }),
+      sendRawTransaction: async () => 'sig-pub-ok',
+      confirmTransaction: async () => ({ value: { err: null } }),
+      getBalance: async () => 5_000_000,
+      getTokenAccountBalance: async () => ({ value: { amount: '5000000', decimals: 6 } }),
+      getMultipleAccountsInfo: async () => [],
+    }
+    const providerKey = Keypair.generate()
+    client.setProvider({
+      connection: customConn,
+      publicKey: providerKey.publicKey,
+    })
+    expect(client.connection).toBe(customConn)
+    expect(client.userPublicKey.equals(providerKey.publicKey)).toBe(true)
+
+    client.setProvider({
+      connection: customConn,
+      wallet: new KeypairWallet(signer),
+    })
+    expect(client.userPublicKey.equals(signer.publicKey)).toBe(true)
+
+    client.removeWallet()
+    expect(client.userPublicKey).toBeUndefined()
+    expect(client.provider.publicKey).toBeUndefined()
+    expect(() => client._validateWallet()).toThrow('No wallet set')
+    await expect(client.stake(0, 1_000)).rejects.toThrow('No wallet set')
+
+    // 3. getPool errors
+    await expect(client.getPool(-1)).rejects.toThrow('Invalid pool ID')
+    client.program.account.pool.fetch = async () => {
+      throw new Error('Account does not exist or has no data')
+    }
+    await expect(client.getPool(0)).resolves.toBeNull()
+    client.program.account.pool.fetch = async () => {
+      throw new Error('429 Too Many Requests')
+    }
+    await expect(client.getPool(0)).rejects.toThrow('429 Too Many Requests')
+
+    // 4. stake, unstake, zap happy paths
+    client.setWallet(new KeypairWallet(signer))
+    client.setPriorityFee(1000)
+    client.getPool = async (poolId) => (Number(poolId) === 0 ? solPool : splPool)
+
+    expect(await client.stake(0, 50_000)).toBe('sig-pub-ok')
+    expect(await client.stake(1, 50_000)).toBe('sig-pub-ok')
+    expect(await client.unstake(1, 25_000)).toBe('sig-pub-ok')
+
+    const swapIx = SystemProgram.transfer({
+      fromPubkey: signer.publicKey,
+      toPubkey: signer.publicKey,
+      lamports: 1,
+    })
+    const encodeIx = (ix) => ({
+      programId: ix.programId.toBase58(),
+      accounts: ix.keys.map((k) => ({ ...k, pubkey: k.pubkey.toBase58() })),
+      data: Buffer.from(ix.data).toString('base64'),
+    })
+    const zapSig = await client.zap(
+      0,
+      {
+        computeBudgetInstructions: [
+          encodeIx(ComputeBudgetProgram.setComputeUnitLimit({ units: 150_000 })),
+          encodeIx(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 100 })),
+        ],
+        setupInstructions: [encodeIx(swapIx)],
+        swapInstruction: encodeIx(swapIx),
+        cleanupInstruction: encodeIx(swapIx),
+        otherInstructions: [encodeIx(swapIx)],
+        addressLookupTableAddresses: [],
+      },
+      100_000
+    )
+    expect(zapSig).toBe('sig-pub-ok')
   })
 })

@@ -234,6 +234,29 @@ class PublicInstructionTest(unittest.TestCase):
             by_name['unstake'],
         )
 
+    def test_large_u64_public_instructions(self):
+        usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
+        ysol, yusd = (sc.Pubkey(m) for m in VECTORS['receiptMints'])
+        by_name = {i['name']: i for i in VECTORS['largeU64Instructions']}
+        self.check(
+            sc.stake_sol_instruction(USER, 0, ysol, int(by_name['stake_sol']['amount'])),
+            by_name['stake_sol'],
+        )
+        self.check(
+            sc.stake_token_instruction(USER, 1, usdc, yusd, int(by_name['stake_token']['amount'])),
+            by_name['stake_token'],
+        )
+        self.check(
+            sc.unstake_instruction(
+                USER,
+                1,
+                yusd,
+                int(by_name['unstake']['nonce']),
+                int(by_name['unstake']['amount']),
+            ),
+            by_name['unstake'],
+        )
+
     def test_rejects_bad_amounts(self):
         receipt = sc.Pubkey(VECTORS['receiptMints'][0])
         for bad in [0, -1, 1.5, 2**64, True]:
