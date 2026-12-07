@@ -4,8 +4,8 @@
  * Run with: npm test
  */
 
-import { SynatraClient, SOLANA_TOKEN_ADDRESS } from "../SynatraClient.js";
-import { BN } from "../src/core.js";
+import { SynatraClient, SOLANA_TOKEN_ADDRESS, getAta, getPda } from "../SynatraClient.js";
+import { BN, asPublicKey } from "../src/core.js";
 import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
@@ -101,6 +101,15 @@ describe("SynatraClient", () => {
       expect(() => client._validatePoolId(USDC_POOL_ID)).not.toThrow();
       expect(() => client._validateAmount(TEST_SOL_AMOUNT)).not.toThrow();
       expect(() => client._validateAmount(TEST_USDC_AMOUNT)).not.toThrow();
+    });
+
+    test("Public key validation rejects integers and oversized Base58 strings (#51)", () => {
+      const mint = Keypair.generate().publicKey;
+      expect(() => asPublicKey(1_000_000, "destination")).toThrow(TypeError);
+      expect(() => asPublicKey(0, "destination")).toThrow(TypeError);
+      expect(() => asPublicKey("1".repeat(45), "destination")).toThrow(/32-44/);
+      expect(() => getAta(0, mint)).toThrow(TypeError);
+      expect(() => getPda(123, "global")).toThrow(TypeError);
     });
   });
 

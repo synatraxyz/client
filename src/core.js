@@ -22,12 +22,13 @@ const {
   VersionedTransaction,
 } = web3
 
-export { BN, SYNATRA_API_URL }
+export { BN, PublicKey, SYNATRA_API_URL, SystemProgram }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
 const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
 export const SYNATRA_PROGRAM_ADDRESS = 'synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur'
 export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
+const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
 export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
 )
@@ -43,6 +44,18 @@ const MAX_COMPUTE_UNIT_LIMIT = 1_400_000
 const MAX_MULTIPLE_ACCOUNTS = 16
 const DEFAULT_CONFIRM_TIMEOUT_MS = 90_000
 const COMPUTE_BUDGET_PROGRAM_ID = ComputeBudgetProgram.programId.toBase58()
+const JUPITER_V6_PROGRAM_ID = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4'
+export const JUPITER_V6_ALLOWED_PROGRAMS = Object.freeze([
+  JUPITER_V6_PROGRAM_ID,
+  TOKEN_PROGRAM_ID.toBase58(),
+  TOKEN_2022_PROGRAM_ID.toBase58(),
+  ASSOCIATED_TOKEN_PROGRAM_ID.toBase58(),
+  COMPUTE_BUDGET_PROGRAM_ID,
+  SystemProgram.programId.toBase58(),
+])
+const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
+const CANONICAL_BASE64_RE =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/
 const GLOBAL_ACCOUNT_DISCRIMINATOR = Uint8Array.from([167, 232, 232, 177, 200, 108, 114, 127])
 
 export function isMissingTokenAccountError(err) {
@@ -65,6 +78,12 @@ function validatePriorityFee(value) {
 function decodeBase64(value) {
   if (typeof value !== 'string') {
     throw new TypeError('Instruction data must be a base64 string')
+  }
+  if (!CANONICAL_BASE64_RE.test(value)) {
+    throw new Error('Instruction data must be canonical base64')
+  }
+  if (value.length === 0) {
+    return new Uint8Array(0)
   }
   if (typeof globalThis.atob === 'function') {
     const binary = globalThis.atob(value)
@@ -356,8 +375,8 @@ export function getClaimRecordPda(programId, poolId, nonce) {
  * @returns {PublicKey}
  */
 export function getAta(owner, mint) {
-  const ownerKey = owner instanceof PublicKey ? owner : new PublicKey(owner)
-  const mintKey = mint instanceof PublicKey ? mint : new PublicKey(mint)
+  const ownerKey = asPublicKey(owner, 'owner')
+  const mintKey = asPublicKey(mint, 'mint')
   const [ataPublicKey] = PublicKey.findProgramAddressSync(
     [ownerKey.toBuffer(), TOKEN_PROGRAM_ID.toBuffer(), mintKey.toBuffer()],
     ASSOCIATED_TOKEN_PROGRAM_ID
@@ -366,8 +385,39 @@ export function getAta(owner, mint) {
 }
 
 export function asPublicKey(value, label = 'publicKey') {
-  if (!value) throw new Error(`Missing ${label}`)
-  return value instanceof PublicKey ? value : new PublicKey(value)
+  if (value === null || value === undefined || value === '') {
+    throw new Error(`Missing ${label}`)
+  }
+  if (value instanceof PublicKey) {
+    return value
+  }
+  if (typeof value === 'string') {
+    if (value.length < 32 || value.length > 44 || !BASE58_PUBKEY_RE.test(value)) {
+      throw new Error(`Invalid ${label}: expected Base58 public key string (32-44 chars)`)
+    }
+    const pk = new PublicKey(value)
+    if (pk.toBase58() !== value) {
+      throw new Error(`Invalid ${label}: non-canonical Base58 public key`)
+    }
+    return pk
+  }
+  if (
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    !(value instanceof Uint8Array) &&
+    typeof value.toBytes === 'function'
+  ) {
+    const bytes = value.toBytes()
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength !== 32) {
+      throw new TypeError(`Invalid ${label}: PublicKey.toBytes() must return 32-byte Uint8Array`)
+    }
+    const pk = new PublicKey(bytes)
+    if (typeof value.toBase58 === 'function' && pk.toBase58() !== value.toBase58()) {
+      throw new Error(`Invalid ${label}: PublicKey.toBase58() does not match toBytes()`)
+    }
+    return pk
+  }
+  throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
 }
 
 export class SynatraCore {
@@ -516,9 +566,13 @@ export class SynatraCore {
   }
 
   _validateWallet(overrideKey) {
-    const key = overrideKey ? asPublicKey(overrideKey, 'userPublicKey') : this.userPublicKey
-    if (!key) throw new Error('No wallet set')
-    return key
+    if (overrideKey !== undefined && overrideKey !== null && overrideKey !== '') {
+      return asPublicKey(overrideKey, 'userPublicKey')
+    }
+    if (this.userPublicKey === undefined || this.userPublicKey === null || this.userPublicKey === '') {
+      throw new Error('No wallet set')
+    }
+    return asPublicKey(this.userPublicKey, 'userPublicKey')
   }
 
   _validatePoolId(poolId) {
@@ -667,7 +721,13 @@ export class SynatraCore {
    */
   async getCurrentSupply(poolIdOrMint) {
     let mintKey
-    if (poolIdOrMint instanceof PublicKey || typeof poolIdOrMint === 'string') {
+    if (
+      poolIdOrMint instanceof PublicKey ||
+      typeof poolIdOrMint === 'string' ||
+      (typeof poolIdOrMint === 'object' &&
+        poolIdOrMint !== null &&
+        typeof poolIdOrMint.toBytes === 'function')
+    ) {
       mintKey = asPublicKey(poolIdOrMint, 'receiptTokenMint')
     } else {
       const pool = await this.getPool(poolIdOrMint)
@@ -935,15 +995,66 @@ export class SynatraCore {
   }
 
   _deserializeInstruction(instruction) {
-    return new TransactionInstruction({
-      programId: new PublicKey(instruction.programId),
-      keys: instruction.accounts.map((account) => ({
-        pubkey: new PublicKey(account.pubkey),
+    if (!instruction || typeof instruction !== 'object' || Array.isArray(instruction)) {
+      throw new TypeError('Invalid instruction: expected an object')
+    }
+    const programId = asPublicKey(instruction.programId, 'instruction.programId')
+    if (!Array.isArray(instruction.accounts)) {
+      throw new TypeError('Invalid instruction: accounts must be an array')
+    }
+    const keys = instruction.accounts.map((account, index) => {
+      if (!account || typeof account !== 'object' || Array.isArray(account)) {
+        throw new TypeError(`Invalid instruction: accounts[${index}] must be an object`)
+      }
+      if (typeof account.isSigner !== 'boolean') {
+        throw new TypeError(`Invalid instruction: accounts[${index}].isSigner must be a boolean`)
+      }
+      if (typeof account.isWritable !== 'boolean') {
+        throw new TypeError(`Invalid instruction: accounts[${index}].isWritable must be a boolean`)
+      }
+      return {
+        pubkey: asPublicKey(account.pubkey, `instruction.accounts[${index}].pubkey`),
         isSigner: account.isSigner,
         isWritable: account.isWritable,
-      })),
+      }
+    })
+    return new TransactionInstruction({
+      programId,
+      keys,
       data: decodeBase64(instruction.data),
     })
+  }
+
+  _normalizeAllowedProgramIds(allowedProgramIds) {
+    if (allowedProgramIds === undefined) return null
+    if (!Array.isArray(allowedProgramIds) && !(allowedProgramIds instanceof Set)) {
+      throw new TypeError('allowedProgramIds must be an array or Set of public keys')
+    }
+    const set = new Set()
+    for (const entry of allowedProgramIds) {
+      set.add(asPublicKey(entry, 'allowedProgramId').toBase58())
+    }
+    return set
+  }
+
+  _validateRouterInstruction(ix, signer, allowedProgramIdsSet = null) {
+    if (ix.programId.equals(this.programPublicKey)) {
+      throw new Error(
+        `Invalid Jupiter swap payload: instruction programId cannot target Synatra program (${this.programPublicKey.toBase58()})`
+      )
+    }
+    for (const key of ix.keys) {
+      if (key.isSigner && !key.pubkey.equals(signer)) {
+        throw new Error(
+          `Invalid Jupiter swap payload: instruction cannot require foreign signer (${key.pubkey.toBase58()})`
+        )
+      }
+    }
+    if (allowedProgramIdsSet !== null && !allowedProgramIdsSet.has(ix.programId.toBase58())) {
+      throw new Error(
+        `Invalid Jupiter swap payload: programId ${ix.programId.toBase58()} is not in allowedProgramIds`
+      )
+    }
   }
 
   async _getMultipleAccountsInfoBatched(keys = []) {
@@ -962,8 +1073,14 @@ export class SynatraCore {
   }
 
   async _getAddressLookupTables(addresses = []) {
+    if (addresses === undefined || addresses === null) return []
+    if (!Array.isArray(addresses)) {
+      throw new TypeError('addressLookupTableAddresses must be an array')
+    }
     if (!addresses.length) return []
-    const keys = addresses.map((address) => new PublicKey(address))
+    const keys = addresses.map((address, index) =>
+      asPublicKey(address, `addressLookupTableAddresses[${index}]`)
+    )
     const accounts = await this._getMultipleAccountsInfoBatched(keys)
     return accounts.map((account, i) => {
       if (!account) {
@@ -979,15 +1096,23 @@ export class SynatraCore {
     })
   }
 
-  _composeComputeBudget(jupiterInstructions = []) {
+  _composeComputeBudget(jupiterInstructions = [], { signer = null, allowedProgramIdsSet = null } = {}) {
+    const rawInstructions = jupiterInstructions ?? []
+    if (!Array.isArray(rawInstructions)) {
+      throw new TypeError('Invalid Jupiter swap payload: computeBudgetInstructions must be an array')
+    }
     const budget = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee()] : []
     let hasComputeUnitLimit = false
-    for (const instruction of jupiterInstructions) {
-      if (instruction.programId === COMPUTE_BUDGET_PROGRAM_ID) {
-        const data = decodeBase64(instruction.data)
+    for (const instruction of rawInstructions) {
+      const deserialized = this._deserializeInstruction(instruction)
+      if (signer) {
+        this._validateRouterInstruction(deserialized, signer, allowedProgramIdsSet)
+      }
+      if (deserialized.programId.toBase58() === COMPUTE_BUDGET_PROGRAM_ID) {
+        const data = deserialized.data
         if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_PRICE) {
           if (this.priorityFeeMicroLamports === 0) {
-            budget.push(this._deserializeInstruction(instruction))
+            budget.push(deserialized)
           }
           continue
         }
@@ -1005,7 +1130,7 @@ export class SynatraCore {
           continue
         }
       }
-      budget.push(this._deserializeInstruction(instruction))
+      budget.push(deserialized)
     }
     if (!hasComputeUnitLimit) {
       budget.push(
@@ -1129,30 +1254,70 @@ export class SynatraCore {
    * @param {number} poolId
    * @param {Object} swapInstructions
    * @param {number} stakeAmount
+   * @param {{ allowedProgramIds?: ReadonlyArray<PublicKey|string>|ReadonlySet<PublicKey|string> }} [opts={}]
    * @returns {Promise<string>} Transaction signature
    */
-  async zap(poolId, swapInstructions, stakeAmount) {
+  async zap(poolId, swapInstructions, stakeAmount, opts = {}) {
     const { signer, wallet } = this._snapshotSigningContext()
     this._validatePoolId(poolId)
     this._validateAmount(stakeAmount)
-    if (!swapInstructions || typeof swapInstructions !== 'object' || !swapInstructions.swapInstruction) {
+    const normalizedOpts = opts === undefined || opts === null ? {} : opts
+    if (typeof normalizedOpts !== 'object' || Array.isArray(normalizedOpts)) {
+      throw new TypeError('zap options must be an object')
+    }
+    const allowedProgramIdsSet = this._normalizeAllowedProgramIds(normalizedOpts.allowedProgramIds)
+    if (
+      !swapInstructions ||
+      typeof swapInstructions !== 'object' ||
+      Array.isArray(swapInstructions) ||
+      !swapInstructions.swapInstruction
+    ) {
       throw new Error('Invalid Jupiter swap payload: missing swapInstruction')
     }
     if (swapInstructions.tokenLedgerInstruction) {
       throw new Error('Unsupported Jupiter swap payload: tokenLedgerInstruction is not supported by zap()')
     }
-    const preInstructions = [
-      ...this._composeComputeBudget(swapInstructions.computeBudgetInstructions),
-      ...(swapInstructions.setupInstructions ?? []).map((i) => this._deserializeInstruction(i)),
-      this._deserializeInstruction(swapInstructions.swapInstruction),
-    ]
-    if (swapInstructions.cleanupInstruction) {
-      preInstructions.push(this._deserializeInstruction(swapInstructions.cleanupInstruction))
+    if (
+      swapInstructions.setupInstructions !== undefined &&
+      swapInstructions.setupInstructions !== null &&
+      !Array.isArray(swapInstructions.setupInstructions)
+    ) {
+      throw new TypeError('Invalid Jupiter swap payload: setupInstructions must be an array')
     }
-    if (Array.isArray(swapInstructions.otherInstructions) && swapInstructions.otherInstructions.length) {
-      preInstructions.push(
-        ...swapInstructions.otherInstructions.map((i) => this._deserializeInstruction(i))
-      )
+    if (
+      swapInstructions.otherInstructions !== undefined &&
+      swapInstructions.otherInstructions !== null &&
+      !Array.isArray(swapInstructions.otherInstructions)
+    ) {
+      throw new TypeError('Invalid Jupiter swap payload: otherInstructions must be an array')
+    }
+    const rawLookupAddresses = swapInstructions.addressLookupTableAddresses ?? []
+    if (!Array.isArray(rawLookupAddresses)) {
+      throw new TypeError('addressLookupTableAddresses must be an array')
+    }
+    const lookupAddressKeys = rawLookupAddresses.map((address, index) =>
+      asPublicKey(address, `addressLookupTableAddresses[${index}]`)
+    )
+
+    const deserializeAndValidate = (rawIx) => {
+      const ix = this._deserializeInstruction(rawIx)
+      this._validateRouterInstruction(ix, signer, allowedProgramIdsSet)
+      return ix
+    }
+
+    const preInstructions = [
+      ...this._composeComputeBudget(swapInstructions.computeBudgetInstructions, {
+        signer,
+        allowedProgramIdsSet,
+      }),
+      ...(swapInstructions.setupInstructions ?? []).map(deserializeAndValidate),
+      deserializeAndValidate(swapInstructions.swapInstruction),
+    ]
+    if (swapInstructions.cleanupInstruction !== undefined && swapInstructions.cleanupInstruction !== null) {
+      preInstructions.push(deserializeAndValidate(swapInstructions.cleanupInstruction))
+    }
+    if (swapInstructions.otherInstructions && swapInstructions.otherInstructions.length) {
+      preInstructions.push(...swapInstructions.otherInstructions.map(deserializeAndValidate))
     }
 
     const commitment = this.commitment || this.connection?.commitment || 'confirmed'
@@ -1161,7 +1326,7 @@ export class SynatraCore {
         userPublicKey: signer,
         payerPublicKey: signer,
       }),
-      this._getAddressLookupTables(swapInstructions.addressLookupTableAddresses),
+      this._getAddressLookupTables(lookupAddressKeys),
       this.connection.getLatestBlockhash(commitment),
     ])
     return this._sendAndConfirmInstructions([...preInstructions, stakeIx], {
@@ -1294,10 +1459,21 @@ export class SynatraCore {
     if (!ids.length) return []
 
     const poolKeys = ids.map((id) => this._getPoolPublicKey(id))
-    const knownMints = [
-      ...new Set((opts?.knownReceiptMints || []).filter(Boolean).map((m) => String(m))),
-    ]
-    const knownMintKeys = knownMints.map((m) => asPublicKey(m, 'knownReceiptMint'))
+    const rawKnownMints = opts?.knownReceiptMints ?? []
+    if (!Array.isArray(rawKnownMints)) {
+      throw new TypeError('knownReceiptMints must be an array')
+    }
+    const knownMintKeyMap = new Map()
+    for (const rawMint of rawKnownMints) {
+      if (rawMint === null || rawMint === undefined || rawMint === '') continue
+      const key = asPublicKey(rawMint, 'knownReceiptMint')
+      const base58 = key.toBase58()
+      if (!knownMintKeyMap.has(base58)) {
+        knownMintKeyMap.set(base58, key)
+      }
+    }
+    const knownMints = [...knownMintKeyMap.keys()]
+    const knownMintKeys = [...knownMintKeyMap.values()]
     let infos
     try {
       infos = await this._getMultipleAccountsInfoBatched([...poolKeys, ...knownMintKeys])
@@ -1344,7 +1520,7 @@ export class SynatraCore {
     if (missing.length) {
       try {
         const extra = await this._getMultipleAccountsInfoBatched(
-          missing.map((m) => new PublicKey(m))
+          missing.map((m) => asPublicKey(m, 'receiptTokenMint'))
         )
         missing.forEach((mint, i) => {
           if (extra[i]) {

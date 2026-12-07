@@ -13,6 +13,7 @@ import type {
   U64,
   U64Input,
   WalletLike,
+  ZapOptions,
 } from './index.js';
 
 export type {
@@ -28,9 +29,11 @@ export type {
   U64,
   U64Input,
   WalletLike,
+  ZapOptions,
 };
 
 export {
+  JUPITER_V6_ALLOWED_PROGRAMS,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,

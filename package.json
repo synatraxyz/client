@@ -94,6 +94,10 @@
     "jest": "^29.7.0",
     "typescript": "^5.9.2"
   },
+  "overrides": {
+    "jayson": "^5.1.0",
+    "rpc-websockets": "^9.3.10"
+  },
   "jest": {
     "verbose": true,
     "transform": {},
