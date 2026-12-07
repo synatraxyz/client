@@ -5,10 +5,22 @@
 //! proposals, operator tooling, or localnet/devnet tests.
 
 use crate::{
-    associated_token_address, build_instruction, claim_address_for, global_address_for, key,
-    pool_address_for, ArgValue, ClaimRecord, ClientConfig, Error, IdlSurface, Instruction, Pool,
-    Pubkey, NATIVE_SOL_MINT,
+    associated_token_address, claim_address_for, global_address_for, meta, pool_address_for,
+    reject_default_pubkey, reject_native_sol_mint, ClaimRecord, ClientConfig, Error, IdlTarget,
+    Instruction, Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
+    TOKEN_PROGRAM_ID,
 };
+
+const INITIALIZE_DISC: [u8; 8] = [175, 175, 109, 31, 13, 152, 155, 237];
+const CREATE_POOL_DISC: [u8; 8] = [233, 146, 209, 142, 207, 104, 64, 188];
+const SET_RATES_DISC: [u8; 8] = [53, 124, 188, 253, 56, 211, 29, 2];
+const UPDATE_LIMIT_DISC: [u8; 8] = [181, 75, 36, 52, 69, 92, 90, 65];
+const FULFILL_SOL_DISC: [u8; 8] = [164, 135, 8, 46, 164, 192, 220, 22];
+const FULFILL_TOKEN_DISC: [u8; 8] = [218, 198, 12, 160, 224, 222, 129, 123];
+const WITHDRAW_SOL_DISC: [u8; 8] = [145, 131, 74, 136, 65, 137, 42, 38];
+const WITHDRAW_TOKEN_DISC: [u8; 8] = [136, 235, 181, 5, 101, 109, 57, 81];
+const UPDATE_CONFIG_DISC: [u8; 8] = [29, 158, 252, 191, 10, 83, 219, 99];
+const UPDATE_POOL_ROLES_DISC: [u8; 8] = [4, 222, 53, 202, 246, 110, 120, 227];
 
 /// Parameters for building a `create_pool` instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +36,31 @@ pub struct CreatePoolParams {
     pub nonce: u64,
 }
 
+fn push_option_pubkey(buf: &mut Vec<u8>, value: Option<Pubkey>) {
+    match value {
+        None => buf.push(0),
+        Some(pk) => {
+            buf.push(1);
+            buf.extend_from_slice(&pk.0);
+        }
+    }
+}
+
+fn push_option_bool(buf: &mut Vec<u8>, value: Option<bool>) {
+    match value {
+        None => buf.push(0),
+        Some(flag) => {
+            buf.push(1);
+            buf.push(u8::from(flag));
+        }
+    }
+}
+
+/// Build an unsigned `initialize` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::DefaultPubkey`] if `admin` is the default pubkey.
 pub fn initialize_with_config(
     signer: &Pubkey,
     admin: &Pubkey,
@@ -31,25 +68,29 @@ pub fn initialize_with_config(
     allow_public_pool_creation: bool,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_instruction(
-        "initialize",
-        &[
-            ("signer", *signer),
-            ("global", global_address_for(&config.program_id)),
-        ],
-        &[
-            ("admin", ArgValue::Pubkey(*admin)),
-            ("count", ArgValue::U64(count)),
-            (
-                "allow_public_pool_creation",
-                ArgValue::Bool(allow_public_pool_creation),
-            ),
-        ],
-        config,
-        IdlSurface::Admin,
-    )
+    reject_default_pubkey(admin, "admin")?;
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(global_address_for(&config.program_id), false, true),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(49);
+    data.extend_from_slice(&INITIALIZE_DISC);
+    data.extend_from_slice(&admin.0);
+    data.extend_from_slice(&count.to_le_bytes());
+    data.push(u8::from(allow_public_pool_creation));
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
+/// Build an unsigned `initialize` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`initialize_with_config`].
 pub fn initialize(
     signer: &Pubkey,
     admin: &Pubkey,
@@ -65,6 +106,12 @@ pub fn initialize(
     )
 }
 
+/// Build an unsigned `create_pool` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::ZeroRate`] if either rate is zero, or [`Error::DefaultPubkey`] if
+/// `manager`, `oracle`, `stake_token`, or `receipt_token` is the default pubkey.
 pub fn create_pool_with_config(
     signer: &Pubkey,
     params: &CreatePoolParams,
@@ -73,35 +120,52 @@ pub fn create_pool_with_config(
     if params.stake_rate == 0 || params.unstake_rate == 0 {
         return Err(Error::ZeroRate);
     }
-    build_instruction(
-        "create_pool",
-        &[
-            ("signer", *signer),
-            ("global", global_address_for(&config.program_id)),
-            ("pool", pool_address_for(&config.program_id, params.pool_id)),
-            ("receipt_token", params.receipt_token),
-        ],
-        &[
-            ("manager", ArgValue::Pubkey(params.manager)),
-            ("oracle", ArgValue::Pubkey(params.oracle)),
-            ("stake_token", ArgValue::Pubkey(params.stake_token)),
-            ("stake_rate", ArgValue::U64(params.stake_rate)),
-            ("unstake_rate", ArgValue::U64(params.unstake_rate)),
-            (
-                "receipt_max_supply",
-                ArgValue::U64(params.receipt_max_supply),
-            ),
-            ("nonce", ArgValue::U64(params.nonce)),
-        ],
-        config,
-        IdlSurface::Admin,
-    )
+    reject_default_pubkey(&params.manager, "manager")?;
+    reject_default_pubkey(&params.oracle, "oracle")?;
+    reject_default_pubkey(&params.stake_token, "stake_token")?;
+    reject_default_pubkey(&params.receipt_token, "receipt_token")?;
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(global_address_for(&config.program_id), false, true),
+        meta(
+            pool_address_for(&config.program_id, params.pool_id),
+            false,
+            true,
+        ),
+        meta(params.receipt_token, false, true),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(136);
+    data.extend_from_slice(&CREATE_POOL_DISC);
+    data.extend_from_slice(&params.manager.0);
+    data.extend_from_slice(&params.oracle.0);
+    data.extend_from_slice(&params.stake_token.0);
+    data.extend_from_slice(&params.stake_rate.to_le_bytes());
+    data.extend_from_slice(&params.unstake_rate.to_le_bytes());
+    data.extend_from_slice(&params.receipt_max_supply.to_le_bytes());
+    data.extend_from_slice(&params.nonce.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
+/// Build an unsigned `create_pool` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`create_pool_with_config`].
 pub fn create_pool(signer: &Pubkey, params: &CreatePoolParams) -> Result<Instruction, Error> {
     create_pool_with_config(signer, params, &ClientConfig::deployed())
 }
 
+/// Build an unsigned `set_rates` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::ZeroRate`] if `stake_rate == 0` or `unstake_rate == 0`.
 pub fn set_rates_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -112,21 +176,26 @@ pub fn set_rates_with_config(
     if stake_rate == 0 || unstake_rate == 0 {
         return Err(Error::ZeroRate);
     }
-    build_instruction(
-        "set_rates",
-        &[
-            ("signer", *signer),
-            ("pool", pool_address_for(&config.program_id, pool_id)),
-        ],
-        &[
-            ("stake_rate", ArgValue::U64(stake_rate)),
-            ("unstake_rate", ArgValue::U64(unstake_rate)),
-        ],
-        config,
-        IdlSurface::Admin,
-    )
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+    ];
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&SET_RATES_DISC);
+    data.extend_from_slice(&stake_rate.to_le_bytes());
+    data.extend_from_slice(&unstake_rate.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
+/// Build an unsigned `set_rates` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// Returns [`Error::ZeroRate`] if `stake_rate == 0` or `unstake_rate == 0`.
 pub fn set_rates(
     signer: &Pubkey,
     pool_id: u64,
@@ -142,28 +211,45 @@ pub fn set_rates(
     )
 }
 
+/// Build an unsigned `update_limit` instruction with explicit config.
+///
+/// # Errors
+///
+/// Currently infallible; returns `Result` for consistency across instruction builders.
 pub fn update_limit_with_config(
     manager: &Pubkey,
     pool_id: u64,
     new_limit: u64,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_instruction(
-        "update_limit",
-        &[
-            ("manager", *manager),
-            ("pool", pool_address_for(&config.program_id, pool_id)),
-        ],
-        &[("new_limit", ArgValue::U64(new_limit))],
-        config,
-        IdlSurface::Admin,
-    )
+    let accounts = vec![
+        meta(*manager, true, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+    ];
+    let mut data = Vec::with_capacity(16);
+    data.extend_from_slice(&UPDATE_LIMIT_DISC);
+    data.extend_from_slice(&new_limit.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
+/// Build an unsigned `update_limit` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`update_limit_with_config`].
 pub fn update_limit(manager: &Pubkey, pool_id: u64, new_limit: u64) -> Result<Instruction, Error> {
     update_limit_with_config(manager, pool_id, new_limit, &ClientConfig::deployed())
 }
 
+/// Build an unsigned `fulfill_sol` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::DefaultPubkey`] if `claimer` is the default pubkey.
 pub fn fulfill_sol_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -171,23 +257,35 @@ pub fn fulfill_sol_with_config(
     claimer: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_instruction(
-        "fulfill_sol",
-        &[
-            ("signer", *signer),
-            ("pool", pool_address_for(&config.program_id, pool_id)),
-            (
-                "claim_record",
-                claim_address_for(&config.program_id, pool_id, nonce),
-            ),
-            ("claimer", *claimer),
-        ],
-        &[],
-        config,
-        IdlSurface::Admin,
-    )
+    reject_default_pubkey(claimer, "claimer")?;
+    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(
+            pool_address_for(&config.program_id, pool_id),
+            false,
+            deployed,
+        ),
+        meta(
+            claim_address_for(&config.program_id, pool_id, nonce),
+            false,
+            true,
+        ),
+        meta(*claimer, false, true),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: FULFILL_SOL_DISC.to_vec(),
+    })
 }
 
+/// Build an unsigned `fulfill_sol` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`fulfill_sol_with_config`].
 pub fn fulfill_sol(
     signer: &Pubkey,
     pool_id: u64,
@@ -197,6 +295,12 @@ pub fn fulfill_sol(
     fulfill_sol_with_config(signer, pool_id, nonce, claimer, &ClientConfig::deployed())
 }
 
+/// Build an unsigned `fulfill_token` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::DefaultPubkey`] if `stake_token` or `claimer` is the default pubkey, or
+/// [`Error::PoolTypeMismatch`] if `stake_token` is [`crate::NATIVE_SOL_MINT`].
 pub fn fulfill_token_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -205,32 +309,42 @@ pub fn fulfill_token_with_config(
     claimer: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_instruction(
-        "fulfill_token",
-        &[
-            ("signer", *signer),
-            ("pool", pool_address_for(&config.program_id, pool_id)),
-            (
-                "claim_record",
-                claim_address_for(&config.program_id, pool_id, nonce),
-            ),
-            ("stake_token", *stake_token),
-            ("claimer", *claimer),
-            (
-                "fulfiller_stake_ata",
-                associated_token_address(signer, stake_token),
-            ),
-            (
-                "claimer_stake_ata",
-                associated_token_address(claimer, stake_token),
-            ),
-        ],
-        &[],
-        config,
-        IdlSurface::Admin,
-    )
+    reject_default_pubkey(stake_token, "stake_token")?;
+    reject_native_sol_mint(stake_token, "stake_token")?;
+    reject_default_pubkey(claimer, "claimer")?;
+    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(
+            pool_address_for(&config.program_id, pool_id),
+            false,
+            deployed,
+        ),
+        meta(
+            claim_address_for(&config.program_id, pool_id, nonce),
+            false,
+            true,
+        ),
+        meta(*stake_token, false, deployed),
+        meta(*claimer, false, false),
+        meta(associated_token_address(signer, stake_token), false, true),
+        meta(associated_token_address(claimer, stake_token), false, true),
+        meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: FULFILL_TOKEN_DISC.to_vec(),
+    })
 }
 
+/// Build an unsigned `fulfill_token` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`fulfill_token_with_config`].
 pub fn fulfill_token(
     signer: &Pubkey,
     pool_id: u64,
@@ -248,13 +362,29 @@ pub fn fulfill_token(
     )
 }
 
+/// Build an unsigned fulfill instruction for a decoded [`Pool`] and [`ClaimRecord`].
+///
+/// # Errors
+///
+/// Returns [`Error::ClaimAlreadyFulfilled`] if `claim_record.fulfilled` is `true`,
+/// [`Error::ClaimPoolMismatch`] if `claim_record.pool_id != pool.id`, or propagates
+/// errors from [`fulfill_sol_with_config`] / [`fulfill_token_with_config`].
 pub fn fulfill_with_config(
     signer: &Pubkey,
     pool: &Pool,
     claim_record: &ClaimRecord,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    if pool.stake_token == key(NATIVE_SOL_MINT) {
+    if claim_record.fulfilled {
+        return Err(Error::ClaimAlreadyFulfilled);
+    }
+    if claim_record.pool_id != pool.id {
+        return Err(Error::ClaimPoolMismatch {
+            pool_id: pool.id,
+            claim_pool_id: claim_record.pool_id,
+        });
+    }
+    if pool.stake_token == NATIVE_SOL_MINT_KEY {
         fulfill_sol_with_config(
             signer,
             pool.id,
@@ -274,6 +404,11 @@ pub fn fulfill_with_config(
     }
 }
 
+/// Build an unsigned fulfill instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`fulfill_with_config`].
 pub fn fulfill(
     signer: &Pubkey,
     pool: &Pool,
@@ -282,6 +417,12 @@ pub fn fulfill(
     fulfill_with_config(signer, pool, claim_record, &ClientConfig::deployed())
 }
 
+/// Build an unsigned `withdraw_sol` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::ZeroAmount`] if `amount == 0` or [`Error::DefaultPubkey`] if
+/// `destination` is the default pubkey.
 pub fn withdraw_sol_with_config(
     manager: &Pubkey,
     pool_id: u64,
@@ -292,19 +433,36 @@ pub fn withdraw_sol_with_config(
     if amount == 0 {
         return Err(Error::ZeroAmount);
     }
-    build_instruction(
-        "withdraw_sol",
-        &[
-            ("manager", *manager),
-            ("pool", pool_address_for(&config.program_id, pool_id)),
-            ("destination", *destination),
+    reject_default_pubkey(destination, "destination")?;
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let accounts = match config.idl_target {
+        IdlTarget::Deployed => vec![
+            meta(*manager, true, true),
+            meta(pool, false, true),
+            meta(*destination, false, true),
+            meta(SYSTEM_PROGRAM_ID, false, false),
         ],
-        &[("amount", ArgValue::U64(amount))],
-        config,
-        IdlSurface::Admin,
-    )
+        IdlTarget::Latest => vec![
+            meta(*manager, true, false),
+            meta(pool, false, true),
+            meta(*destination, false, true),
+        ],
+    };
+    let mut data = Vec::with_capacity(16);
+    data.extend_from_slice(&WITHDRAW_SOL_DISC);
+    data.extend_from_slice(&amount.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
+/// Build an unsigned `withdraw_sol` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`withdraw_sol_with_config`].
 pub fn withdraw_sol(
     manager: &Pubkey,
     pool_id: u64,
@@ -320,6 +478,13 @@ pub fn withdraw_sol(
     )
 }
 
+/// Build an unsigned `withdraw_token` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::ZeroAmount`] if `amount == 0`, [`Error::DefaultPubkey`] if `token_mint`
+/// or `destination` is the default pubkey, or [`Error::PoolTypeMismatch`] if `token_mint` is
+/// [`crate::NATIVE_SOL_MINT`].
 pub fn withdraw_token_with_config(
     manager: &Pubkey,
     pool_id: u64,
@@ -331,26 +496,41 @@ pub fn withdraw_token_with_config(
     if amount == 0 {
         return Err(Error::ZeroAmount);
     }
+    reject_default_pubkey(token_mint, "token_mint")?;
+    reject_native_sol_mint(token_mint, "token_mint")?;
+    reject_default_pubkey(destination, "destination")?;
     let pool = pool_address_for(&config.program_id, pool_id);
-    build_instruction(
-        "withdraw_token",
-        &[
-            ("manager", *manager),
-            ("pool", pool),
-            ("token", *token_mint),
-            ("destination", *destination),
-            ("pool_ata", associated_token_address(&pool, token_mint)),
-            (
-                "destination_ata",
-                associated_token_address(destination, token_mint),
-            ),
-        ],
-        &[("amount", ArgValue::U64(amount))],
-        config,
-        IdlSurface::Admin,
-    )
+    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
+    let accounts = vec![
+        meta(*manager, true, true),
+        meta(pool, false, false),
+        meta(*token_mint, false, deployed),
+        meta(*destination, false, false),
+        meta(associated_token_address(&pool, token_mint), false, true),
+        meta(
+            associated_token_address(destination, token_mint),
+            false,
+            true,
+        ),
+        meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(16);
+    data.extend_from_slice(&WITHDRAW_TOKEN_DISC);
+    data.extend_from_slice(&amount.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
+/// Build an unsigned `withdraw_token` instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`withdraw_token_with_config`].
 pub fn withdraw_token(
     manager: &Pubkey,
     pool_id: u64,
@@ -368,6 +548,11 @@ pub fn withdraw_token(
     )
 }
 
+/// Build an unsigned withdraw instruction for a decoded [`Pool`].
+///
+/// # Errors
+///
+/// Propagates validation errors from [`withdraw_sol_with_config`] or [`withdraw_token_with_config`].
 pub fn withdraw_with_config(
     manager: &Pubkey,
     pool: &Pool,
@@ -375,7 +560,7 @@ pub fn withdraw_with_config(
     destination: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    if pool.stake_token == key(NATIVE_SOL_MINT) {
+    if pool.stake_token == NATIVE_SOL_MINT_KEY {
         withdraw_sol_with_config(manager, pool.id, amount, destination, config)
     } else {
         withdraw_token_with_config(
@@ -389,6 +574,11 @@ pub fn withdraw_with_config(
     }
 }
 
+/// Build an unsigned withdraw instruction targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`withdraw_with_config`].
 pub fn withdraw(
     manager: &Pubkey,
     pool: &Pool,
@@ -405,31 +595,53 @@ pub fn withdraw(
 }
 
 /// Build an unsigned `update_config` instruction (`IdlTarget::Latest` only).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] if `config.idl_target` is [`IdlTarget::Deployed`],
+/// or [`Error::DefaultPubkey`] if `new_admin` is `Some(default_pubkey)`.
 pub fn update_config_with_config(
     signer: &Pubkey,
     new_admin: Option<Pubkey>,
     allow_public_pool_creation: Option<bool>,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_instruction(
-        "update_config",
-        &[
-            ("signer", *signer),
-            ("global", global_address_for(&config.program_id)),
-        ],
-        &[
-            ("new_admin", ArgValue::OptionPubkey(new_admin)),
-            (
-                "allow_public_pool_creation",
-                ArgValue::OptionBool(allow_public_pool_creation),
-            ),
-        ],
-        config,
-        IdlSurface::Admin,
-    )
+    if config.idl_target == IdlTarget::Deployed {
+        return Err(Error::UnsupportedInstruction {
+            name: "update_config".to_owned(),
+            target: IdlTarget::Deployed,
+        });
+    }
+    if let Some(admin) = new_admin {
+        reject_default_pubkey(&admin, "new_admin")?;
+    }
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    let capacity = 8
+        + if new_admin.is_some() { 33 } else { 1 }
+        + if allow_public_pool_creation.is_some() {
+            2
+        } else {
+            1
+        };
+    let mut data = Vec::with_capacity(capacity);
+    data.extend_from_slice(&UPDATE_CONFIG_DISC);
+    push_option_pubkey(&mut data, new_admin);
+    push_option_bool(&mut data, allow_public_pool_creation);
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
 /// Build an unsigned `update_config` instruction targeting `IdlTarget::Latest`.
+///
+/// # Errors
+///
+/// See [`update_config_with_config`].
 pub fn update_config(
     signer: &Pubkey,
     new_admin: Option<Pubkey>,
@@ -444,6 +656,12 @@ pub fn update_config(
 }
 
 /// Build an unsigned `update_pool_roles` instruction (`IdlTarget::Latest` only).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] if `config.idl_target` is [`IdlTarget::Deployed`],
+/// [`Error::NoRoleChange`] if both `new_manager` and `new_oracle` are `None`, or
+/// [`Error::DefaultPubkey`] if either role pubkey is the default pubkey.
 pub fn update_pool_roles_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -451,23 +669,44 @@ pub fn update_pool_roles_with_config(
     new_oracle: Option<Pubkey>,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_instruction(
-        "update_pool_roles",
-        &[
-            ("signer", *signer),
-            ("global", global_address_for(&config.program_id)),
-            ("pool", pool_address_for(&config.program_id, pool_id)),
-        ],
-        &[
-            ("new_manager", ArgValue::OptionPubkey(new_manager)),
-            ("new_oracle", ArgValue::OptionPubkey(new_oracle)),
-        ],
-        config,
-        IdlSurface::Admin,
-    )
+    if config.idl_target == IdlTarget::Deployed {
+        return Err(Error::UnsupportedInstruction {
+            name: "update_pool_roles".to_owned(),
+            target: IdlTarget::Deployed,
+        });
+    }
+    if new_manager.is_none() && new_oracle.is_none() {
+        return Err(Error::NoRoleChange);
+    }
+    if let Some(manager) = new_manager {
+        reject_default_pubkey(&manager, "new_manager")?;
+    }
+    if let Some(oracle) = new_oracle {
+        reject_default_pubkey(&oracle, "new_oracle")?;
+    }
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+    ];
+    let capacity =
+        8 + if new_manager.is_some() { 33 } else { 1 } + if new_oracle.is_some() { 33 } else { 1 };
+    let mut data = Vec::with_capacity(capacity);
+    data.extend_from_slice(&UPDATE_POOL_ROLES_DISC);
+    push_option_pubkey(&mut data, new_manager);
+    push_option_pubkey(&mut data, new_oracle);
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
 }
 
 /// Build an unsigned `update_pool_roles` instruction targeting `IdlTarget::Latest`.
+///
+/// # Errors
+///
+/// See [`update_pool_roles_with_config`].
 pub fn update_pool_roles(
     signer: &Pubkey,
     pool_id: u64,

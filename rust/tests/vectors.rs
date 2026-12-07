@@ -1,5 +1,16 @@
 //! Check the Rust client (public + admin, deployed + latest) against test/vectors.json.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::needless_pass_by_value,
+    clippy::format_collect,
+    clippy::items_after_statements
+)]
+
 use base64::Engine;
 use serde_json::Value;
 use synatra_client::*;
@@ -74,7 +85,7 @@ fn pdas() {
         let seed = p["seed"].as_str().unwrap();
         let (address, bump) = find_program_address(&[seed.as_bytes()], &program_id()).unwrap();
         assert_eq!(address, key(&p["address"]), "{seed}");
-        assert_eq!(bump as u64, p["bump"].as_u64().unwrap(), "{seed}");
+        assert_eq!(u64::from(bump), p["bump"].as_u64().unwrap(), "{seed}");
     }
     let find_seed = |arr: &Value, name: &str| {
         key(&arr
@@ -98,7 +109,7 @@ fn pdas() {
         let (addr, bump) =
             find_program_address(&[p_seed.as_bytes(), n_seed.as_bytes()], &program_id()).unwrap();
         assert_eq!(addr, expected);
-        assert_eq!(bump as u64, c["bump"].as_u64().unwrap());
+        assert_eq!(u64::from(bump), c["bump"].as_u64().unwrap());
     }
     assert_eq!(
         claim_address(u64::MAX, u64::MAX).to_string(),
@@ -112,7 +123,11 @@ fn pdas() {
         let seed = p["seed"].as_str().unwrap();
         let (address, bump) = find_program_address(&[seed.as_bytes()], &devnet).unwrap();
         assert_eq!(address, key(&p["address"]), "devnet:{seed}");
-        assert_eq!(bump as u64, p["bump"].as_u64().unwrap(), "devnet:{seed}");
+        assert_eq!(
+            u64::from(bump),
+            p["bump"].as_u64().unwrap(),
+            "devnet:{seed}"
+        );
     }
     assert_eq!(
         global_address_for(&devnet),
