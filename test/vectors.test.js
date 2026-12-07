@@ -180,6 +180,57 @@ describe('cross-language vectors', () => {
     expect(() => syncIdls({ check: true })).not.toThrow()
   })
 
+  test('no IDL pda.seeds const byte array decodes to a format! literal (#35)', () => {
+    const idlFiles = [
+      '../idl/deployed.json',
+      '../idl/deployed-public.json',
+      '../idl/latest.json',
+      '../idl/latest-public.json',
+      '../synatra-idl.json',
+    ]
+    const collectFormatSeeds = (accounts, ixName, file, out) => {
+      for (const acc of accounts || []) {
+        for (const seed of acc?.pda?.seeds || []) {
+          if (seed?.kind === 'const' && Array.isArray(seed.value)) {
+            const decoded = Buffer.from(seed.value).toString('utf8')
+            if (decoded.includes('format!')) {
+              out.push(`${file}:${ixName}.${acc.name}:${decoded}`)
+            }
+          }
+        }
+        if (Array.isArray(acc?.accounts)) {
+          collectFormatSeeds(acc.accounts, ixName, file, out)
+        }
+      }
+    }
+
+    const offending = []
+    for (const file of idlFiles) {
+      const idl = read(file)
+      for (const ix of idl.instructions || []) {
+        collectFormatSeeds(ix.accounts, ix.name, file, offending)
+      }
+    }
+    expect(offending).toEqual([])
+  })
+
+  test('Anchor auto-PDA requires explicit pool on deployed IDL instead of bogus format! PDA (#35)', async () => {
+    const kp = Keypair.generate()
+    const client = new SynatraClient('http://127.0.0.1:8899', kp, '', 0, false, {
+      idlTarget: 'deployed',
+    })
+    await expect(
+      client.program.methods
+        .stakeSol(client._toBn(1000))
+        .accounts({
+          signer: kp.publicKey,
+          payer: kp.publicKey,
+          receiptToken: Keypair.generate().publicKey,
+        })
+        .instruction()
+    ).rejects.toThrow(/Account `pool` not provided/)
+  })
+
   test('npm pack ships no Python, Rust, MCP, or docs files', () => {
     const out = execFileSync('npm', ['pack', '--dry-run', '--json'], {
       cwd: new URL('..', import.meta.url),

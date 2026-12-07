@@ -112,6 +112,8 @@ export type CurrentApy = {
   alltime?: number | null;
 };
 
+export type EmptyObject = Record<string, unknown>;
+
 export type ErrorBody = {
   error: string;
 };
@@ -220,6 +222,7 @@ export type LiveMessage = {
 
 export type LoginBody = {
   challenge: string;
+  pool?: number | null;
   signature: string;
 };
 
@@ -281,6 +284,39 @@ export type ParsedTx = {
 };
 
 export type ParsedTxMethod = "stake" | "unstake" | "fulfill" | "claim" | "withdraw" | "set-rates" | "update-limit" | "create-pool";
+
+export type Partner = {
+  name: string;
+  programs: string[];
+  slug: string;
+};
+
+export type PartnerDay = {
+  balance: number;
+  date: string;
+  pnlUsd: number;
+  tokens: number;
+  usd: number;
+};
+
+export type PartnerPool = {
+  balance: number;
+  days?: PartnerDay[];
+  pnlUsd: number;
+  poolId: number;
+  stakeToken: string;
+  symbol: string;
+  tvlTokens: number;
+  tvlUsd: number;
+};
+
+export type PartnerView = Partner & {
+  accounts: string[];
+  claims: number;
+  pendingClaims: number;
+  pools: PartnerPool[];
+  tvlUsd: number;
+};
 
 export type PeriodInfo = {
   kind: Kind;
@@ -374,6 +410,8 @@ export type PoolStats = {
 
 export type PoolStatsBody = FormattedPoolStats | PoolStats;
 
+export type PoolStatsByIdBody = FormattedPoolStats | PoolStats | EmptyObject;
+
 export type PoolSummary = {
   holders: number;
   profitUsd: number;
@@ -437,7 +475,7 @@ export type RpcFailure = {
   jsonrpc: string;
 };
 
-export type RpcMethod = "getBalance" | "getAccountInfo" | "getMultipleAccounts" | "getTokenAccountsByOwner" | "getLatestBlockhash" | "getMinimumBalanceForRentExemption" | "getSignatureStatuses" | "getRecentPrioritizationFees" | "getBlockHeight" | "sendTransaction" | "simulateTransaction";
+export type RpcMethod = "getBalance" | "getAccountInfo" | "getMultipleAccounts" | "getTokenAccountsByOwner" | "getTokenAccountBalance" | "getLatestBlockhash" | "getMinimumBalanceForRentExemption" | "getSignatureStatuses" | "getRecentPrioritizationFees" | "getBlockHeight" | "sendTransaction" | "simulateTransaction";
 
 export type RpcRequest = {
   id: unknown;
@@ -454,11 +492,17 @@ export type RpcResult = {
   result: unknown;
 };
 
+export type Seat = {
+  pool: number;
+  role: Role;
+};
+
 export type Session = {
   address: string;
   admin: boolean;
   expiresAt: number;
   name: string;
+  pools: Seat[];
   strategies: Grant[];
   token: string;
 };
