@@ -1,9 +1,30 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as anchor from '@coral-xyz/anchor'
 import { Keypair, PublicKey, ComputeBudgetProgram, SystemProgram, Transaction, TransactionMessage, VersionedTransaction } from '@solana/web3.js'
-import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID as SPL_ASSOCIATED_TOKEN_PROGRAM_ID,
+  MintLayout,
+  MINT_SIZE,
+  TOKEN_PROGRAM_ID as SPL_TOKEN_PROGRAM_ID,
+  unpackMint,
+} from '@solana/spl-token'
 import { SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getPda, getPoolPda, getClaimRecordPda, previewStake, previewUnstake, resolveIdl, toExactU64 } from '../SynatraClient.js'
-import { BN, KeypairWallet, U64_MAX } from '../src/core.js'
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID as CORE_ASSOCIATED_TOKEN_PROGRAM_ID,
+  BN,
+  KeypairWallet,
+  SPL_MINT_SIZE,
+  TOKEN_PROGRAM_ID as CORE_TOKEN_PROGRAM_ID,
+  U64_MAX,
+  fetchSplMint,
+  parseSplMintAccount,
+} from '../src/core.js'
 import { SynatraAdminClient } from '../admin.js'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(__dirname, '..')
 
 const RPC_URL = 'https://api.mainnet-beta.solana.com'
 const SOL_MINT = 'So11111111111111111111111111111111111111111'
@@ -209,7 +230,7 @@ describe('Public vs Admin Surface Separation', () => {
         },
         data
       )
-      return { data, owner: TOKEN_PROGRAM_ID, lamports: 1, executable: false }
+      return { data, owner: SPL_TOKEN_PROGRAM_ID, lamports: 1, executable: false }
     }
     const accounts = new Map([
       [client._getPoolPublicKey(0).toBase58(), await makePool(0, receipt0)],
@@ -1205,5 +1226,111 @@ describe('Public vs Admin Surface Separation', () => {
     })
     admin.connection.getMinimumBalanceForRentExemption = async () => 1000
     expect(await admin.getWithdrawableSol(0)).toBe('9007199254740993')
+  })
+
+  test('parseSplMintAccount matches @solana/spl-token without Buffer and separates admin IDLs (#39)', async () => {
+    expect(CORE_TOKEN_PROGRAM_ID.equals(SPL_TOKEN_PROGRAM_ID)).toBe(true)
+    expect(CORE_ASSOCIATED_TOKEN_PROGRAM_ID.equals(SPL_ASSOCIATED_TOKEN_PROGRAM_ID)).toBe(true)
+    expect(SPL_MINT_SIZE).toBe(MINT_SIZE)
+
+    const mintPubkey = Keypair.generate().publicKey
+    const mintAuth = Keypair.generate().publicKey
+    const freezeAuth = Keypair.generate().publicKey
+    const encodeMint = ({ supply, decimals, isInitialized = true, withAuth = false }) => {
+      const buf = Buffer.alloc(MINT_SIZE)
+      MintLayout.encode(
+        {
+          mintAuthorityOption: withAuth ? 1 : 0,
+          mintAuthority: withAuth ? mintAuth : PublicKey.default,
+          supply,
+          decimals,
+          isInitialized,
+          freezeAuthorityOption: withAuth ? 1 : 0,
+          freezeAuthority: withAuth ? freezeAuth : PublicKey.default,
+        },
+        buf
+      )
+      return { data: new Uint8Array(buf), owner: SPL_TOKEN_PROGRAM_ID, lamports: 1, executable: false }
+    }
+
+    for (const sample of [
+      { supply: 0n, decimals: 0, withAuth: false },
+      { supply: 1_234_567n, decimals: 6, withAuth: true },
+      { supply: 9_007_199_254_740_993n, decimals: 9, withAuth: false },
+      { supply: 18_446_744_073_709_551_615n, decimals: 9, withAuth: true },
+    ]) {
+      const accountInfo = encodeMint(sample)
+      const originalBuffer = globalThis.Buffer
+      globalThis.Buffer = undefined
+      let parsed
+      try {
+        parsed = parseSplMintAccount(accountInfo)
+      } finally {
+        globalThis.Buffer = originalBuffer
+      }
+      const spl = unpackMint(mintPubkey, {
+        ...accountInfo,
+        data: Buffer.from(accountInfo.data),
+      })
+      expect(parsed.supply).toBe(spl.supply)
+      expect(parsed.decimals).toBe(spl.decimals)
+      expect(parsed.isInitialized).toBe(spl.isInitialized)
+      expect(parsed.mintAuthority?.toBase58() ?? null).toBe(spl.mintAuthority?.toBase58() ?? null)
+      expect(parsed.freezeAuthority?.toBase58() ?? null).toBe(
+        spl.freezeAuthority?.toBase58() ?? null
+      )
+    }
+
+    expect(() => parseSplMintAccount(null)).toThrow(/not found/)
+    expect(() =>
+      parseSplMintAccount({ data: new Uint8Array(82), owner: SystemProgram.programId })
+    ).toThrow(/owner/)
+    expect(() =>
+      parseSplMintAccount({ data: new Uint8Array(81), owner: SPL_TOKEN_PROGRAM_ID })
+    ).toThrow(/size/)
+    expect(() =>
+      parseSplMintAccount({ data: new Uint8Array(83), owner: SPL_TOKEN_PROGRAM_ID })
+    ).toThrow(/size/)
+    expect(() =>
+      parseSplMintAccount(encodeMint({ supply: 10n, decimals: 6, isInitialized: false }))
+    ).toThrow(/not initialized/)
+
+    const mockConn = {
+      getAccountInfo: async () => encodeMint({ supply: 42n, decimals: 9 }),
+    }
+    const fetched = await fetchSplMint(mockConn, mintPubkey)
+    expect(fetched.address.equals(mintPubkey)).toBe(true)
+    expect(fetched.supply).toBe(42n)
+    expect(fetched.decimals).toBe(9)
+
+    // Public core/SynatraClient modules must never import admin IDLs or @solana/spl-token
+    const coreSrc = fs.readFileSync(path.join(ROOT, 'src', 'core.js'), 'utf8')
+    const publicIdlsSrc = fs.readFileSync(path.join(ROOT, 'src', 'idls-public.js'), 'utf8')
+    const clientSrc = fs.readFileSync(path.join(ROOT, 'SynatraClient.js'), 'utf8')
+    for (const forbidden of [
+      '@solana/spl-token',
+      'deployed.json',
+      'latest.json',
+      'idls-admin',
+      'resolve-idl',
+    ]) {
+      expect(coreSrc).not.toContain(forbidden)
+      expect(publicIdlsSrc).not.toContain(forbidden)
+    }
+    expect(clientSrc).not.toContain('idls-admin')
+    expect(clientSrc).toMatch(/^export \{ resolveIdl \} from '\.\/src\/resolve-idl\.js'$/m)
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+    expect(pkg.sideEffects).toBe(false)
+    expect(pkg.dependencies['@solana/spl-token']).toBeUndefined()
+    expect(pkg.devDependencies['@solana/spl-token']).toBeDefined()
+
+    const pubClient = new SynatraClient(RPC_URL)
+    const pubNames = pubClient.idl.instructions.map((ix) => ix.name)
+    expect(pubNames).not.toContain('update_config')
+    expect(pubNames).not.toContain('withdraw_sol')
+    expect(pubNames).not.toContain('create_pool')
+    expect(pubNames).not.toContain('set_rates')
+    const fullAdminIdl = resolveIdl({ surface: 'admin' })
+    expect(fullAdminIdl.instructions.map((ix) => ix.name)).toContain('withdraw_sol')
   })
 })

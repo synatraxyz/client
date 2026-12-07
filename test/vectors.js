@@ -6,8 +6,14 @@
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import * as anchor from '@coral-xyz/anchor'
-import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import { resolveIdl, SYNATRA_PROGRAM_ADDRESS, previewStake, previewUnstake } from '../src/core.js'
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+  SYNATRA_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ID,
+  previewStake,
+  previewUnstake,
+} from '../src/core.js'
+import { resolveIdl } from '../src/resolve-idl.js'
 
 const { BorshAccountsCoder, BorshInstructionCoder, web3 } = anchor
 const { BN } = anchor.default

@@ -1,5 +1,4 @@
 import { ComputeBudgetProgram, PublicKey, Transaction } from '@solana/web3.js'
-import { getMint } from '@solana/spl-token'
 import {
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
@@ -13,7 +12,7 @@ import {
   previewUnstake,
 } from '../SynatraClient.js'
 import { SynatraApiClient } from '../api.js'
-import { parsePositiveU64 } from '../src/core.js'
+import { fetchSplMint, parsePositiveU64 } from '../src/core.js'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const SYMBOL_RE = /^y[A-Za-z0-9]{1,12}$/
@@ -348,7 +347,7 @@ export function createSynatraMcpRuntime(options = {}) {
     maxRequestsPerMinute = 120,
     client: injectedClient = null,
     apiClient: injectedApi = null,
-    getMintFn = getMint,
+    getMintFn = fetchSplMint,
     nowFn = () => Date.now(),
   } = options
 

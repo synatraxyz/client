@@ -1,11 +1,13 @@
 import { web3 } from '@coral-xyz/anchor'
-import { TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import { ADMIN_IDLS } from './src/idls-admin.js'
 import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
   SYNATRA_PROGRAM_ADDRESS,
   SynatraCore,
+  TOKEN_PROGRAM_ID,
   asPublicKey,
   getAta,
   getClaimRecordPda,
@@ -17,13 +19,13 @@ import {
   parsePositiveU64,
   previewStake,
   previewUnstake,
-  resolveIdl,
   toExactU64,
   toSafeU64,
 } from './src/core.js'
 
 const { PublicKey, SystemProgram } = web3
 
+export { resolveIdl } from './src/resolve-idl.js'
 export {
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
@@ -36,7 +38,6 @@ export {
   getPoolPda,
   previewStake,
   previewUnstake,
-  resolveIdl,
   toExactU64,
 }
 
@@ -65,6 +66,7 @@ export class SynatraAdminClient extends SynatraCore {
     super(rpcUrl, userKeypair, synatraApiUrl, priorityFeeMicroLamports, enableLogging, {
       ...normalized,
       surface: 'admin',
+      idlMap: ADMIN_IDLS,
     })
   }
 

@@ -1,3 +1,4 @@
+import { PUBLIC_IDLS } from './src/idls-public.js'
 import {
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
@@ -11,10 +12,10 @@ import {
   getPoolPda,
   previewStake,
   previewUnstake,
-  resolveIdl,
   toExactU64,
 } from './src/core.js'
 
+export { resolveIdl } from './src/resolve-idl.js'
 export {
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
@@ -27,7 +28,6 @@ export {
   getPoolPda,
   previewStake,
   previewUnstake,
-  resolveIdl,
   toExactU64,
 }
 
@@ -55,6 +55,7 @@ export class SynatraClient extends SynatraCore {
     super(rpcUrl, userKeypair, synatraApiUrl, priorityFeeMicroLamports, enableLogging, {
       ...normalized,
       surface: 'public',
+      idlMap: PUBLIC_IDLS,
     })
   }
 }

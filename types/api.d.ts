@@ -420,7 +420,7 @@ export type PoolSummary = {
 
 export type Portfolio = {
   address: string;
-  [key: string]: PortfolioDays;
+  [key: string]: PortfolioDays | string;
 };
 
 export type PortfolioDayEntry = {
@@ -456,7 +456,7 @@ export type Price = {
 
 export type PriceDay = {
   date: string;
-  [key: string]: number;
+  [key: string]: number | string;
 };
 
 export type PriceHistory = Record<string, PriceDay>;
@@ -563,31 +563,110 @@ export interface SynatraApiClientOptions {
   timeoutMs?: number;
 }
 
-export interface ApiRequestOptions {
+export interface ApiRequestOptions<Q = never> {
   signal?: AbortSignal;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  query?: Q;
+}
+
+export interface ApyQuery {
+  timeframes?: string;
+}
+
+export interface PoolHistoryQuery {
+  apy?: boolean;
+  from?: number;
+  to?: number;
+  /** @deprecated Not in OpenAPI spec; use `apy`/`from`/`to` instead. */
+  window?: string;
+}
+
+export interface PoolStatsQuery {
+  raw?: string;
+}
+
+export interface TimeRangeQuery {
+  from?: number;
+  to?: number;
 }
 
 export interface ClaimsQuery {
   fulfilled?: boolean;
+  from?: number;
+  to?: number;
+  /** @deprecated Not in OpenAPI spec; use `from`/`to` instead. */
   limit?: number;
+  /** @deprecated Not in OpenAPI spec; use `from`/`to` instead. */
   offset?: number;
-}
-
-export interface PoolHistoryQuery {
-  window?: string;
 }
 
 export interface HoldersQuery {
+  users?: string;
+  /** @deprecated Not in OpenAPI spec; use `users` instead. */
   pool?: number | string;
+  /** @deprecated Not in OpenAPI spec; use `users` instead. */
+  limit?: number;
+  /** @deprecated Not in OpenAPI spec; use `users` instead. */
+  offset?: number;
+}
+
+export interface PortfolioQuery {
+  poolId?: number;
+  from?: number;
+  to?: number;
+}
+
+export interface TransactionsQuery {
+  method?: string;
+  poolId?: number;
+  user?: string;
+  signer?: string;
+  claim?: string;
+  signature?: string;
+  limit?: number;
+  offset?: number;
+  from?: number;
+  to?: number;
+}
+
+export interface ScopedTransactionsQuery {
+  limit?: number;
+  offset?: number;
+  from?: number;
+  to?: number;
+}
+
+export interface PoolTransactionsQuery {
+  limit?: number;
+  offset?: number;
+  method?: string;
+  from?: number;
+  to?: number;
+}
+
+export interface StakingTransactionsQuery {
   limit?: number;
   offset?: number;
 }
 
-export interface TransactionsQuery {
-  limit?: number;
-  offset?: number;
+export interface UserTransfersQuery {
+  poolId?: number;
+  from?: number;
+  to?: number;
+}
+
+export interface PoolReportsQuery {
+  p?: string;
+  y?: number;
+}
+
+export interface PoolReportQuery {
+  p?: string;
+}
+
+export interface StrategyConfigQuery {
+  version?: number;
 }
 
 export declare const SYNATRA_API_URL: string;
@@ -596,35 +675,53 @@ export declare class SynatraApiClient {
   readonly baseUrl: string;
   constructor(options?: string | SynatraApiClientOptions);
 
-  getPools(options?: ApiRequestOptions): Promise<PoolSummary[]>;
-  getPool(pool: number | string, options?: ApiRequestOptions): Promise<PoolDetail>;
-  getPoolApy(pool: number | string, options?: ApiRequestOptions): Promise<ApyHistory>;
+  getPools(options?: ApiRequestOptions): Promise<Pool[]>;
+  getPool(pool: number | string, options?: ApiRequestOptions): Promise<null | Pool>;
+  getPoolApy(pool: number | string, options?: ApiRequestOptions<ApyQuery>): Promise<CurrentApy>;
+  getPoolApy(pool: number | string, query?: ApyQuery, options?: ApiRequestOptions): Promise<CurrentApy>;
   getPoolHistory(pool: number | string, query?: PoolHistoryQuery, options?: ApiRequestOptions): Promise<PoolHistoryOf>;
   getPoolsHistory(query?: PoolHistoryQuery, options?: ApiRequestOptions): Promise<PoolHistories>;
-  getApys(options?: ApiRequestOptions): Promise<Apys>;
-  getStatsPools(options?: ApiRequestOptions): Promise<Stats>;
-  getPoolStats(pool: number | string, options?: ApiRequestOptions): Promise<PoolStatsBody>;
-  getPrices(options?: ApiRequestOptions): Promise<Record<string, Price>>;
-  getPoolFloorHistory(options?: ApiRequestOptions): Promise<Record<string, PriceHistory>>;
+  getApys(options?: ApiRequestOptions<ApyQuery>): Promise<Apys>;
+  getApys(query?: ApyQuery, options?: ApiRequestOptions): Promise<Apys>;
+  getStatsPools(options?: ApiRequestOptions<PoolStatsQuery>): Promise<PoolStatsBody[]>;
+  getStatsPools(query?: PoolStatsQuery, options?: ApiRequestOptions): Promise<PoolStatsBody[]>;
+  getPoolStats(pool: number | string, options?: ApiRequestOptions<PoolStatsQuery>): Promise<PoolStatsByIdBody>;
+  getPoolStats(pool: number | string, query?: PoolStatsQuery, options?: ApiRequestOptions): Promise<PoolStatsByIdBody>;
+  getPrices(options?: ApiRequestOptions): Promise<Price[]>;
+  getPoolFloorHistory(options?: ApiRequestOptions<TimeRangeQuery>): Promise<PriceHistory>;
+  getPoolFloorHistory(query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<PriceHistory>;
+  getClaim(address: string, options?: ApiRequestOptions): Promise<null | Claim>;
   getClaims(query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getPoolClaims(pool: number | string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getUserClaims(address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getPoolUserClaims(pool: number | string, address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
+  getRecentClaims(options?: ApiRequestOptions): Promise<Claim[]>;
+  /** @deprecated GET /claims/recent takes no query parameters in OpenAPI; pass request options directly. */
   getRecentClaims(query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getHolders(query?: HoldersQuery, options?: ApiRequestOptions): Promise<Holders>;
   getHoldersSummary(options?: ApiRequestOptions): Promise<HoldersSummary>;
-  getPortfolio(address: string, options?: ApiRequestOptions): Promise<Portfolio>;
-  getUser(address: string, options?: ApiRequestOptions): Promise<User>;
+  getPortfolio(address: string, options?: ApiRequestOptions<PortfolioQuery>): Promise<Portfolio>;
+  getPortfolio(address: string, query?: PortfolioQuery, options?: ApiRequestOptions): Promise<Portfolio>;
+  getUser(address: string, options?: ApiRequestOptions<TimeRangeQuery>): Promise<User>;
+  getUser(address: string, query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<User>;
   getTransactions(query?: TransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
-  getUserTransactions(address: string, query?: TransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
-  getPoolTransactions(poolId: number | string, query?: TransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
-  getTransaction(signature: string, options?: ApiRequestOptions): Promise<ParsedTx>;
+  getUserTransactions(address: string, query?: ScopedTransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
+  getPoolTransactions(poolId: number | string, query?: PoolTransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
+  getClaimTransactions(address: string, query?: ScopedTransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
+  getSignerTransactions(address: string, query?: ScopedTransactionsQuery, options?: ApiRequestOptions): Promise<ParsedTx[]>;
+  getTransaction(signature: string, options?: ApiRequestOptions): Promise<ParsedTx[]>;
   getStakingTransactions(options?: ApiRequestOptions): Promise<MethodCounts>;
-  getStakingTransactionsByMethod(method: string, query?: TransactionsQuery, options?: ApiRequestOptions): Promise<MethodPageBody>;
+  getStakingTransactionsByMethod(method: string, query?: StakingTransactionsQuery, options?: ApiRequestOptions): Promise<MethodPageBody>;
+  getTokenTransfers(tokenAddress: string, query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<Transfer[]>;
+  getUserTransfers(address: string, query?: UserTransfersQuery, options?: ApiRequestOptions): Promise<Transfer[]>;
   getReportPeriods(options?: ApiRequestOptions): Promise<Periods>;
-  getPoolReports(options?: ApiRequestOptions): Promise<PoolReports>;
-  getPoolReport(poolId: number | string, options?: ApiRequestOptions): Promise<PoolReport>;
-  getPartners(options?: ApiRequestOptions): Promise<unknown>;
-  getStrategyConfig(name: string, options?: ApiRequestOptions): Promise<ConfigReply>;
-  getStrategyHealth(name: string, options?: ApiRequestOptions): Promise<HealthReply>;
+  getPoolReports(options?: ApiRequestOptions<PoolReportsQuery>): Promise<PoolReports>;
+  getPoolReports(query?: PoolReportsQuery, options?: ApiRequestOptions): Promise<PoolReports>;
+  getPoolReport(poolId: number | string, options?: ApiRequestOptions<PoolReportQuery>): Promise<PoolDetail>;
+  getPoolReport(poolId: number | string, query?: PoolReportQuery, options?: ApiRequestOptions): Promise<PoolDetail>;
+  getPartners(options?: ApiRequestOptions): Promise<PartnerView[]>;
+  getPartner(slug: string, options?: ApiRequestOptions): Promise<PartnerView>;
+  getStrategyConfig(name: string, options?: ApiRequestOptions<StrategyConfigQuery>): Promise<ConfigView>;
+  getStrategyConfig(name: string, query?: StrategyConfigQuery, options?: ApiRequestOptions): Promise<ConfigView>;
+  getStrategyHealth(name: string, options?: ApiRequestOptions): Promise<HealthView>;
 }

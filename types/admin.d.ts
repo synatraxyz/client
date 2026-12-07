@@ -2,22 +2,32 @@ import type { Keypair, PublicKey, TransactionInstruction } from '@solana/web3.js
 import type {
   BuildInstructionOptions,
   ClaimRecordAccount,
+  ClaimRecordLike,
+  IdlSurface,
   IdlTarget,
   PoolAccount,
+  PoolLike,
   ResolveIdlOptions,
   SynatraClient,
   SynatraClientOptions,
   U64,
-} from './index.d.ts';
+  U64Input,
+  WalletLike,
+} from './index.js';
 
 export type {
   BuildInstructionOptions,
   ClaimRecordAccount,
+  ClaimRecordLike,
+  IdlSurface,
   IdlTarget,
   PoolAccount,
+  PoolLike,
   ResolveIdlOptions,
   SynatraClientOptions,
   U64,
+  U64Input,
+  WalletLike,
 };
 
 export {
@@ -34,7 +44,7 @@ export {
   previewUnstake,
   resolveIdl,
   toExactU64,
-} from './index.d.ts';
+} from './index.js';
 
 export interface GlobalAccount {
   admin: PublicKey;
@@ -51,15 +61,15 @@ export interface AdminSignerOptions {
 }
 
 export interface CreatePoolParams {
-  poolId?: number;
+  poolId?: U64Input;
   manager: PublicKey | string;
   oracle: PublicKey | string;
   stakeToken: PublicKey | string;
   receiptToken: PublicKey | string;
-  stakeRate: number;
-  unstakeRate: number;
-  receiptMaxSupply: number;
-  nonce?: number;
+  stakeRate: U64Input;
+  unstakeRate: U64Input;
+  receiptMaxSupply: U64Input;
+  nonce?: U64Input;
 }
 
 export declare class SynatraAdminClient extends SynatraClient {
@@ -68,25 +78,25 @@ export declare class SynatraAdminClient extends SynatraClient {
   constructor(
     rpcUrl: string,
     userKeypair?: Keypair | null,
-    synatraApiUrl?: string,
+    synatraApiUrl?: string | null,
     priorityFeeMicroLamports?: number,
     enableLogging?: boolean,
     options?: SynatraClientOptions | string
   );
 
   getGlobal(): Promise<GlobalAccount>;
-  getPoolBalance(poolId: number): Promise<U64>;
-  getWithdrawableSol(poolId: number): Promise<number>;
+  getPoolBalance(poolId: U64Input): Promise<U64>;
+  getWithdrawableSol(poolId: U64Input): Promise<U64>;
 
   buildInitializeInstruction(
     adminPublicKey: PublicKey | string,
-    count: number,
+    count: U64Input,
     allowPublicPoolCreation?: boolean,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
   initialize(
     adminPublicKey: PublicKey | string,
-    count: number,
+    count: U64Input,
     allowPublicPoolCreation?: boolean
   ): Promise<string>;
 
@@ -94,70 +104,70 @@ export declare class SynatraAdminClient extends SynatraClient {
   createPool(params: CreatePoolParams): Promise<string>;
 
   buildSetRatesInstruction(
-    poolId: number,
-    stakeRate: number,
-    unstakeRate: number,
-    opts?: AdminSignerOptions & { pool?: PoolAccount }
+    poolId: U64Input,
+    stakeRate: U64Input,
+    unstakeRate: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  setRates(poolId: number, stakeRate: number, unstakeRate: number): Promise<string>;
+  setRates(poolId: U64Input, stakeRate: U64Input, unstakeRate: U64Input): Promise<string>;
 
   buildUpdateLimitInstruction(
-    poolId: number,
-    newLimit: number,
-    opts?: AdminSignerOptions & { pool?: PoolAccount }
+    poolId: U64Input,
+    newLimit: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  updateLimit(poolId: number, newLimit: number): Promise<string>;
+  updateLimit(poolId: U64Input, newLimit: U64Input): Promise<string>;
 
   buildFulfillSolInstruction(
-    poolId: number,
-    nonce: number,
-    opts?: AdminSignerOptions & { claimRecord?: ClaimRecordAccount }
+    poolId: U64Input,
+    nonce: U64Input,
+    opts?: AdminSignerOptions & { claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
-  fulfillSol(poolId: number, nonce: number): Promise<string>;
+  fulfillSol(poolId: U64Input, nonce: U64Input): Promise<string>;
 
   buildFulfillTokenInstruction(
-    poolId: number,
-    nonce: number,
-    opts?: AdminSignerOptions & { pool?: PoolAccount; claimRecord?: ClaimRecordAccount }
+    poolId: U64Input,
+    nonce: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
-  fulfillToken(poolId: number, nonce: number): Promise<string>;
+  fulfillToken(poolId: U64Input, nonce: U64Input): Promise<string>;
 
   buildFulfillInstruction(
-    poolId: number,
-    nonce: number,
-    opts?: AdminSignerOptions & { pool?: PoolAccount; claimRecord?: ClaimRecordAccount }
+    poolId: U64Input,
+    nonce: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
-  fulfill(poolId: number, nonce: number): Promise<string>;
+  fulfill(poolId: U64Input, nonce: U64Input): Promise<string>;
 
   buildWithdrawSolInstruction(
-    poolId: number,
-    amount: number,
+    poolId: U64Input,
+    amount: U64Input,
     destination: PublicKey | string,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
-  withdrawSol(poolId: number, amount: number, destination: PublicKey | string): Promise<string>;
+  withdrawSol(poolId: U64Input, amount: U64Input, destination: PublicKey | string): Promise<string>;
 
   buildWithdrawTokenInstruction(
-    poolId: number,
-    amount: number,
+    poolId: U64Input,
+    amount: U64Input,
     tokenMint: PublicKey | string,
     destination: PublicKey | string,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
   withdrawToken(
-    poolId: number,
-    amount: number,
+    poolId: U64Input,
+    amount: U64Input,
     tokenMint: PublicKey | string,
     destination: PublicKey | string
   ): Promise<string>;
 
   buildWithdrawInstruction(
-    poolId: number,
-    amount: number,
+    poolId: U64Input,
+    amount: U64Input,
     destination: PublicKey | string,
-    opts?: AdminSignerOptions & { pool?: PoolAccount }
+    opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  withdraw(poolId: number, amount: number, destination: PublicKey | string): Promise<string>;
+  withdraw(poolId: U64Input, amount: U64Input, destination: PublicKey | string): Promise<string>;
 
   buildUpdateConfigInstruction(
     newAdminPublicKey?: PublicKey | string | null,
@@ -170,13 +180,13 @@ export declare class SynatraAdminClient extends SynatraClient {
   ): Promise<string>;
 
   buildUpdatePoolRolesInstruction(
-    poolId: number,
+    poolId: U64Input,
     newManagerPublicKey?: PublicKey | string | null,
     newOraclePublicKey?: PublicKey | string | null,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
   updatePoolRoles(
-    poolId: number,
+    poolId: U64Input,
     newManagerPublicKey?: PublicKey | string | null,
     newOraclePublicKey?: PublicKey | string | null
   ): Promise<string>;
