@@ -9,6 +9,22 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null
 }
 
+const REQUEST_OPTION_KEYS = new Set(['signal', 'headers', 'timeoutMs', 'query'])
+
+function splitQueryAndOptions(queryOrOptions, options) {
+  if (options !== undefined) {
+    return { query: queryOrOptions, options }
+  }
+  if (queryOrOptions !== undefined && queryOrOptions !== null && isPlainObject(queryOrOptions)) {
+    const keys = Object.keys(queryOrOptions)
+    if (keys.length > 0 && keys.every((k) => REQUEST_OPTION_KEYS.has(k))) {
+      const { query = null, ...rest } = queryOrOptions
+      return { query, options: rest }
+    }
+  }
+  return { query: queryOrOptions, options: undefined }
+}
+
 function validateTimeoutMs(value, label = 'timeoutMs') {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     throw new RangeError(`${label} must be a non-negative finite integer`)
@@ -323,8 +339,9 @@ export class SynatraApiClient {
     return this._get(`/pools/${encodeSegment(pool, 'pool')}`, null, options)
   }
 
-  getPoolApy(pool, options) {
-    return this._get(`/pools/${encodeSegment(pool, 'pool')}/apy`, null, options)
+  getPoolApy(pool, queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get(`/pools/${encodeSegment(pool, 'pool')}/apy`, query, reqOpts)
   }
 
   getPoolHistory(pool, query, options) {
@@ -335,24 +352,32 @@ export class SynatraApiClient {
     return this._get('/pools/history', query, options)
   }
 
-  getApys(options) {
-    return this._get('/apys', null, options)
+  getApys(queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get('/apys', query, reqOpts)
   }
 
-  getStatsPools(options) {
-    return this._get('/stats/pools', null, options)
+  getStatsPools(queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get('/stats/pools', query, reqOpts)
   }
 
-  getPoolStats(pool, options) {
-    return this._get(`/stats/pools/${encodeSegment(pool, 'pool')}`, null, options)
+  getPoolStats(pool, queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get(`/stats/pools/${encodeSegment(pool, 'pool')}`, query, reqOpts)
   }
 
   getPrices(options) {
     return this._get('/prices', null, options)
   }
 
-  getPoolFloorHistory(options) {
-    return this._get('/history/floors/pools', null, options)
+  getPoolFloorHistory(queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get('/history/floors/pools', query, reqOpts)
+  }
+
+  getClaim(address, options) {
+    return this._get(`/claims/${encodeSegment(address, 'address')}`, null, options)
   }
 
   getClaims(query, options) {
@@ -375,8 +400,9 @@ export class SynatraApiClient {
     )
   }
 
-  getRecentClaims(query, options) {
-    return this._get('/claims/recent', query, options)
+  getRecentClaims(queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get('/claims/recent', query, reqOpts)
   }
 
   getHolders(query, options) {
@@ -387,12 +413,14 @@ export class SynatraApiClient {
     return this._get('/holders/summary', null, options)
   }
 
-  getPortfolio(address, options) {
-    return this._get(`/portfolio/${encodeSegment(address, 'address')}`, null, options)
+  getPortfolio(address, queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get(`/portfolio/${encodeSegment(address, 'address')}`, query, reqOpts)
   }
 
-  getUser(address, options) {
-    return this._get(`/users/${encodeSegment(address, 'address')}`, null, options)
+  getUser(address, queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get(`/users/${encodeSegment(address, 'address')}`, query, reqOpts)
   }
 
   getTransactions(query, options) {
@@ -407,6 +435,14 @@ export class SynatraApiClient {
     return this._get(`/transactions/pools/${encodeSegment(poolId, 'poolId')}`, query, options)
   }
 
+  getClaimTransactions(address, query, options) {
+    return this._get(`/transactions/claims/${encodeSegment(address, 'address')}`, query, options)
+  }
+
+  getSignerTransactions(address, query, options) {
+    return this._get(`/transactions/signers/${encodeSegment(address, 'address')}`, query, options)
+  }
+
   getTransaction(signature, options) {
     return this._get(`/transactions/${encodeSegment(signature, 'signature')}`, null, options)
   }
@@ -419,24 +455,39 @@ export class SynatraApiClient {
     return this._get(`/staking/transactions/${encodeSegment(method, 'method')}`, query, options)
   }
 
+  getTokenTransfers(tokenAddress, query, options) {
+    return this._get(`/transfers/tokens/${encodeSegment(tokenAddress, 'tokenAddress')}`, query, options)
+  }
+
+  getUserTransfers(address, query, options) {
+    return this._get(`/transfers/users/${encodeSegment(address, 'address')}`, query, options)
+  }
+
   getReportPeriods(options) {
     return this._get('/reports/periods', null, options)
   }
 
-  getPoolReports(options) {
-    return this._get('/reports/pools', null, options)
+  getPoolReports(queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get('/reports/pools', query, reqOpts)
   }
 
-  getPoolReport(poolId, options) {
-    return this._get(`/reports/pools/${encodeSegment(poolId, 'poolId')}`, null, options)
+  getPoolReport(poolId, queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get(`/reports/pools/${encodeSegment(poolId, 'poolId')}`, query, reqOpts)
   }
 
   getPartners(options) {
     return this._get('/partners', null, options)
   }
 
-  getStrategyConfig(name, options) {
-    return this._get(`/strategies/${encodeSegment(name, 'name')}/config`, null, options)
+  getPartner(slug, options) {
+    return this._get(`/partners/${encodeSegment(slug, 'slug')}`, null, options)
+  }
+
+  getStrategyConfig(name, queryOrOptions, options) {
+    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
+    return this._get(`/strategies/${encodeSegment(name, 'name')}/config`, query, reqOpts)
   }
 
   getStrategyHealth(name, options) {

@@ -4,7 +4,21 @@
   "description": "A JavaScript client for interacting with the Synatra staking program on Solana.",
   "main": "SynatraClient.js",
   "types": "types/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "admin": [
+        "types/admin.d.ts"
+      ],
+      "api": [
+        "types/api.d.ts"
+      ]
+    }
+  },
   "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.10.0"
+  },
   "exports": {
     ".": {
       "types": "./types/index.d.ts",
@@ -20,22 +34,26 @@
     },
     "./synatra-idl.json": "./synatra-idl.json",
     "./idl/deployed": "./idl/deployed.json",
+    "./idl/deployed.json": "./idl/deployed.json",
     "./idl/deployed-public": "./idl/deployed-public.json",
+    "./idl/deployed-public.json": "./idl/deployed-public.json",
     "./idl/latest": "./idl/latest.json",
+    "./idl/latest.json": "./idl/latest.json",
     "./idl/latest-public": "./idl/latest-public.json",
+    "./idl/latest-public.json": "./idl/latest-public.json",
     "./openapi/synatra-api.json": "./openapi/synatra-api.json"
   },
-  "transform": {},
   "scripts": {
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
-    "test:offline": "node --experimental-vm-modules node_modules/jest/bin/jest.js --testPathIgnorePatterns /node_modules/ /python/ /rust/ test/unit.test.js",
+    "test:offline": "npm run typecheck && node --experimental-vm-modules node_modules/jest/bin/jest.js --testPathIgnorePatterns /node_modules/ /python/ /rust/ test/unit.test.js",
     "test:python": "cd python && python3 -m unittest discover -s tests",
     "test:rust": "cargo test --manifest-path rust/Cargo.toml",
-    "test:all": "npm run idl:check && npm run api:types:check && npm test && npm run test:python && npm run test:rust",
+    "test:all": "npm run idl:check && npm run api:types:check && npm run typecheck && npm test && npm run test:python && npm run test:rust",
     "idl:sync": "node scripts/sync-idls.mjs",
     "idl:check": "node scripts/sync-idls.mjs --check",
     "api:types": "node scripts/generate-api-types.mjs",
     "api:types:check": "node scripts/generate-api-types.mjs --check",
+    "typecheck": "node scripts/typecheck.mjs",
     "mcp": "node mcp/server.js",
     "vectors": "node test/vectors.js"
   },
@@ -60,23 +78,22 @@
     "staking"
   ],
   "author": "0xcounter",
+  "license": "MIT",
   "bugs": {
     "url": "https://github.com/synatraxyz/client/issues"
   },
   "homepage": "https://github.com/synatraxyz/client#readme",
   "dependencies": {
     "@coral-xyz/anchor": "^0.32.1",
-    "@solana/spl-token": "^0.4.9",
     "@solana/web3.js": "^1.98.0"
   },
   "devDependencies": {
-    "jest": "^29.7.0"
+    "@solana/spl-token": "^0.4.9",
+    "jest": "^29.7.0",
+    "typescript": "^5.9.2"
   },
   "jest": {
     "verbose": true,
-    "globals": {
-      "jest": true
-    },
     "transform": {},
     "testEnvironment": "node",
     "testPathIgnorePatterns": [

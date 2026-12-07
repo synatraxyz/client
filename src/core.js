@@ -1,9 +1,5 @@
 import * as anchor from '@coral-xyz/anchor'
-import { getMint, unpackMint, ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token'
-import deployedFullIdl from '../idl/deployed.json' with { type: 'json' }
-import deployedPublicIdl from '../idl/deployed-public.json' with { type: 'json' }
-import latestFullIdl from '../idl/latest.json' with { type: 'json' }
-import latestPublicIdl from '../idl/latest-public.json' with { type: 'json' }
+import { PUBLIC_IDLS } from './idls-public.js'
 import { SYNATRA_API_URL } from '../api.js'
 
 // Read optional CJS-interop (.default) and Node-only (Wallet) properties off a
@@ -31,6 +27,11 @@ export { BN, SYNATRA_API_URL }
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
 const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
 export const SYNATRA_PROGRAM_ADDRESS = 'synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur'
+export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
+export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
+  'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
+)
+export const SPL_MINT_SIZE = 82
 export const RATE_SCALE = 100_000
 
 const TEXT_ENCODER = new TextEncoder()
@@ -107,15 +108,60 @@ export class KeypairWallet {
   }
 }
 
-const IDL_MATRIX = {
-  deployed: {
-    public: deployedPublicIdl,
-    admin: deployedFullIdl,
-  },
-  latest: {
-    public: latestPublicIdl,
-    admin: latestFullIdl,
-  },
+/**
+ * Parse an 82-byte legacy SPL Token Mint account using DataView (no Node Buffer required).
+ * @param {import('@solana/web3.js').AccountInfo<Uint8Array>} accountInfo
+ * @returns {{ mintAuthority: PublicKey|null, supply: bigint, decimals: number, isInitialized: boolean, freezeAuthority: PublicKey|null }}
+ */
+export function parseSplMintAccount(accountInfo) {
+  if (!accountInfo) {
+    throw new Error('SPL Mint account not found')
+  }
+  if (!accountInfo.owner || !accountInfo.owner.equals(TOKEN_PROGRAM_ID)) {
+    throw new Error('Invalid SPL Mint account owner')
+  }
+  const raw = accountInfo.data
+  if (!(raw instanceof Uint8Array)) {
+    throw new TypeError('Invalid SPL Mint account data: expected Uint8Array')
+  }
+  if (raw.byteLength !== SPL_MINT_SIZE) {
+    throw new Error(`Invalid SPL Mint account data size: expected ${SPL_MINT_SIZE} bytes, got ${raw.byteLength}`)
+  }
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+  if (raw[45] === 0) {
+    throw new Error('SPL Mint account is not initialized')
+  }
+  const mintAuthorityOption = view.getUint32(0, true)
+  const freezeAuthorityOption = view.getUint32(46, true)
+  return {
+    mintAuthority: mintAuthorityOption !== 0 ? new PublicKey(raw.subarray(4, 36)) : null,
+    supply: view.getBigUint64(36, true),
+    decimals: raw[44],
+    isInitialized: true,
+    freezeAuthority: freezeAuthorityOption !== 0 ? new PublicKey(raw.subarray(50, 82)) : null,
+  }
+}
+
+/**
+ * Fetch and decode an SPL Token Mint account using Connection.getAccountInfo.
+ * @param {import('@solana/web3.js').Connection} connection
+ * @param {PublicKey|string} mintAddress
+ * @param {import('@solana/web3.js').Commitment} [commitment]
+ * @returns {Promise<{ address: PublicKey, mintAuthority: PublicKey|null, supply: bigint, decimals: number, isInitialized: boolean, freezeAuthority: PublicKey|null }>}
+ */
+export async function fetchSplMint(connection, mintAddress, commitment) {
+  const mintKey = asPublicKey(mintAddress, 'mintAddress')
+  const info =
+    commitment === undefined
+      ? await connection.getAccountInfo(mintKey)
+      : await connection.getAccountInfo(mintKey, commitment)
+  if (!info) {
+    throw new Error(`TokenAccountNotFoundError: Mint account not found: ${mintKey.toBase58()}`)
+  }
+  return {
+    address: mintKey,
+    ...parseSplMintAccount(info),
+  }
 }
 
 /**
@@ -232,29 +278,22 @@ export function previewUnstake(receiptAmount, unstakeRate) {
   return (amt * rate) / BigInt(RATE_SCALE)
 }
 
-/**
- * Resolve a cluster-agnostic IDL artifact for a target release and client surface.
- * @param {Object} [opts]
- * @param {'deployed'|'latest'} [opts.target='deployed']
- * @param {'public'|'admin'} [opts.surface='public']
- * @param {string|PublicKey} [opts.programAddress=SYNATRA_PROGRAM_ADDRESS]
- * @returns {Object}
- */
-export function resolveIdl({
+function resolveCoreIdl({
+  idls,
   target = 'deployed',
   surface = 'public',
-  programAddress = SYNATRA_PROGRAM_ADDRESS,
-} = {}) {
-  const group = Object.hasOwn(IDL_MATRIX, target) ? IDL_MATRIX[target] : null
-  if (!group) {
+  programPublicKey,
+}) {
+  if (target !== 'deployed' && target !== 'latest') {
     throw new Error(`Invalid IDL target "${target}". Expected "deployed" or "latest".`)
   }
-  const base = Object.hasOwn(group, surface) ? group[surface] : null
-  if (!base) {
+  if (surface !== 'public' && surface !== 'admin') {
     throw new Error(`Invalid IDL surface "${surface}". Expected "public" or "admin".`)
   }
-  const address = asPublicKey(programAddress, 'programAddress').toBase58()
-  return { ...structuredClone(base), address }
+  if (!idls || typeof idls !== 'object' || !Object.hasOwn(idls, target) || !idls[target]) {
+    throw new Error(`Missing IDL for target "${target}" and surface "${surface}".`)
+  }
+  return { ...structuredClone(idls[target]), address: programPublicKey.toBase58() }
 }
 
 /**
@@ -353,6 +392,7 @@ export class SynatraCore {
       programAddress = SYNATRA_PROGRAM_ADDRESS,
       idlTarget = 'deployed',
       surface = 'public',
+      idlMap = surface === 'public' ? PUBLIC_IDLS : null,
       commitment = 'confirmed',
     } = opts
 
@@ -363,10 +403,11 @@ export class SynatraCore {
     /** @type {import('@solana/web3.js').PublicKey} */
     this.programPublicKey = asPublicKey(programAddress, 'programAddress')
     /** @type {Object} */
-    this.idl = resolveIdl({
+    this.idl = resolveCoreIdl({
+      idls: idlMap,
       target: idlTarget,
       surface,
-      programAddress: this.programPublicKey,
+      programPublicKey: this.programPublicKey,
     })
     /** @type {import('@solana/web3.js').Connection} */
     this.connection = new Connection(rpcUrl, commitment)
@@ -633,7 +674,7 @@ export class SynatraCore {
       if (!pool) throw new Error('Pool not found')
       mintKey = pool.receiptToken
     }
-    const tokenMint = await getMint(this.connection, mintKey)
+    const tokenMint = await fetchSplMint(this.connection, mintKey)
     return toExactU64(tokenMint.supply)
   }
 
@@ -1272,7 +1313,7 @@ export class SynatraCore {
       const info = infos[poolKeys.length + i]
       if (info) {
         try {
-          supplies.set(mint, toExactU64(unpackMint(knownMintKeys[i], info).supply))
+          supplies.set(mint, toExactU64(parseSplMintAccount(info).supply))
         } catch {
           // Ignore unreadable mint account.
         }
@@ -1308,7 +1349,7 @@ export class SynatraCore {
         missing.forEach((mint, i) => {
           if (extra[i]) {
             try {
-              supplies.set(mint, toExactU64(unpackMint(new PublicKey(mint), extra[i]).supply))
+              supplies.set(mint, toExactU64(parseSplMintAccount(extra[i]).supply))
             } catch {
               // Ignore unreadable mint account.
             }

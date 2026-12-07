@@ -3,7 +3,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SYNATRA_API_URL, SynatraApiClient } from '../api.js'
-import { generateApiDts, runCheck } from '../scripts/generate-api-types.mjs'
+import {
+  API_ENDPOINTS,
+  EXCLUDED_GET_ROUTES,
+  generateApiDts,
+  resolveRouteQueryParams,
+  resolveRouteResponseTs,
+  runCheck,
+} from '../scripts/generate-api-types.mjs'
 import { SynatraClient, resolveIdl } from '../SynatraClient.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -313,5 +320,135 @@ describe('SynatraApiClient & OpenAPI types', () => {
     await expect(badJsonApi.getPools()).rejects.toThrow(
       /Synatra API GET \/pools returned invalid JSON/
     )
+  })
+
+  test('forwards query params across all 37 OpenAPI public GET routes without breaking (options) calls (#45)', async () => {
+    const captured = []
+    const api = new SynatraApiClient({
+      baseUrl: SYNATRA_API_URL,
+      fetch: async (url, init) => {
+        captured.push({ url, init })
+        return { ok: true, status: 200, json: async () => ({}) }
+      },
+    })
+
+    const table = [
+      ['getPools', [], `${SYNATRA_API_URL}/pools`],
+      ['getPool', [0], `${SYNATRA_API_URL}/pools/0`],
+      ['getPoolApy', [0, { timeframes: '7d,30d' }], `${SYNATRA_API_URL}/pools/0/apy?timeframes=7d%2C30d`],
+      ['getPoolHistory', [0, { apy: true, from: 1, to: 2 }], `${SYNATRA_API_URL}/pools/0/history?apy=true&from=1&to=2`],
+      ['getPoolsHistory', [{ apy: false, from: 10, to: 20 }], `${SYNATRA_API_URL}/pools/history?apy=false&from=10&to=20`],
+      ['getApys', [{ timeframes: '24h' }], `${SYNATRA_API_URL}/apys?timeframes=24h`],
+      ['getStatsPools', [{ raw: 'true' }], `${SYNATRA_API_URL}/stats/pools?raw=true`],
+      ['getPoolStats', [2, { raw: '1' }], `${SYNATRA_API_URL}/stats/pools/2?raw=1`],
+      ['getPrices', [], `${SYNATRA_API_URL}/prices`],
+      ['getPoolFloorHistory', [{ from: 100, to: 200 }], `${SYNATRA_API_URL}/history/floors/pools?from=100&to=200`],
+      ['getClaim', ['ClaimAddr1'], `${SYNATRA_API_URL}/claims/ClaimAddr1`],
+      ['getClaims', [{ fulfilled: true, from: 1, to: 9 }], `${SYNATRA_API_URL}/claims?fulfilled=true&from=1&to=9`],
+      ['getPoolClaims', [1, { fulfilled: false }], `${SYNATRA_API_URL}/claims/pools/1?fulfilled=false`],
+      ['getUserClaims', ['UserAddr1', { from: 5 }], `${SYNATRA_API_URL}/claims/users/UserAddr1?from=5`],
+      ['getPoolUserClaims', [1, 'UserAddr1', { to: 99 }], `${SYNATRA_API_URL}/claims/pools/1/users/UserAddr1?to=99`],
+      ['getRecentClaims', [], `${SYNATRA_API_URL}/claims/recent`],
+      ['getHolders', [{ users: 'u1,u2' }], `${SYNATRA_API_URL}/holders?users=u1%2Cu2`],
+      ['getHoldersSummary', [], `${SYNATRA_API_URL}/holders/summary`],
+      ['getPortfolio', ['UserAddr1', { poolId: 0, from: 1, to: 2 }], `${SYNATRA_API_URL}/portfolio/UserAddr1?poolId=0&from=1&to=2`],
+      ['getUser', ['UserAddr1', { from: 10, to: 20 }], `${SYNATRA_API_URL}/users/UserAddr1?from=10&to=20`],
+      ['getTransactions', [{ method: 'stakeSol', poolId: 0, limit: 5 }], `${SYNATRA_API_URL}/transactions?method=stakeSol&poolId=0&limit=5`],
+      ['getUserTransactions', ['UserAddr1', { limit: 10, offset: 2 }], `${SYNATRA_API_URL}/transactions/users/UserAddr1?limit=10&offset=2`],
+      ['getPoolTransactions', [0, { method: 'unstake', from: 1 }], `${SYNATRA_API_URL}/transactions/pools/0?method=unstake&from=1`],
+      ['getClaimTransactions', ['ClaimAddr1', { limit: 5, to: 8 }], `${SYNATRA_API_URL}/transactions/claims/ClaimAddr1?limit=5&to=8`],
+      ['getSignerTransactions', ['SignerAddr1', { offset: 3, from: 7 }], `${SYNATRA_API_URL}/transactions/signers/SignerAddr1?offset=3&from=7`],
+      ['getTransaction', ['Sig111'], `${SYNATRA_API_URL}/transactions/Sig111`],
+      ['getStakingTransactions', [], `${SYNATRA_API_URL}/staking/transactions`],
+      ['getStakingTransactionsByMethod', ['stakeSol', { limit: 2, offset: 4 }], `${SYNATRA_API_URL}/staking/transactions/stakeSol?limit=2&offset=4`],
+      ['getTokenTransfers', ['Mint111', { from: 11, to: 22 }], `${SYNATRA_API_URL}/transfers/tokens/Mint111?from=11&to=22`],
+      ['getUserTransfers', ['UserAddr1', { poolId: 1, from: 3, to: 4 }], `${SYNATRA_API_URL}/transfers/users/UserAddr1?poolId=1&from=3&to=4`],
+      ['getReportPeriods', [], `${SYNATRA_API_URL}/reports/periods`],
+      ['getPoolReports', [{ p: '2026-01', y: 2026 }], `${SYNATRA_API_URL}/reports/pools?p=2026-01&y=2026`],
+      ['getPoolReport', [0, { p: '2026-01' }], `${SYNATRA_API_URL}/reports/pools/0?p=2026-01`],
+      ['getPartners', [], `${SYNATRA_API_URL}/partners`],
+      ['getPartner', ['acme'], `${SYNATRA_API_URL}/partners/acme`],
+      ['getStrategyConfig', ['ysol', { version: 3 }], `${SYNATRA_API_URL}/strategies/ysol/config?version=3`],
+      ['getStrategyHealth', ['ysol'], `${SYNATRA_API_URL}/strategies/ysol/health`],
+    ]
+
+    expect(table.map(([method]) => method)).toEqual(API_ENDPOINTS.map((e) => e.method))
+    for (const [method, args, expectedUrl] of table) {
+      captured.length = 0
+      await api[method](...args)
+      expect(captured.map((c) => c.url)).toEqual([expectedUrl])
+    }
+
+    // Legacy (options) positional calls, options.query, and (query, options) on newly query-enabled methods
+    const optionCases = [
+      ['getPoolApy', [0], `${SYNATRA_API_URL}/pools/0/apy`, { timeframes: '7d' }, 'timeframes=7d'],
+      ['getApys', [], `${SYNATRA_API_URL}/apys`, { timeframes: '30d' }, 'timeframes=30d'],
+      ['getStatsPools', [], `${SYNATRA_API_URL}/stats/pools`, { raw: 'true' }, 'raw=true'],
+      ['getPoolStats', [1], `${SYNATRA_API_URL}/stats/pools/1`, { raw: 'true' }, 'raw=true'],
+      ['getPoolFloorHistory', [], `${SYNATRA_API_URL}/history/floors/pools`, { from: 1, to: 2 }, 'from=1&to=2'],
+      ['getPortfolio', ['User1'], `${SYNATRA_API_URL}/portfolio/User1`, { poolId: 0, from: 1 }, 'poolId=0&from=1'],
+      ['getUser', ['User1'], `${SYNATRA_API_URL}/users/User1`, { from: 5, to: 6 }, 'from=5&to=6'],
+      ['getPoolReports', [], `${SYNATRA_API_URL}/reports/pools`, { p: '2026-01', y: 2026 }, 'p=2026-01&y=2026'],
+      ['getPoolReport', [0], `${SYNATRA_API_URL}/reports/pools/0`, { p: '2026-01' }, 'p=2026-01'],
+      ['getStrategyConfig', ['ysol'], `${SYNATRA_API_URL}/strategies/ysol/config`, { version: 2 }, 'version=2'],
+    ]
+
+    for (const [method, prefixArgs, baseEndpointUrl, queryObj, expectedQs] of optionCases) {
+      const controller = new AbortController()
+      captured.length = 0
+
+      // 1. Legacy single options object: ({ signal, headers })
+      await api[method](...prefixArgs, { signal: controller.signal, headers: { 'x-mode': 'legacy' } })
+      // 2. Options with explicit query: ({ query, headers, timeoutMs })
+      await api[method](...prefixArgs, { query: queryObj, headers: { 'x-mode': 'opt-query' }, timeoutMs: 2500 })
+      // 3. New (query, options) signature
+      await api[method](...prefixArgs, queryObj, { headers: { 'x-mode': 'two-arg' } })
+
+      expect(captured.map((c) => [c.url, c.init.headers['x-mode']])).toEqual([
+        [baseEndpointUrl, 'legacy'],
+        [`${baseEndpointUrl}?${expectedQs}`, 'opt-query'],
+        [`${baseEndpointUrl}?${expectedQs}`, 'two-arg'],
+      ])
+    }
+  })
+
+  test('types/api.d.ts achieves 100% OpenAPI route, return-type, and query parity (#45)', () => {
+    const spec = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'openapi', 'synatra-api.json'), 'utf8')
+    )
+    const dts = fs.readFileSync(path.join(ROOT, 'types', 'api.d.ts'), 'utf8')
+
+    // Every public application/json GET route in openapi/synatra-api.json is covered
+    const uncovered = []
+    for (const [route, ops] of Object.entries(spec.paths)) {
+      if (!ops?.get || EXCLUDED_GET_ROUTES.has(route)) continue
+      if (!ops.get.responses?.['200']?.content?.['application/json']?.schema) continue
+      if (!API_ENDPOINTS.some((e) => e.route === route)) {
+        uncovered.push(route)
+      }
+    }
+    expect(uncovered).toEqual([])
+
+    // Every endpoint exists on SynatraApiClient.prototype and declares its exact OpenAPI return type & query fields
+    for (const endpoint of API_ENDPOINTS) {
+      expect(typeof SynatraApiClient.prototype[endpoint.method]).toBe('function')
+      const expectedReturn = resolveRouteResponseTs(spec, endpoint.route)
+      const methodSigRegex = new RegExp(
+        `^  ${endpoint.method}\\([^\\n]*\\): Promise<${expectedReturn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}>;$`,
+        'm'
+      )
+      expect(dts).toMatch(methodSigRegex)
+
+      if (endpoint.queryType) {
+        const ifaceMatch = dts.match(
+          new RegExp(`export interface ${endpoint.queryType} \\{([\\s\\S]*?)\\n\\}`)
+        )
+        expect(ifaceMatch).not.toBeNull()
+        const body = ifaceMatch[1]
+        for (const param of resolveRouteQueryParams(spec, endpoint.route)) {
+          expect(body).toMatch(new RegExp(`^\\s*${param.name}\\??:`, 'm'))
+        }
+      }
+    }
   })
 })

@@ -1,0 +1,217 @@
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(__dirname, '..')
+const TSC_BIN = path.join(ROOT, 'node_modules', '.bin', 'tsc')
+
+function runTsc(args, cwd = ROOT) {
+  execFileSync(TSC_BIN, args, { cwd, stdio: 'inherit' })
+}
+
+export function runTypecheck() {
+  if (!fs.existsSync(TSC_BIN)) {
+    throw new Error(`Missing TypeScript binary at ${TSC_BIN}; run "npm ci"`)
+  }
+
+  // 1. Direct strict check of shipped declaration files
+  runTsc([
+    '--noEmit',
+    '--strict',
+    '--target',
+    'es2022',
+    '--module',
+    'nodenext',
+    '--moduleResolution',
+    'nodenext',
+    '--skipLibCheck',
+    'types/index.d.ts',
+    'types/admin.d.ts',
+    'types/api.d.ts',
+  ])
+
+  // 2. Consumer compile checks across nodenext, bundler, and legacy node module resolution
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synatra-typecheck-'))
+  try {
+    const nmDir = path.join(tmpDir, 'node_modules')
+    fs.mkdirSync(nmDir, { recursive: true })
+    fs.symlinkSync(ROOT, path.join(nmDir, 'synatra-client'), 'dir')
+    fs.symlinkSync(path.join(ROOT, 'node_modules', '@solana'), path.join(nmDir, '@solana'), 'dir')
+    fs.symlinkSync(path.join(ROOT, 'node_modules', '@coral-xyz'), path.join(nmDir, '@coral-xyz'), 'dir')
+
+    const fixture = `import type { Wallet } from '@coral-xyz/anchor';
+import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
+import {
+  SynatraClient,
+  type PoolAccount,
+  type PoolLike,
+  type U64,
+  type WalletLike,
+  getPoolPda,
+} from 'synatra-client';
+import { SynatraAdminClient } from 'synatra-client/admin';
+import {
+  SynatraApiClient,
+  type Claim,
+  type PartnerView,
+  type Pool,
+  type PoolDetail,
+  type PoolStatsBody,
+  type Price,
+  type PriceHistory,
+  type ParsedTx,
+  type Transfer,
+} from 'synatra-client/api';
+
+async function checkConsumer(
+  anchorWallet: Wallet,
+  pk: PublicKey,
+  partialPool: PoolLike,
+  controller: AbortController
+) {
+  const client = new SynatraClient('https://api.devnet.solana.com', null, null, 0, false, {
+    apiTimeoutMs: 5000,
+    confirmTimeoutMs: 60000,
+    commitment: 'confirmed',
+  });
+  const timeout: number = client.apiTimeoutMs;
+  void timeout;
+
+  // Browser wallet adapter (no Node payer, no signAllTransactions)
+  const minimalBrowserWallet: WalletLike = {
+    publicKey: pk,
+    signTransaction: async (tx: Transaction | VersionedTransaction) => tx,
+  };
+  client.setWallet(minimalBrowserWallet);
+  client.setWallet({
+    publicKey: pk,
+    signTransaction: async <T extends Transaction | VersionedTransaction>(tx: T) => tx,
+  });
+  client.setWallet(anchorWallet);
+  client.setWallet(null);
+
+  const pool = await client.getPool('0');
+  if (pool) {
+    const cr = await client.getClaimRecord(0, pool.nonce);
+    const fullPoolCheck: PoolLike = pool;
+    void cr;
+    void fullPoolCheck;
+  }
+  await client.buildStakeInstruction(0n, '1000000', { pool: partialPool });
+  await client.getTransactions(pk);
+  await client.getSignatureSlot('sig', { searchTransactionHistory: true });
+  getPoolPda(pk, 1n);
+
+  const admin = new SynatraAdminClient('https://api.devnet.solana.com', null, null);
+  const asPublicClient: SynatraClient = admin;
+  void asPublicClient;
+
+  const bal: U64 = await admin.getPoolBalance('0');
+  const sol: U64 = await admin.getWithdrawableSol(0n);
+  await admin.withdraw(0n, bal, pk);
+  void sol;
+
+  const api = new SynatraApiClient({ baseUrl: '' });
+  const pools: Pool[] = await api.getPools();
+  const onePool: null | Pool = await api.getPool(0);
+  const oneClaim: null | Claim = await api.getClaim(pk.toBase58());
+  const stats: PoolStatsBody[] = await api.getStatsPools({ raw: '1' });
+  await api.getStatsPools({ signal: controller.signal });
+  await api.getApys({ query: { timeframes: '7d' }, signal: controller.signal });
+  await api.getApys({ timeframes: '7d' }, { signal: controller.signal });
+  const prices: Price[] = await api.getPrices();
+  const floors: PriceHistory = await api.getPoolFloorHistory({ from: 1, to: 2 });
+  const tx: ParsedTx[] = await api.getTransaction('sig');
+  const report: PoolDetail = await api.getPoolReport(0, { p: '2026-01' });
+  const partners: PartnerView[] = await api.getPartners();
+  const partner: PartnerView = await api.getPartner('slug');
+  const claimTxs: ParsedTx[] = await api.getClaimTransactions(pk.toBase58(), { limit: 10 });
+  const signerTxs: ParsedTx[] = await api.getSignerTransactions(pk.toBase58(), { from: 0 });
+  const tokenXfers: Transfer[] = await api.getTokenTransfers(pk.toBase58(), { to: 100 });
+  const userXfers: Transfer[] = await api.getUserTransfers(pk.toBase58(), { poolId: 0 });
+  void [
+    pools,
+    onePool,
+    oneClaim,
+    stats,
+    prices,
+    floors,
+    tx,
+    report,
+    partners,
+    partner,
+    claimTxs,
+    signerTxs,
+    tokenXfers,
+    userXfers,
+  ];
+}
+void checkConsumer;
+`
+    const fixturePath = path.join(tmpDir, 'consumer.ts')
+    fs.writeFileSync(fixturePath, fixture, 'utf8')
+
+    runTsc(
+      [
+        '--noEmit',
+        '--strict',
+        '--target',
+        'es2022',
+        '--module',
+        'nodenext',
+        '--moduleResolution',
+        'nodenext',
+        '--skipLibCheck',
+        fixturePath,
+      ],
+      tmpDir
+    )
+
+    runTsc(
+      [
+        '--noEmit',
+        '--strict',
+        '--target',
+        'es2022',
+        '--module',
+        'esnext',
+        '--moduleResolution',
+        'bundler',
+        '--skipLibCheck',
+        fixturePath,
+      ],
+      tmpDir
+    )
+
+    runTsc(
+      [
+        '--noEmit',
+        '--strict',
+        '--target',
+        'es2022',
+        '--module',
+        'commonjs',
+        '--moduleResolution',
+        'node',
+        '--esModuleInterop',
+        '--skipLibCheck',
+        fixturePath,
+      ],
+      tmpDir
+    )
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  console.log('Typecheck passed across types/*.d.ts and nodenext/bundler/node consumers')
+}
+
+const isMain =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+
+if (isMain) {
+  runTypecheck()
+}

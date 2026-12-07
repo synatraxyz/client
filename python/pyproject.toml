@@ -7,6 +7,7 @@ name = "synatra-client"
 version = "0.2.0"
 description = "Python client for the Synatra staking program on Solana: public & admin codecs, PDAs, instructions, accounts."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.9"
 dependencies = []
 
