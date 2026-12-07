@@ -44,6 +44,52 @@ function isMissingTokenAccountError(err) {
   return /could not find account|account not found/i.test(msg)
 }
 
+function decodeBase64(value) {
+  if (typeof value !== 'string') {
+    throw new TypeError('Instruction data must be a base64 string')
+  }
+  if (typeof globalThis.atob === 'function') {
+    const binary = globalThis.atob(value)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i)
+    }
+    return bytes
+  }
+  if (typeof globalThis.Buffer === 'function') {
+    return new Uint8Array(globalThis.Buffer.from(value, 'base64'))
+  }
+  throw new Error('No base64 decoder available')
+}
+
+export class KeypairWallet {
+  constructor(payer) {
+    this.payer = payer
+  }
+
+  get publicKey() {
+    return this.payer.publicKey
+  }
+
+  async signTransaction(tx) {
+    if (
+      tx instanceof VersionedTransaction ||
+      (typeof tx?.partialSign !== 'function' && typeof tx?.sign === 'function')
+    ) {
+      tx.sign([this.payer])
+    } else if (typeof tx?.partialSign === 'function') {
+      tx.partialSign(this.payer)
+    } else {
+      throw new TypeError('Unsupported transaction type')
+    }
+    return tx
+  }
+
+  async signAllTransactions(txs) {
+    return Promise.all(txs.map((tx) => this.signTransaction(tx)))
+  }
+}
+
 const IDL_MATRIX = {
   deployed: {
     public: deployedPublicIdl,
@@ -260,9 +306,10 @@ export class SynatraCore {
     /** @type {import('@solana/web3.js').Connection} */
     this.connection = new Connection(rpcUrl, commitment)
     /** @type {import('@coral-xyz/anchor').AnchorProvider} */
+    const WalletCtor = Wallet || KeypairWallet
     this.provider = new AnchorProvider(
       this.connection,
-      userKeypair ? new Wallet(userKeypair) : {},
+      userKeypair ? new WalletCtor(userKeypair) : {},
       { commitment }
     )
     /** @type {import('@coral-xyz/anchor').Program} */
@@ -278,7 +325,11 @@ export class SynatraCore {
     /** @type {boolean} */
     this.enableLogging = enableLogging
     /** @type {number} */
-    this.apiTimeoutMs = opts.apiTimeoutMs ?? 10_000
+    const apiTimeoutMs = opts.apiTimeoutMs ?? 10_000
+    if (typeof apiTimeoutMs !== 'number' || !Number.isInteger(apiTimeoutMs) || apiTimeoutMs < 0) {
+      throw new RangeError('apiTimeoutMs must be a non-negative finite integer')
+    }
+    this.apiTimeoutMs = apiTimeoutMs
     /** @type {number} */
     this.confirmTimeoutMs = opts.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS
     /** @type {string} */
@@ -634,7 +685,7 @@ export class SynatraCore {
         isSigner: account.isSigner,
         isWritable: account.isWritable,
       })),
-      data: Buffer.from(instruction.data, 'base64'),
+      data: decodeBase64(instruction.data),
     })
   }
 
@@ -671,15 +722,16 @@ export class SynatraCore {
   _composeComputeBudget(jupiterInstructions = []) {
     const budget = [this._addPriorityFee()]
     for (const instruction of jupiterInstructions) {
-      const data = Buffer.from(instruction.data, 'base64')
+      const data = decodeBase64(instruction.data)
       if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_PRICE) continue
       if (data.length > 0 && data[0] === SET_COMPUTE_UNIT_LIMIT) {
         if (data.length < 5) {
           throw new Error('Malformed SetComputeUnitLimit instruction: expected at least 5 bytes')
         }
+        const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
         budget.push(
           ComputeBudgetProgram.setComputeUnitLimit({
-            units: Math.min(data.readUInt32LE(1) + STAKE_COMPUTE_UNITS, MAX_COMPUTE_UNIT_LIMIT),
+            units: Math.min(view.getUint32(1, true) + STAKE_COMPUTE_UNITS, MAX_COMPUTE_UNIT_LIMIT),
           })
         )
         continue
@@ -827,25 +879,51 @@ export class SynatraCore {
     if (!this.synatraApiUrl) return null
     const base = this.synatraApiUrl.replace(/\/+$/, '')
     const url = `${base}${path}`
-    let request = this._inflight.get(url)
-    if (!request) {
-      const init =
-        this.apiTimeoutMs > 0 && typeof AbortSignal?.timeout === 'function'
-          ? { signal: AbortSignal.timeout(this.apiTimeoutMs) }
-          : undefined
-      request = (init ? fetch(url, init) : fetch(url))
-        .then((response) => {
+    let entry = this._inflight.get(url)
+    if (!entry) {
+      let timer = null
+      let init
+      if (this.apiTimeoutMs > 0) {
+        if (typeof AbortSignal?.timeout === 'function') {
+          init = { signal: AbortSignal.timeout(this.apiTimeoutMs) }
+        } else {
+          const controller = new AbortController()
+          init = { signal: controller.signal }
+          timer = setTimeout(() => {
+            const err = new Error(`Request timed out after ${this.apiTimeoutMs}ms`)
+            err.name = 'TimeoutError'
+            controller.abort(err)
+          }, this.apiTimeoutMs)
+          if (typeof timer.unref === 'function') timer.unref()
+        }
+      }
+      if (typeof globalThis.fetch !== 'function') {
+        throw new Error('No fetch implementation available')
+      }
+      const promise = (init ? globalThis.fetch(url, init) : globalThis.fetch(url))
+        .then(async (response) => {
           if (!response.ok) {
+            if (typeof response.body?.cancel === 'function') {
+              try {
+                await response.body.cancel()
+              } catch {
+                // Ignore body cancel failure
+              }
+            }
             throw new Error(`HTTP error! status: ${response.status}`)
           }
           return response.json()
         })
         .finally(() => {
-          if (this._inflight.get(url) === request) this._inflight.delete(url)
+          if (timer !== null) clearTimeout(timer)
+          if (this._inflight.get(url) === entry) this._inflight.delete(url)
         })
-      this._inflight.set(url, request)
+      entry = { promise, waiters: 0 }
+      this._inflight.set(url, entry)
     }
-    return request
+    entry.waiters += 1
+    const data = await entry.promise
+    return entry.waiters > 1 ? structuredClone(data) : data
   }
 
   /**
@@ -859,7 +937,7 @@ export class SynatraCore {
       return await this._fetchJson(`/claims/users/${owner.toString()}`)
     } catch (err) {
       if (err instanceof TypeError) {
-        throw new Error('Network error: Unable to fetch claims')
+        throw new Error('Network error: Unable to fetch claims', { cause: err })
       }
       throw err
     }
@@ -976,8 +1054,17 @@ export class SynatraCore {
   }
 
   async getTransactions(address, limit = 20, offset = 0) {
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) {
+      throw new RangeError('limit must be a non-negative integer')
+    }
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
+      throw new RangeError('offset must be a non-negative integer')
+    }
     if (!this.synatraApiUrl || !address) return []
-    return this._fetchJson(`/transactions/users/${address}?limit=${limit}&offset=${offset}`)
+    const owner = asPublicKey(address, 'address').toBase58()
+    return this._fetchJson(
+      `/transactions/users/${encodeURIComponent(owner)}?limit=${limit}&offset=${offset}`
+    )
   }
 
   async getApys() {
@@ -986,13 +1073,19 @@ export class SynatraCore {
   }
 
   async getPoolApy(poolId) {
+    this._validatePoolId(poolId)
     if (!this.synatraApiUrl) return null
-    return this._fetchJson(`/pools/${poolId}/apy`)
+    return this._fetchJson(`/pools/${encodeURIComponent(String(poolId))}/apy`)
   }
 
   async getPoolsHistory(days = 90) {
+    if (days !== null) {
+      if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < 0) {
+        throw new RangeError('days must be a non-negative integer or null')
+      }
+    }
     if (!this.synatraApiUrl) return null
-    if (days === null || days === undefined) {
+    if (days === null) {
       return this._fetchJson('/pools/history')
     }
     const DAY = 86400

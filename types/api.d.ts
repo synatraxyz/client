@@ -560,11 +560,13 @@ export interface SynatraApiClientOptions {
   baseUrl?: string;
   fetch?: typeof globalThis.fetch;
   headers?: Record<string, string>;
+  timeoutMs?: number;
 }
 
 export interface ApiRequestOptions {
   signal?: AbortSignal;
   headers?: Record<string, string>;
+  timeoutMs?: number;
 }
 
 export interface ClaimsQuery {
