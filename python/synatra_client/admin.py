@@ -25,6 +25,9 @@ from .client import (
 )
 
 
+_ZERO_PUBKEY = Pubkey(b'\x00' * 32)
+
+
 def decode_global(data: bytes, *, idl_target: str = 'deployed') -> dict:
     """Decode a Global account's raw bytes."""
     return decode_account('Global', data, idl_target=idl_target, surface='admin')
@@ -85,8 +88,8 @@ def create_pool_instruction(
             'manager': _as_pubkey(manager),
             'oracle': _as_pubkey(oracle),
             'stake_token': _as_pubkey(stake_token),
-            'stake_rate': _uint(stake_rate),
-            'unstake_rate': _uint(unstake_rate),
+            'stake_rate': _amount(stake_rate),
+            'unstake_rate': _amount(unstake_rate),
             'receipt_max_supply': _uint(receipt_max_supply),
             'nonce': _uint(nonce),
         },
@@ -113,8 +116,8 @@ def set_rates_instruction(
             'pool': pool_address(pool_id, program_id),
         },
         {
-            'stake_rate': _uint(stake_rate),
-            'unstake_rate': _uint(unstake_rate),
+            'stake_rate': _amount(stake_rate),
+            'unstake_rate': _amount(unstake_rate),
         },
         idl_target=idl_target,
         surface='admin',
@@ -210,6 +213,11 @@ def fulfill_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned fulfill instruction, picking `fulfill_sol` or `fulfill_token`."""
+    if claim_record.get('fulfilled') is True:
+        raise ValueError('claim record is already fulfilled')
+    if 'pool_id' in claim_record and claim_record['pool_id'] is not None:
+        if _uint(claim_record['pool_id']) != _uint(pool['id']):
+            raise ValueError('claim record pool_id does not match pool id')
     if _as_pubkey(pool['stake_token']) == NATIVE_SOL_MINT:
         return fulfill_sol_instruction(
             signer,
@@ -324,6 +332,9 @@ def update_config_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `update_config` instruction (`latest` IDL target only)."""
+    admin_key = _as_pubkey(new_admin) if new_admin is not None else None
+    if admin_key == _ZERO_PUBKEY:
+        raise ValueError('new_admin cannot be the default public key')
     return _build_instruction(
         'update_config',
         {
@@ -331,7 +342,7 @@ def update_config_instruction(
             'global': global_address(program_id),
         },
         {
-            'new_admin': _as_pubkey(new_admin) if new_admin is not None else None,
+            'new_admin': admin_key,
             'allow_public_pool_creation': (
                 _bool(allow_public_pool_creation) if allow_public_pool_creation is not None else None
             ),
@@ -352,6 +363,12 @@ def update_pool_roles_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `update_pool_roles` instruction (`latest` IDL target only)."""
+    manager_key = _as_pubkey(new_manager) if new_manager is not None else None
+    oracle_key = _as_pubkey(new_oracle) if new_oracle is not None else None
+    if manager_key is None and oracle_key is None:
+        raise ValueError('update_pool_roles requires at least one of new_manager or new_oracle')
+    if manager_key == _ZERO_PUBKEY or oracle_key == _ZERO_PUBKEY:
+        raise ValueError('role pubkey cannot be the default public key')
     return _build_instruction(
         'update_pool_roles',
         {
@@ -360,8 +377,8 @@ def update_pool_roles_instruction(
             'pool': pool_address(pool_id, program_id),
         },
         {
-            'new_manager': _as_pubkey(new_manager) if new_manager is not None else None,
-            'new_oracle': _as_pubkey(new_oracle) if new_oracle is not None else None,
+            'new_manager': manager_key,
+            'new_oracle': oracle_key,
         },
         idl_target=idl_target,
         surface='admin',

@@ -88,6 +88,22 @@ fn pdas() {
     assert_eq!(pool_address(1), find_seed(&v["pdas"], "pool-1"));
     assert_eq!(pool_address(5), find_seed(&v["pdas"], "pool-5"));
     assert_eq!(claim_address(1, 42), find_seed(&v["pdas"], "claim-1-42"));
+    for c in v["claimPdas"].as_array().unwrap() {
+        let pool_id: u64 = c["poolId"].as_str().unwrap().parse().unwrap();
+        let nonce: u64 = c["nonce"].as_str().unwrap().parse().unwrap();
+        let expected = key(&c["address"]);
+        assert_eq!(claim_address(pool_id, nonce), expected);
+        let p_seed = format!("claim-{pool_id}-");
+        let n_seed = format!("{nonce}");
+        let (addr, bump) =
+            find_program_address(&[p_seed.as_bytes(), n_seed.as_bytes()], &program_id()).unwrap();
+        assert_eq!(addr, expected);
+        assert_eq!(bump as u64, c["bump"].as_u64().unwrap());
+    }
+    assert_eq!(
+        claim_address(u64::MAX, u64::MAX).to_string(),
+        "8kCdZAQduwNaKTuHFku53PzPFY1WucZn4wG1oRYBM113"
+    );
     assert!(key(&v["user"]).is_on_curve());
     assert!(!pool_address(0).is_on_curve());
 
@@ -298,6 +314,35 @@ fn admin_instructions() {
             ..
         })
     ));
+
+    let pool_params = admin::CreatePoolParams {
+        pool_id: 0,
+        manager: user,
+        oracle: user,
+        stake_token: user,
+        receipt_token: user,
+        stake_rate: 0,
+        unstake_rate: 100_000,
+        receipt_max_supply: 1_000_000,
+        nonce: 0,
+    };
+    assert_eq!(
+        admin::create_pool(&user, &pool_params),
+        Err(Error::ZeroRate)
+    );
+    assert_eq!(
+        admin::create_pool(
+            &user,
+            &admin::CreatePoolParams {
+                stake_rate: 100_000,
+                unstake_rate: 0,
+                ..pool_params
+            }
+        ),
+        Err(Error::ZeroRate)
+    );
+    assert_eq!(admin::set_rates(&user, 0, 0, 100_000), Err(Error::ZeroRate));
+    assert_eq!(admin::set_rates(&user, 0, 100_000, 0), Err(Error::ZeroRate));
 }
 
 #[test]

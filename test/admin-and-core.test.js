@@ -622,4 +622,191 @@ describe('Public vs Admin Surface Separation', () => {
     await expect(client.getPoolsHistory(1.5)).rejects.toThrow(RangeError)
     await expect(client.getPoolsHistory(-5)).rejects.toThrow(RangeError)
   })
+
+  test('2-seed ClaimRecord PDA handles >25 digits up to (u64::MAX, u64::MAX) and validates PDA inputs (#34)', async () => {
+    const client = new SynatraClient(RPC_URL, null, '')
+    expect(getClaimRecordPda(client.programPublicKey, '100000', '18446744073709551615').toBase58()).toBe(
+      '95DpHtg9gExYkYsdYFViHLy3H5V8utF4Zy7F7cyHNpnK'
+    )
+    expect(
+      getClaimRecordPda(client.programPublicKey, 18446744073709551615n, 18446744073709551615n).toBase58()
+    ).toBe('8kCdZAQduwNaKTuHFku53PzPFY1WucZn4wG1oRYBM113')
+
+    // Reject delimiter injection, undefined, negative, and unsafe values
+    expect(() => getPoolPda(client.programPublicKey, undefined)).toThrow()
+    expect(() => getPoolPda(client.programPublicKey, -1)).toThrow()
+    expect(() => getPoolPda(client.programPublicKey, '1-2')).toThrow()
+    expect(() => getClaimRecordPda(client.programPublicKey, '1-2', '3')).toThrow()
+    expect(() => getClaimRecordPda(client.programPublicKey, '1', '2-3')).toThrow()
+    expect(() => getClaimRecordPda(client.programPublicKey, 0, undefined)).toThrow()
+    await expect(client.getClaimRecord(0, undefined)).rejects.toThrow()
+    await expect(
+      client.buildUnstakeInstruction(0, 100, {
+        userPublicKey: Keypair.generate().publicKey,
+        pool: { stakeToken: new PublicKey(SOL_MINT), receiptToken: Keypair.generate().publicKey },
+      })
+    ).rejects.toThrow(/pool\.nonce/)
+  })
+
+  test('normalizes API, chain-fallback, and getPool() shapes for SOL and SPL across all builders (#32)', async () => {
+    const client = new SynatraClient(RPC_URL, null, '')
+    const admin = new SynatraAdminClient(RPC_URL, null, '')
+    const user = Keypair.generate().publicKey
+    const signer = Keypair.generate().publicKey
+    const destination = Keypair.generate().publicKey
+    const claimer = Keypair.generate().publicKey
+    const usdc = Keypair.generate().publicKey
+    const ysol = Keypair.generate().publicKey
+    const yusd = Keypair.generate().publicKey
+    const wsol = 'So11111111111111111111111111111111111111112'
+
+    const solShapes = [
+      { id: 0, stakeToken: new PublicKey(SOL_MINT), receiptToken: ysol, nonce: 4 },
+      { id: 0, stakeToken: 'SOL', receiptToken: 'ySOL', stakeTokenMint: wsol, receiptTokenMint: ysol.toBase58(), nonce: 4 },
+      { id: 0, stakeTokenMint: SOL_MINT, receiptTokenMint: ysol.toBase58(), nonce: 4 },
+    ]
+    const splShapes = [
+      { id: 1, stakeToken: usdc, receiptToken: yusd, nonce: 7 },
+      { id: 1, stakeToken: 'USDC', receiptToken: 'yUSD', stakeTokenMint: usdc.toBase58(), receiptTokenMint: yusd.toBase58(), nonce: 7 },
+      { id: 1, stakeTokenMint: usdc.toBase58(), receiptTokenMint: yusd.toBase58(), nonce: 7 },
+    ]
+
+    const solStakeIxs = []
+    const splStakeIxs = []
+    const solUnstakeIxs = []
+    const splUnstakeIxs = []
+    const solFulfillIxs = []
+    const splFulfillIxs = []
+    const solWithdrawIxs = []
+    const splWithdrawIxs = []
+
+    for (const pool of solShapes) {
+      solStakeIxs.push(await client.buildStakeInstruction(0, 1000, { userPublicKey: user, pool }))
+      solUnstakeIxs.push(await client.buildUnstakeInstruction(0, 1000, { userPublicKey: user, pool }))
+      solFulfillIxs.push(await admin.buildFulfillInstruction(0, 4, { signer, pool, claimRecord: { claimer } }))
+      solWithdrawIxs.push(await admin.buildWithdrawInstruction(0, 1000, destination, { manager: signer, pool }))
+    }
+    for (const pool of splShapes) {
+      splStakeIxs.push(await client.buildStakeInstruction(1, 1000, { userPublicKey: user, pool }))
+      splUnstakeIxs.push(await client.buildUnstakeInstruction(1, 1000, { userPublicKey: user, pool }))
+      splFulfillIxs.push(await admin.buildFulfillInstruction(1, 7, { signer, pool, claimRecord: { claimer } }))
+      splWithdrawIxs.push(await admin.buildWithdrawInstruction(1, 1000, destination, { manager: signer, pool }))
+    }
+
+    for (const group of [solStakeIxs, splStakeIxs, solUnstakeIxs, splUnstakeIxs, solFulfillIxs, splFulfillIxs, solWithdrawIxs, splWithdrawIxs]) {
+      for (let i = 1; i < group.length; i++) {
+        expect(Buffer.from(group[i].data)).toEqual(Buffer.from(group[0].data))
+        expect(group[i].keys.map((k) => k.pubkey.toBase58())).toEqual(group[0].keys.map((k) => k.pubkey.toBase58()))
+      }
+    }
+    expect(solStakeIxs[0].keys).toHaveLength(8) // stake_sol
+    expect(splStakeIxs[0].keys).toHaveLength(11) // stake_token
+    expect(solFulfillIxs[0].keys).toHaveLength(5) // fulfill_sol
+    expect(splFulfillIxs[0].keys).toHaveLength(10) // fulfill_token
+    expect(solWithdrawIxs[0].keys).toHaveLength(4) // withdraw_sol
+    expect(splWithdrawIxs[0].keys).toHaveLength(9) // withdraw_token
+
+    // Ambiguous raw Wrapped SOL mint without native SOL marker is rejected loudly
+    await expect(
+      client.buildStakeInstruction(0, 1000, {
+        userPublicKey: user,
+        pool: { stakeToken: wsol, receiptToken: ysol },
+      })
+    ).rejects.toThrow(/Wrapped SOL/)
+
+    // _getPoolsFromChain includes address, manager, and oracle
+    const managerKey = Keypair.generate().publicKey
+    const oracleKey = Keypair.generate().publicKey
+    const pool0Pda = client._getPoolPublicKey(0)
+    const encodedPool = await client.program.coder.accounts.encode('pool', {
+      id: new BN(0),
+      manager: managerKey,
+      oracle: oracleKey,
+      stakeToken: new PublicKey(SOL_MINT),
+      receiptToken: ysol,
+      stakeRate: new BN(100_000),
+      unstakeRate: new BN(100_000),
+      receiptMaxSupply: new BN(1_000_000),
+      nonce: new BN(1),
+    })
+    client.connection.getMultipleAccountsInfo = async (keys) =>
+      keys.map((k) =>
+        k.equals(pool0Pda)
+          ? { data: encodedPool, owner: client.programPublicKey, lamports: 1, executable: false }
+          : null
+      )
+    const [chainPool] = await client._getPoolsFromChain([0])
+    expect(chainPool.address).toBe(pool0Pda.toBase58())
+    expect(chainPool.manager).toBe(managerKey.toBase58())
+    expect(chainPool.oracle).toBe(oracleKey.toBase58())
+  })
+
+  test('blocks claim replay, pool/nonce/type mismatches, and invalid admin/role pubkeys (#33)', async () => {
+    const client = new SynatraClient(RPC_URL, null, '')
+    const admin = new SynatraAdminClient(RPC_URL, null, '', 0, false, { idlTarget: 'latest' })
+    const user = Keypair.generate().publicKey
+    const signer = Keypair.generate().publicKey
+    const claimer = Keypair.generate().publicKey
+    const usdc = Keypair.generate().publicKey
+    const yusd = Keypair.generate().publicKey
+
+    await expect(
+      client.buildStakeInstruction(1, 1000, {
+        userPublicKey: user,
+        pool: { id: 0, stakeToken: usdc, receiptToken: yusd },
+      })
+    ).rejects.toThrow(/Pool ID mismatch/)
+    await expect(
+      client.buildUnstakeInstruction(1, 1000, {
+        userPublicKey: user,
+        pool: { id: 0, stakeToken: usdc, receiptToken: yusd, nonce: 0 },
+      })
+    ).rejects.toThrow(/Pool ID mismatch/)
+
+    await expect(
+      admin.buildFulfillSolInstruction(0, 4, {
+        signer,
+        claimRecord: { poolId: 0, nonce: 4, claimer, fulfilled: true },
+      })
+    ).rejects.toThrow(/already fulfilled/)
+    await expect(
+      admin.buildFulfillSolInstruction(1, 5, {
+        signer,
+        claimRecord: { poolId: 0, nonce: 5, claimer, fulfilled: false },
+      })
+    ).rejects.toThrow(/pool mismatch/)
+    await expect(
+      admin.buildFulfillSolInstruction(1, 5, {
+        signer,
+        claimRecord: { poolId: 1, nonce: 99, claimer, fulfilled: false },
+      })
+    ).rejects.toThrow(/nonce mismatch/)
+    await expect(
+      admin.buildFulfillSolInstruction(1, 5, {
+        signer,
+        pool: { id: 1, stakeToken: usdc },
+        claimRecord: { claimer },
+      })
+    ).rejects.toThrow(/Pool type mismatch/)
+    await expect(
+      admin.buildFulfillTokenInstruction(0, 5, {
+        signer,
+        pool: { id: 0, stakeToken: new PublicKey(SOL_MINT) },
+        claimRecord: { claimer },
+      })
+    ).rejects.toThrow(/Pool type mismatch/)
+
+    await expect(admin.buildUpdateConfigInstruction(PublicKey.default, null, { signer })).rejects.toThrow(
+      /default public key/
+    )
+    await expect(admin.buildUpdatePoolRolesInstruction(0, null, null, { signer })).rejects.toThrow(
+      /at least one/
+    )
+    await expect(
+      admin.buildUpdatePoolRolesInstruction(0, PublicKey.default, null, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildUpdatePoolRolesInstruction(0, null, PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+  })
 })

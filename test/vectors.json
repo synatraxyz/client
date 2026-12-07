@@ -64,6 +64,32 @@
       "bump": 255
     }
   ],
+  "claimPdas": [
+    {
+      "poolId": "0",
+      "nonce": "0",
+      "address": "5fETgA9LZWQi8ahrX6Nu8jBEHab1Kb6NVofBhxPXxmid",
+      "bump": 255
+    },
+    {
+      "poolId": "1",
+      "nonce": "42",
+      "address": "fByn3MZXM5AHRugKWii4d1mMn863RX4BfJg8Pnixzip",
+      "bump": 255
+    },
+    {
+      "poolId": "100000",
+      "nonce": "18446744073709551615",
+      "address": "95DpHtg9gExYkYsdYFViHLy3H5V8utF4Zy7F7cyHNpnK",
+      "bump": 255
+    },
+    {
+      "poolId": "18446744073709551615",
+      "nonce": "18446744073709551615",
+      "address": "8kCdZAQduwNaKTuHFku53PzPFY1WucZn4wG1oRYBM113",
+      "bump": 255
+    }
+  ],
   "atas": [
     {
       "owner": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",

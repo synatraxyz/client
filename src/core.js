@@ -122,14 +122,7 @@ export function toSafeU64(value, label = 'u64') {
 
 export const U64_MAX = (1n << 64n) - 1n
 
-/**
- * The one validator for on-chain u64 amounts and rates. Accepts a bigint, a safe-integer number,
- * or a base-10 digit string in [1, 2^64 - 1]. Use it instead of ad hoc `typeof` checks.
- * @param {unknown} value
- * @param {string} [label='amount']
- * @returns {bigint}
- */
-export function parsePositiveU64(value, label = 'amount') {
+function parseU64Internal(value, label, { allowZero }) {
   let n
   if (typeof value === 'bigint') {
     n = value
@@ -141,11 +134,35 @@ export function parsePositiveU64(value, label = 'amount') {
   } else if (typeof value === 'string' && /^\d+$/.test(value)) {
     n = BigInt(value)
   } else {
-    throw new Error(`${label} must be a positive integer`)
+    throw new Error(`${label} must be a ${allowZero ? 'non-negative' : 'positive'} integer`)
   }
-  if (n <= 0n) throw new Error(`${label} must be positive`)
+  if (allowZero ? n < 0n : n <= 0n) {
+    throw new Error(`${label} must be ${allowZero ? 'non-negative' : 'positive'}`)
+  }
   if (n > U64_MAX) throw new Error(`${label} must be at most 2^64 - 1`)
   return n
+}
+
+/**
+ * The one validator for on-chain positive u64 amounts and rates. Accepts a bigint, a safe-integer number,
+ * or a base-10 digit string in [1, 2^64 - 1]. Use it instead of ad hoc `typeof` checks.
+ * @param {unknown} value
+ * @param {string} [label='amount']
+ * @returns {bigint}
+ */
+export function parsePositiveU64(value, label = 'amount') {
+  return parseU64Internal(value, label, { allowZero: false })
+}
+
+/**
+ * Canonical validator for non-negative u64 integers (pool IDs, nonces, counts, supply caps)
+ * in [0, 2^64 - 1].
+ * @param {unknown} value
+ * @param {string} [label='value']
+ * @returns {bigint}
+ */
+export function parseNonNegativeU64(value, label = 'value') {
+  return parseU64Internal(value, label, { allowZero: true })
 }
 
 /**
@@ -231,18 +248,27 @@ export function getGlobalPda(programId) {
  * @returns {PublicKey}
  */
 export function getPoolPda(programId, poolId) {
-  return getPda(programId, `pool-${poolId}`)
+  const id = parseNonNegativeU64(poolId, 'poolId')
+  return getPda(programId, `pool-${id.toString(10)}`)
 }
 
 /**
- * Derive a ClaimRecord PDA (`"claim-{poolId}-{nonce}"`).
+ * Derive a ClaimRecord PDA (`["claim-{poolId}-", "{nonce}"]`).
  * @param {PublicKey|string} programId
  * @param {number|bigint|string} poolId
  * @param {number|bigint|string} nonce
  * @returns {PublicKey}
  */
 export function getClaimRecordPda(programId, poolId, nonce) {
-  return getPda(programId, `claim-${poolId}-${nonce}`)
+  const key = programId instanceof PublicKey ? programId : new PublicKey(programId)
+  const id = parseNonNegativeU64(poolId, 'poolId')
+  const n = parseNonNegativeU64(nonce, 'nonce')
+  const encoder = new TextEncoder()
+  const [pdaPublicKey] = PublicKey.findProgramAddressSync(
+    [encoder.encode(`claim-${id.toString(10)}-`), encoder.encode(n.toString(10))],
+    key
+  )
+  return pdaPublicKey
 }
 
 /**
@@ -492,7 +518,8 @@ export class SynatraCore {
    */
   async getClaimRecord(poolId, nonce) {
     this._validatePoolId(poolId)
-    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, nonce)
+    const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
+    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
     try {
       const record = await this.program.account.claimRecord.fetch(claimRecordPublicKey)
       return {
@@ -547,6 +574,65 @@ export class SynatraCore {
     return toSafeU64(view.getBigUint64(40, true), 'global.count')
   }
 
+  _normalizePoolMints(pool, { requireStakeToken = true, requireReceiptToken = true } = {}) {
+    if (!pool || typeof pool !== 'object') {
+      throw new Error('Pool must be an object')
+    }
+    let stakeToken = null
+    if (pool.stakeTokenMint !== undefined && pool.stakeTokenMint !== null) {
+      const rawMint = asPublicKey(pool.stakeTokenMint, 'stakeTokenMint')
+      if (rawMint.toBase58() === WRAPPED_SOL_MINT) {
+        if (typeof pool.stakeToken === 'string' && pool.stakeToken.trim().toUpperCase() === 'SOL') {
+          stakeToken = new PublicKey(SOLANA_TOKEN_ADDRESS)
+        } else {
+          throw new Error(
+            'Ambiguous Wrapped SOL mint (So11111111111111111111111111111111111111112) without native SOL marker; pass SOLANA_TOKEN_ADDRESS for native SOL pools'
+          )
+        }
+      } else {
+        stakeToken = rawMint
+      }
+    } else if (pool.stakeToken !== undefined && pool.stakeToken !== null) {
+      if (typeof pool.stakeToken === 'string' && pool.stakeToken.trim().toUpperCase() === 'SOL') {
+        stakeToken = new PublicKey(SOLANA_TOKEN_ADDRESS)
+      } else {
+        const rawKey = asPublicKey(pool.stakeToken, 'stakeToken')
+        if (rawKey.toBase58() === WRAPPED_SOL_MINT) {
+          throw new Error(
+            'Ambiguous Wrapped SOL mint (So11111111111111111111111111111111111111112); pass SOLANA_TOKEN_ADDRESS for native SOL pools'
+          )
+        }
+        stakeToken = rawKey
+      }
+    } else if (requireStakeToken) {
+      throw new Error('Missing stakeToken')
+    }
+
+    const rawReceipt = pool.receiptTokenMint ?? pool.receiptToken
+    let receiptToken = null
+    if (rawReceipt !== undefined && rawReceipt !== null) {
+      receiptToken = asPublicKey(rawReceipt, 'receiptToken')
+    } else if (requireReceiptToken) {
+      throw new Error('Missing receiptToken')
+    }
+
+    return {
+      stakeToken,
+      receiptToken,
+      isNativeSol: Boolean(stakeToken && stakeToken.toBase58() === SOLANA_TOKEN_ADDRESS),
+    }
+  }
+
+  _assertPoolIdMatches(pool, poolId) {
+    if (pool && pool.id !== undefined && pool.id !== null) {
+      const expected = parseNonNegativeU64(poolId, 'poolId')
+      const actual = parseNonNegativeU64(pool.id, 'pool.id')
+      if (actual !== expected) {
+        throw new Error(`Pool ID mismatch: pool.id (${actual}) does not match poolId (${expected})`)
+      }
+    }
+  }
+
   /**
    * Build an unsigned stake instruction without requiring a private key or connected wallet.
    * @param {number} poolId
@@ -564,13 +650,16 @@ export class SynatraCore {
     const payer = opts.payerPublicKey ? asPublicKey(opts.payerPublicKey, 'payerPublicKey') : signer
     const pool = opts.pool || (await this.getPool(poolId))
     if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
 
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    const stakeToken = asPublicKey(pool.stakeToken, 'stakeToken')
-    const receiptToken = asPublicKey(pool.receiptToken, 'receiptToken')
+    const { stakeToken, receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
     const userReceiptAta = this._getAta(signer, receiptToken)
 
-    if (stakeToken.toString() === SOLANA_TOKEN_ADDRESS) {
+    if (isNativeSol) {
       return this.program.methods
         .stakeSol(this._toBn(amount))
         .accounts({
@@ -621,10 +710,15 @@ export class SynatraCore {
     const payer = opts.payerPublicKey ? asPublicKey(opts.payerPublicKey, 'payerPublicKey') : signer
     const pool = opts.pool || (await this.getPool(poolId))
     if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
 
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    const receiptToken = asPublicKey(pool.receiptToken, 'receiptToken')
-    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, pool.nonce)
+    const { receiptToken } = this._normalizePoolMints(pool, {
+      requireStakeToken: false,
+      requireReceiptToken: true,
+    })
+    const nonce = parseNonNegativeU64(pool.nonce, 'pool.nonce')
+    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, nonce)
     const userReceiptAta = this._getAta(signer, receiptToken)
 
     return this.program.methods
@@ -1003,10 +1097,13 @@ export class SynatraCore {
     })
 
     const pools = []
-    poolKeys.forEach((_key, i) => {
+    poolKeys.forEach((key, i) => {
       if (!infos[i]) return
       try {
-        pools.push(this.program.coder.accounts.decode('pool', infos[i].data))
+        pools.push({
+          key,
+          account: this.program.coder.accounts.decode('pool', infos[i].data),
+        })
       } catch (err) {
         if (this.enableLogging) {
           console.error(`pool ${ids[i]} not decodable:`, err)
@@ -1015,7 +1112,9 @@ export class SynatraCore {
     })
 
     const missing = [
-      ...new Set(pools.map((p) => p.receiptToken.toString()).filter((m) => !supplies.has(m))),
+      ...new Set(
+        pools.map(({ account: p }) => p.receiptToken.toString()).filter((m) => !supplies.has(m))
+      ),
     ]
     if (missing.length) {
       try {
@@ -1038,10 +1137,13 @@ export class SynatraCore {
       }
     }
 
-    return pools.map((pool) => {
+    return pools.map(({ key, account: pool }) => {
       const receiptTokenMint = pool.receiptToken.toString()
       return {
         id: toExactU64(pool.id),
+        address: key.toBase58(),
+        manager: pool.manager.toBase58(),
+        oracle: pool.oracle.toBase58(),
         stakeRate: toExactU64(pool.stakeRate),
         unstakeRate: toExactU64(pool.unstakeRate),
         nonce: toExactU64(pool.nonce),
