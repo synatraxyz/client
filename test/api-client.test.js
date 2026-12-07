@@ -65,7 +65,25 @@ describe('SynatraApiClient & OpenAPI types', () => {
     expect(generated).toContain('export type PoolSummary =')
     expect(generated).toContain('export type Claim =')
     expect(generated).toContain('export type Portfolio =')
+    expect(generated).toContain('export type PartnerView =')
+    expect(generated).toContain('export type PartnerPool =')
+    expect(generated).toContain('export type PartnerDay =')
+    expect(generated).toContain('export type PoolStatsByIdBody =')
+    expect(generated).toContain('export type EmptyObject =')
     expect(generated).toContain('export declare class SynatraApiClient')
+
+    expect(
+      spec.paths['/pools/{pool}'].get.responses['200'].content['application/json'].schema.oneOf
+    ).toEqual(
+      expect.arrayContaining([{ type: 'null' }, { $ref: '#/components/schemas/Pool' }])
+    )
+    expect(
+      spec.paths['/claims/{address}'].get.responses['200'].content['application/json'].schema.oneOf
+    ).toEqual(
+      expect.arrayContaining([{ type: 'null' }, { $ref: '#/components/schemas/Claim' }])
+    )
+    expect(spec.paths['/transactions'].get.responses['400']).toBeDefined()
+    expect(spec.paths['/transactions/pools/{id}'].get.responses['400']).toBeDefined()
   })
 
   test('latest-public IDL includes public main errors 6015, 6016, and 6018', () => {

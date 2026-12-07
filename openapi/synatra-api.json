@@ -165,7 +165,7 @@
           "Auth"
         ],
         "summary": "Sign in with a signed challenge",
-        "description": "Checks the signature over the challenge's message and answers a token holding the key's address. What the key may do is looked up on every request, so a change counts at once: an admin opens the admin pages and reads every strategy's data; a strategy's multisig driver writes that strategy's data and its multisig admins read it. A challenge works once.",
+        "description": "Checks the signature over the challenge's message and answers a token holding the key's address. What the key may do is looked up on every request, so a change counts at once: an admin opens the admin pages and reads every strategy's data; a multisig Pool's driver writes the data of the strategies bound to its Pool and the Pool's admins read it. A strategy bot sends its multisig `pool`: when its key isn't on that Pool's roster as last read, the Pool is read from the multisig now and followed from then on if the key sits on it. A challenge works once.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -189,7 +189,13 @@
                   "address": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
                   "admin": false,
                   "expiresAt": 1796331600000,
-                  "name": "strategy-ysol driver",
+                  "name": "Pool 4 driver",
+                  "pools": [
+                    {
+                      "pool": 4,
+                      "role": "driver"
+                    }
+                  ],
                   "strategies": [
                     {
                       "role": "driver",
@@ -215,7 +221,7 @@
             }
           },
           "403": {
-            "description": "The key is not allowed to sign in",
+            "description": "The key is on no admin list and no followed Pool's roster, nor on the `pool` it named",
             "content": {
               "application/json": {
                 "schema": {
@@ -236,6 +242,19 @@
                 },
                 "example": {
                   "error": "too many tries; wait"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The named `pool` couldn't be read from the multisig now: try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "error": "service unavailable"
                 }
               }
             }
@@ -572,11 +591,18 @@
         ],
         "responses": {
           "200": {
-            "description": "Claim object",
+            "description": "Claim object, or null when not found",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Claim"
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Claim"
+                    }
+                  ]
                 }
               }
             }
@@ -756,7 +782,17 @@
         "operationId": "get_partners",
         "responses": {
           "200": {
-            "description": "Partners, by name"
+            "description": "Partners, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PartnerView"
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -781,10 +817,24 @@
         ],
         "responses": {
           "200": {
-            "description": "The partner as in `/partners`, with each pool's `days`: date, receipt balance, stake-token value, USD value, profit"
+            "description": "The partner as in `/partners`, with each pool's `days`: date, receipt balance, stake-token value, USD value, profit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartnerView"
+                }
+              }
+            }
           },
           "404": {
-            "description": "No such partner"
+            "description": "No such partner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -1010,11 +1060,18 @@
         ],
         "responses": {
           "200": {
-            "description": "Staking pool object",
+            "description": "Staking pool object, or null when not found",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Pool"
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Pool"
+                    }
+                  ]
                 },
                 "example": {
                   "address": "2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg",
@@ -1666,7 +1723,7 @@
           "RPC"
         ],
         "summary": "Solana RPC proxy",
-        "description": "Proxies JSON-RPC requests to Helius for Synatra's own pages; other callers are not supported. Rate limited to 33 req/min per IP. Supported methods: getBalance, getAccountInfo, getMultipleAccounts, getTokenAccountsByOwner, getLatestBlockhash, getMinimumBalanceForRentExemption, getSignatureStatuses, getRecentPrioritizationFees, getBlockHeight, sendTransaction, simulateTransaction.\n\nEach method is limited to what Synatra's pages send: getMultipleAccounts takes at most 16 keys; getTokenAccountsByOwner only a `{programId}` filter for the Token or Token-2022 program; getRecentPrioritizationFees 1–32 accounts, each a Synatra pool or a pool's receipt mint; getSignatureStatuses only signatures of transactions sent through this proxy in the last hour; getMinimumBalanceForRentExemption is answered here from the Rent sysvar. sendTransaction and simulateTransaction only take transactions that invoke the Synatra program, base64-encoded. A refused request gets 403 with the reason.\n\nRequests and responses are Solana's JSON-RPC, relayed unchanged: each method's `params` and `result` are documented at https://solana.com/docs/rpc.",
+        "description": "Proxies JSON-RPC requests to Helius for Synatra's own pages; other callers are not supported. Rate limited to 33 req/min per IP. Supported methods: getBalance, getAccountInfo, getMultipleAccounts, getTokenAccountsByOwner, getTokenAccountBalance, getLatestBlockhash, getMinimumBalanceForRentExemption, getSignatureStatuses, getRecentPrioritizationFees, getBlockHeight, sendTransaction, simulateTransaction.\n\nEach method is limited to what Synatra's pages send: getMultipleAccounts takes at most 16 keys; getTokenAccountsByOwner only a `{programId}` filter for the Token or Token-2022 program; getTokenAccountBalance one token account and at most a `{commitment}`; getRecentPrioritizationFees 1–32 accounts, each a Synatra pool or a pool's receipt mint; getSignatureStatuses only signatures of transactions sent through this proxy in the last hour; getMinimumBalanceForRentExemption is answered here from the Rent sysvar. sendTransaction and simulateTransaction only take transactions that invoke the Synatra program, base64-encoded. A refused request gets 403 with the reason.\n\nRequests and responses are Solana's JSON-RPC, relayed unchanged: each method's `params` and `result` are documented at https://solana.com/docs/rpc.",
         "operationId": "handle_rpc",
         "requestBody": {
           "description": "JSON-RPC request",
@@ -1747,6 +1804,9 @@
           },
           "403": {
             "description": "Invalid token or wrong access level"
+          },
+          "503": {
+            "description": "Webhook secret not configured"
           }
         },
         "security": [
@@ -1810,7 +1870,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Page size (default 50)",
+            "description": "Page size (default 50, max 1000)",
             "required": false,
             "schema": {
               "type": "integer",
@@ -1997,7 +2057,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PoolStatsBody"
+                  "$ref": "#/components/schemas/PoolStatsByIdBody"
                 },
                 "examples": {
                   "formatted": {
@@ -2081,7 +2141,7 @@
           "Strategies"
         ],
         "summary": "Read a strategy's config",
-        "description": "For a key on the strategy's multisig roster, or an admin: the newest config, or an earlier `version` among the last 20.",
+        "description": "For a key on the roster of the multisig Pool the strategy is bound to, or an admin: the newest config, or an earlier `version` among the last 20.",
         "operationId": "get_config",
         "parameters": [
           {
@@ -2176,7 +2236,7 @@
           "Strategies"
         ],
         "summary": "Report a strategy's active config",
-        "description": "For the strategy's multisig driver key, signed in: the config it runs with, at start and whenever it changes. A JSON object up to 256 KB. A field whose name looks like a secret (private key, API key, secret, password, mnemonic) is refused, with its path. Stored as a new version only when it differs from the current one; the last 20 versions are kept.",
+        "description": "For a multisig Pool's driver key, signed in (`POST /auth/login` with its `pool`): the config the strategy runs with, at start and whenever it changes. The first accepted write under a name binds the name to the writer's Pool; a write under a name bound to another Pool is refused until an admin clears the binding. A JSON object up to 256 KB. A field whose name looks like a secret (private key, API key, secret, password, mnemonic), or a value carrying one (a URL's `user:pass@`, a key-like query value; masked `***` is fine), is refused, with its path. Stored as a new version only when it differs from the current one; the last 20 versions are kept.",
         "operationId": "put_config",
         "parameters": [
           {
@@ -2186,6 +2246,17 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "query",
+            "description": "The writer's multisig Pool id: the strategy is bound to it",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -2230,7 +2301,7 @@
             }
           },
           "400": {
-            "description": "Not a JSON object, or a field that looks like a secret",
+            "description": "Not a JSON object, a field that looks like a secret, no `pool`, or not a strategy's name",
             "content": {
               "application/json": {
                 "schema": {
@@ -2256,14 +2327,27 @@
             }
           },
           "403": {
-            "description": "Not this strategy's driver",
+            "description": "Not the driver of the `pool` named",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
-                  "error": "only this strategy's multisig driver writes its data"
+                  "error": "not multisig Pool 4's driver"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The strategy is bound to another Pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "error": "strategy-ysol is bound to multisig Pool 4; an admin clears that on the Access tab"
                 }
               }
             }
@@ -2295,7 +2379,7 @@
           "Strategies"
         ],
         "summary": "Read a strategy's health checks",
-        "description": "For a key on the strategy's multisig roster, or an admin: each of its checks and the server's state for it.",
+        "description": "For a key on the roster of the multisig Pool the strategy is bound to, or an admin: each of its checks and the server's state for it.",
         "operationId": "get_health",
         "parameters": [
           {
@@ -2377,7 +2461,7 @@
           "Strategies"
         ],
         "summary": "Report a strategy's health checks",
-        "description": "For the strategy's multisig driver key, signed in (`POST /auth/login`): the state of each of its checks now (feeds, venues, rate limits, liveness). A check with no report within its `lateAfter` is late. Down and late checks alert; degraded ones only show. One report a second; 1 to 32 checks; 16 KB.",
+        "description": "For a multisig Pool's driver key, signed in (`POST /auth/login` with its `pool`): the state of each of the strategy's checks now (feeds, venues, rate limits, liveness). The first accepted write under a name binds the name to the writer's Pool; a write under a name bound to another Pool is refused until an admin clears the binding. A check with no report within its `lateAfter` is late. Down and late checks alert; degraded ones only show. One report a second; 1 to 32 checks; 16 KB.",
         "operationId": "post_health",
         "parameters": [
           {
@@ -2387,6 +2471,17 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "query",
+            "description": "The writer's multisig Pool id: the strategy is bound to it",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
             }
           }
         ],
@@ -2429,7 +2524,7 @@
             }
           },
           "400": {
-            "description": "Not a health report",
+            "description": "Not a health report, no `pool`, or not a strategy's name",
             "content": {
               "application/json": {
                 "schema": {
@@ -2455,14 +2550,27 @@
             }
           },
           "403": {
-            "description": "Not this strategy's driver",
+            "description": "Not the driver of the `pool` named",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
-                  "error": "only this strategy's multisig driver writes its data"
+                  "error": "not multisig Pool 4's driver"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The strategy is bound to another Pool",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "error": "strategy-ysol is bound to multisig Pool 4; an admin clears that on the Access tab"
                 }
               }
             }
@@ -2662,6 +2770,9 @@
               }
             }
           },
+          "400": {
+            "description": "Unknown method name in `?method=`"
+          },
           "503": {
             "description": "Too many heavy requests at once: retry after `Retry-After` seconds"
           }
@@ -2844,6 +2955,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Unknown method name in `?method=`"
           },
           "503": {
             "description": "Too many heavy requests at once: retry after `Retry-After` seconds"
@@ -3088,6 +3202,9 @@
           },
           "500": {
             "description": "Store failed; the sender should retry"
+          },
+          "503": {
+            "description": "Webhook secret not configured"
           }
         },
         "security": [
@@ -3691,7 +3808,7 @@
       },
       "Claim": {
         "type": "object",
-        "description": "Mirrors the JS Claim class — stored as a Redis hash at `claim:{address}`",
+        "description": "Claim record stored as a Redis hash at `claim:{address}`.",
         "required": [
           "address",
           "user",
@@ -3891,6 +4008,10 @@
           }
         }
       },
+      "EmptyObject": {
+        "type": "object",
+        "description": "Empty `{}` response when no stats exist for a pool id."
+      },
       "ErrorBody": {
         "type": "object",
         "description": "What a refusal says.",
@@ -4021,6 +4142,7 @@
       },
       "Grant": {
         "type": "object",
+        "description": "A strategy a key acts for through its seat on the strategy's Pool.",
         "required": [
           "strategy",
           "role"
@@ -4121,6 +4243,7 @@
       },
       "HoldersSummary": {
         "type": "object",
+        "description": "Global and per-pool holder totals returned by [`summary`] without sorting\nevery holder row.",
         "required": [
           "holders",
           "totalValueUsd",
@@ -4130,7 +4253,6 @@
         "properties": {
           "holders": {
             "type": "integer",
-            "description": "Accounts holding more than a cent in all.",
             "minimum": 0
           },
           "pools": {
@@ -4439,6 +4561,15 @@
             "type": "string",
             "description": "From `GET /auth/challenge`, unchanged."
           },
+          "pool": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A strategy bot's multisig Pool id. When the key isn't on that Pool's roster as last read, the Pool is read from the multisig now and followed from then on if the key sits on it.",
+            "minimum": 0
+          },
           "signature": {
             "type": "string",
             "description": "The key's signature over the message, base58."
@@ -4727,6 +4858,159 @@
           "create-pool"
         ]
       },
+      "Partner": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "programs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "programs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "PartnerDay": {
+        "type": "object",
+        "description": "The partner's day in one pool: its wallets' days added up.",
+        "required": [
+          "date",
+          "balance",
+          "tokens",
+          "usd",
+          "pnlUsd"
+        ],
+        "properties": {
+          "balance": {
+            "type": "number",
+            "format": "double",
+            "description": "Receipt tokens held."
+          },
+          "date": {
+            "type": "string"
+          },
+          "pnlUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "tokens": {
+            "type": "number",
+            "format": "double",
+            "description": "Those receipt tokens in stake tokens, at the day's rate."
+          },
+          "usd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "PartnerPool": {
+        "type": "object",
+        "description": "A partner's position in one pool: its accounts' positions added up.",
+        "required": [
+          "poolId",
+          "symbol",
+          "stakeToken",
+          "balance",
+          "tvlTokens",
+          "tvlUsd",
+          "pnlUsd"
+        ],
+        "properties": {
+          "balance": {
+            "type": "number",
+            "format": "double",
+            "description": "Receipt tokens held now."
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartnerDay"
+            },
+            "description": "Day by day, oldest first — only on the single-partner route."
+          },
+          "pnlUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "poolId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stakeToken": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "tvlTokens": {
+            "type": "number",
+            "format": "double",
+            "description": "That holding in stake tokens and in dollars."
+          },
+          "tvlUsd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "PartnerView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Partner"
+          },
+          {
+            "type": "object",
+            "required": [
+              "accounts",
+              "tvlUsd",
+              "pools",
+              "claims",
+              "pendingClaims"
+            ],
+            "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Every account the partner's programs have staked or unstaked for —\nfound from the actions they invoked, not entered."
+              },
+              "claims": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Claims the partner's programs opened, and how many are unpaid.",
+                "minimum": 0
+              },
+              "pendingClaims": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "pools": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PartnerPool"
+                }
+              },
+              "tvlUsd": {
+                "type": "number",
+                "format": "double"
+              }
+            }
+          }
+        ]
+      },
       "PeriodInfo": {
         "type": "object",
         "description": "A period as the API writes it.",
@@ -4812,7 +5096,7 @@
       },
       "Pool": {
         "type": "object",
-        "description": "Mirrors the JS Pool class — stored as a Redis hash at `stakepool:{id}`",
+        "description": "Staking pool record stored as a Redis hash at `stakepool:{id}`.",
         "required": [
           "address",
           "id",
@@ -4865,7 +5149,8 @@
           },
           "maxSupply": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "name": {
             "type": [
@@ -5230,8 +5515,23 @@
         ],
         "description": "A pool's stats: summed by default, as stored with `?raw=true`."
       },
+      "PoolStatsByIdBody": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/FormattedPoolStats"
+          },
+          {
+            "$ref": "#/components/schemas/PoolStats"
+          },
+          {
+            "$ref": "#/components/schemas/EmptyObject"
+          }
+        ],
+        "description": "A pool's stats: summed by default, as stored with `?raw=true`, or `{}` when\nthe pool has none."
+      },
       "PoolSummary": {
         "type": "object",
+        "description": "Per-pool totals returned by [`summary`].",
         "required": [
           "holders",
           "valueUsd",
@@ -5240,7 +5540,6 @@
         "properties": {
           "holders": {
             "type": "integer",
-            "description": "Accounts holding any of the pool's receipt token.",
             "minimum": 0
           },
           "profitUsd": {
@@ -5457,7 +5756,7 @@
       },
       "Role": {
         "type": "string",
-        "description": "What a roster seat lets a key do for its strategy.",
+        "description": "What a roster seat lets a key do for its Pool's strategies.",
         "enum": [
           "driver",
           "admin"
@@ -5509,6 +5808,7 @@
           "getAccountInfo",
           "getMultipleAccounts",
           "getTokenAccountsByOwner",
+          "getTokenAccountBalance",
           "getLatestBlockhash",
           "getMinimumBalanceForRentExemption",
           "getSignatureStatuses",
@@ -5577,6 +5877,24 @@
           }
         }
       },
+      "Seat": {
+        "type": "object",
+        "description": "A seat a key holds on a followed Pool's roster.",
+        "required": [
+          "pool",
+          "role"
+        ],
+        "properties": {
+          "pool": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        }
+      },
       "Session": {
         "type": "object",
         "description": "A signed-in session.",
@@ -5586,6 +5904,7 @@
           "address",
           "name",
           "admin",
+          "pools",
           "strategies"
         ],
         "properties": {
@@ -5604,12 +5923,19 @@
           "name": {
             "type": "string"
           },
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Seat"
+            },
+            "description": "The multisig Pools whose rosters list this key, and as what: a `driver` writes the data of the strategies bound to its Pool, an `admin` reads it."
+          },
           "strategies": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Grant"
             },
-            "description": "The strategies whose multisig rosters list this key, and as what: a `driver` writes the strategy's data, an `admin` reads it."
+            "description": "The strategies bound to those Pools, and as what. A driver's first write under a name binds it to its Pool."
           },
           "token": {
             "type": "string",
@@ -5959,7 +6285,7 @@
     },
     {
       "name": "Strategies",
-      "description": "What each strategy reports: its health and its config. Its multisig driver writes; its multisig admins and the site's admins read"
+      "description": "What each strategy reports: its health and its config. A multisig Pool's driver writes, and its first write binds the strategy's name to its Pool; the Pool's admins and the site's admins read"
     }
   ]
 }
