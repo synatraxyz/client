@@ -182,7 +182,10 @@ def pool_address(pool_id: int, program_id: Pubkey = PROGRAM_ID) -> Pubkey:
 
 def claim_address(pool_id: int, nonce: int, program_id: Pubkey = PROGRAM_ID) -> Pubkey:
     """The claim record an unstake creates; `nonce` is the pool's nonce before the unstake."""
-    return _seed_pda(f'claim-{_uint(pool_id)}-{_uint(nonce)}', program_id)
+    return find_program_address(
+        [f'claim-{_uint(pool_id)}-'.encode(), str(_uint(nonce)).encode()],
+        program_id,
+    )[0]
 
 
 def get_associated_token_address(owner: Pubkey, mint: Pubkey) -> Pubkey:

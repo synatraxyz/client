@@ -64,6 +64,18 @@ export const buildVectors = async () => {
     const [address, bump] = pdaFor(DEVNET_PROGRAM_ID, seed)
     return { seed, address: address.toBase58(), bump }
   })
+  const claimPdas = [
+    ['0', '0'],
+    ['1', '42'],
+    ['100000', '18446744073709551615'],
+    ['18446744073709551615', '18446744073709551615'],
+  ].map(([poolId, nonce]) => {
+    const [address, bump] = PublicKey.findProgramAddressSync(
+      [Buffer.from(`claim-${poolId}-`), Buffer.from(nonce)],
+      PROGRAM_ID
+    )
+    return { poolId, nonce, address: address.toBase58(), bump }
+  })
   const atas = [
     [USER, SOL],
     [USER, USDC],
@@ -481,6 +493,7 @@ export const buildVectors = async () => {
     receiptMints: RECEIPTS.map((r) => r.toBase58()),
     pdas,
     customProgramPdas,
+    claimPdas,
     atas,
     instructions,
     latestPublicInstructions,

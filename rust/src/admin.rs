@@ -70,6 +70,9 @@ pub fn create_pool_with_config(
     params: &CreatePoolParams,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
+    if params.stake_rate == 0 || params.unstake_rate == 0 {
+        return Err(Error::ZeroRate);
+    }
     build_instruction(
         "create_pool",
         &[
@@ -106,6 +109,9 @@ pub fn set_rates_with_config(
     unstake_rate: u64,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
+    if stake_rate == 0 || unstake_rate == 0 {
+        return Err(Error::ZeroRate);
+    }
     build_instruction(
         "set_rates",
         &[

@@ -40,6 +40,15 @@ describe('cross-language vectors', () => {
     expect(custom.globalPublicKey.toBase58()).toBe(customPdas.global)
     expect(custom._getPoolPublicKey(5).toBase58()).toBe(customPdas['pool-5'])
     expect(custom._getClaimRecordPublicKey(5, 7).toBase58()).toBe(customPdas['claim-5-7'])
+
+    for (const c of vectors.claimPdas) {
+      expect(client._getClaimRecordPublicKey(c.poolId, c.nonce).toBase58()).toBe(c.address)
+    }
+    expect(
+      client._getClaimRecordPublicKey('18446744073709551615', '18446744073709551615').toBase58()
+    ).toBe('8kCdZAQduwNaKTuHFku53PzPFY1WucZn4wG1oRYBM113')
+    expect(client._getClaimRecordPublicKey(0, 0).toBase58()).toBe(pdas['claim-0-0'])
+    expect(client._getClaimRecordPublicKey(1, 42).toBase58()).toBe(pdas['claim-1-42'])
   })
 
   test('JS public & admin instruction builders match Anchor vectors on deployed and latest targets', async () => {

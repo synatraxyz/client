@@ -46,6 +46,7 @@ export interface GlobalAccount {
 export interface AdminSignerOptions {
   signer?: PublicKey | string;
   manager?: PublicKey | string;
+  /** @deprecated Admin instructions do not accept a separate payer account; passing payer throws at runtime. */
   payer?: PublicKey | string;
 }
 

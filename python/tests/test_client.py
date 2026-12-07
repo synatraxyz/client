@@ -58,6 +58,11 @@ class AddressTest(unittest.TestCase):
         self.assertEqual(str(sc.pool_address(1)), by_seed['pool-1'])
         self.assertEqual(str(sc.pool_address(5)), by_seed['pool-5'])
         self.assertEqual(str(sc.claim_address(1, 42)), by_seed['claim-1-42'])
+        for v in VECTORS['claimPdas']:
+            pool_id, nonce = int(v['poolId']), int(v['nonce'])
+            self.assertEqual(str(sc.claim_address(pool_id, nonce)), v['address'])
+            addr, bump = sc.find_program_address([f'claim-{pool_id}-'.encode(), str(nonce).encode()])
+            self.assertEqual((str(addr), bump), (v['address'], v['bump']))
 
     def test_custom_program_pdas(self):
         devnet = sc.Pubkey(VECTORS['devnetProgramId'])
@@ -193,6 +198,42 @@ class AdminInstructionTest(unittest.TestCase):
             sc_admin.update_config_instruction(USER, USER, True, idl_target='deployed')
         with self.assertRaises(ValueError):
             sc_admin.update_pool_roles_instruction(USER, 0, USER, None, idl_target='deployed')
+
+    def test_rejects_zero_rates_replay_mismatches_and_invalid_roles(self):
+        usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
+        ysol, yusd = (sc.Pubkey(m) for m in VECTORS['receiptMints'])
+        zero = sc.Pubkey(b'\x00' * 32)
+
+        with self.assertRaises(ValueError):
+            sc_admin.create_pool_instruction(USER, 0, USER, USER, usdc, yusd, 0, 100_000, 1000)
+        with self.assertRaises(ValueError):
+            sc_admin.create_pool_instruction(USER, 0, USER, USER, usdc, yusd, 100_000, 0, 1000)
+        with self.assertRaises(ValueError):
+            sc_admin.set_rates_instruction(USER, 0, 0, 100_000)
+        with self.assertRaises(ValueError):
+            sc_admin.set_rates_instruction(USER, 0, 100_000, 0)
+
+        pool_0 = {'id': 0, 'stake_token': sc.NATIVE_SOL_MINT}
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_instruction(
+                USER, pool_0, {'pool_id': 0, 'nonce': 1, 'claimer': USER, 'fulfilled': True}
+            )
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_instruction(
+                USER, pool_0, {'pool_id': 1, 'nonce': 1, 'claimer': USER, 'fulfilled': False}
+            )
+        # Valid partial claim_record omitting pool_id / fulfilled remains accepted
+        ix = sc_admin.fulfill_instruction(USER, {'id': 0, 'stake_token': sc.NATIVE_SOL_MINT}, {'nonce': 1, 'claimer': USER})
+        self.assertEqual(ix.accounts[2].pubkey, sc.claim_address(0, 1))
+
+        with self.assertRaises(ValueError):
+            sc_admin.update_config_instruction(USER, zero, None)
+        with self.assertRaises(ValueError):
+            sc_admin.update_pool_roles_instruction(USER, 0, None, None)
+        with self.assertRaises(ValueError):
+            sc_admin.update_pool_roles_instruction(USER, 0, zero, None)
+        with self.assertRaises(ValueError):
+            sc_admin.update_pool_roles_instruction(USER, 0, None, zero)
 
 
 class AccountAndMathTest(unittest.TestCase):

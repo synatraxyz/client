@@ -315,9 +315,35 @@ pub fn pool_address(pool_id: u64) -> Pubkey {
     pool_address_for(&program_id(), pool_id)
 }
 
+fn write_u64_decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut idx = buf.len();
+    loop {
+        idx -= 1;
+        buf[idx] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    &buf[idx..]
+}
+
 /// The claim record an unstake creates; `nonce` is the pool's nonce before the unstake.
 pub fn claim_address_for(program: &Pubkey, pool_id: u64, nonce: u64) -> Pubkey {
-    seed_pda(&format!("claim-{pool_id}-{nonce}"), program)
+    let mut prefix_buf = [0u8; 27];
+    prefix_buf[..6].copy_from_slice(b"claim-");
+    let mut pool_buf = [0u8; 20];
+    let pool_digits = write_u64_decimal(pool_id, &mut pool_buf);
+    let pool_end = 6 + pool_digits.len();
+    prefix_buf[6..pool_end].copy_from_slice(pool_digits);
+    prefix_buf[pool_end] = b'-';
+
+    let mut nonce_buf = [0u8; 20];
+    let nonce_digits = write_u64_decimal(nonce, &mut nonce_buf);
+
+    find_program_address(&[&prefix_buf[..pool_end + 1], nonce_digits], program)
+        .expect("2-seed claim PDA always finds a bump")
+        .0
 }
 
 /// The claim record an unstake creates; `nonce` is the pool's nonce before the unstake.
