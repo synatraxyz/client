@@ -18,4 +18,4 @@ Homepage = "https://github.com/synatraxyz/client"
 packages = ["synatra_client"]
 
 [tool.setuptools.package-data]
-synatra_client = ["synatra-idl.json", "idl/*.json"]
+synatra_client = ["py.typed", "synatra-idl.json", "idl/*.json"]
