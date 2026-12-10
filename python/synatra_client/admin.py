@@ -2,7 +2,7 @@
 
 Mirrors `synatra-client/admin` in JS: builds unsigned instructions with zero private keys
 using `idl/deployed.json` (default) or `idl/latest.json` (for undeployed `main` instructions
-such as `update_config` and `update_pool_roles`).
+such as `update_config`, `update_pool_manager`, and `set_pool_delegates`).
 """
 
 from typing import Optional, Union
@@ -10,6 +10,7 @@ from typing import Optional, Union
 from .client import (
     NATIVE_SOL_MINT,
     PROGRAM_ID,
+    AccountMeta,
     Instruction,
     Pubkey,
     _amount,
@@ -22,6 +23,7 @@ from .client import (
     get_associated_token_address,
     global_address,
     pool_address,
+    pool_delegates_address,
 )
 
 
@@ -99,17 +101,38 @@ def create_pool_instruction(
     )
 
 
+def _with_pool_delegates(
+    ix: Instruction,
+    pool_id: int,
+    pool_delegates: Optional[Union[Pubkey, str, bool]],
+    program_id: Pubkey,
+) -> Instruction:
+    if pool_delegates is None or pool_delegates is False:
+        return ix
+    pda = (
+        pool_delegates_address(pool_id, program_id)
+        if pool_delegates is True
+        else _as_pubkey(pool_delegates)
+    )
+    return Instruction(
+        ix.program_id,
+        [*ix.accounts, AccountMeta(pda, False, False)],
+        ix.data,
+    )
+
+
 def set_rates_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
     stake_rate: int,
     unstake_rate: int,
     *,
+    pool_delegates: Optional[Union[Pubkey, str, bool]] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `set_rates` instruction."""
-    return _build_instruction(
+    ix = _build_instruction(
         'set_rates',
         {
             'signer': _as_pubkey(signer),
@@ -123,6 +146,7 @@ def set_rates_instruction(
         surface='admin',
         program_id=program_id,
     )
+    return _with_pool_delegates(ix, pool_id, pool_delegates, program_id)
 
 
 def update_limit_instruction(
@@ -244,11 +268,12 @@ def withdraw_sol_instruction(
     amount: int,
     destination: Union[Pubkey, str],
     *,
+    pool_delegates: Optional[Union[Pubkey, str, bool]] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `withdraw_sol` instruction."""
-    return _build_instruction(
+    ix = _build_instruction(
         'withdraw_sol',
         {
             'manager': _as_pubkey(manager),
@@ -260,6 +285,7 @@ def withdraw_sol_instruction(
         surface='admin',
         program_id=program_id,
     )
+    return _with_pool_delegates(ix, pool_id, pool_delegates, program_id)
 
 
 def withdraw_token_instruction(
@@ -269,6 +295,7 @@ def withdraw_token_instruction(
     token_mint: Union[Pubkey, str],
     destination: Union[Pubkey, str],
     *,
+    pool_delegates: Optional[Union[Pubkey, str, bool]] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
@@ -276,7 +303,7 @@ def withdraw_token_instruction(
     pool = pool_address(pool_id, program_id)
     token = _as_pubkey(token_mint)
     dest = _as_pubkey(destination)
-    return _build_instruction(
+    ix = _build_instruction(
         'withdraw_token',
         {
             'manager': _as_pubkey(manager),
@@ -291,6 +318,7 @@ def withdraw_token_instruction(
         surface='admin',
         program_id=program_id,
     )
+    return _with_pool_delegates(ix, pool_id, pool_delegates, program_id)
 
 
 def withdraw_instruction(
@@ -299,6 +327,7 @@ def withdraw_instruction(
     amount: int,
     destination: Union[Pubkey, str],
     *,
+    pool_delegates: Optional[Union[Pubkey, str, bool]] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
@@ -309,6 +338,7 @@ def withdraw_instruction(
             pool['id'],
             amount,
             destination,
+            pool_delegates=pool_delegates,
             idl_target=idl_target,
             program_id=program_id,
         )
@@ -318,6 +348,7 @@ def withdraw_instruction(
         amount,
         pool['stake_token'],
         destination,
+        pool_delegates=pool_delegates,
         idl_target=idl_target,
         program_id=program_id,
     )
@@ -353,24 +384,20 @@ def update_config_instruction(
     )
 
 
-def update_pool_roles_instruction(
+def update_pool_manager_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
-    new_manager: Optional[Union[Pubkey, str]] = None,
-    new_oracle: Optional[Union[Pubkey, str]] = None,
+    new_manager: Union[Pubkey, str],
     *,
     idl_target: str = 'latest',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_pool_roles` instruction (`latest` IDL target only)."""
-    manager_key = _as_pubkey(new_manager) if new_manager is not None else None
-    oracle_key = _as_pubkey(new_oracle) if new_oracle is not None else None
-    if manager_key is None and oracle_key is None:
-        raise ValueError('update_pool_roles requires at least one of new_manager or new_oracle')
-    if manager_key == _ZERO_PUBKEY or oracle_key == _ZERO_PUBKEY:
-        raise ValueError('role pubkey cannot be the default public key')
+    """Build an unsigned `update_pool_manager` instruction (`latest` IDL target only)."""
+    manager_key = _as_pubkey(new_manager)
+    if manager_key == _ZERO_PUBKEY:
+        raise ValueError('new_manager cannot be the default public key')
     return _build_instruction(
-        'update_pool_roles',
+        'update_pool_manager',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
@@ -378,7 +405,37 @@ def update_pool_roles_instruction(
         },
         {
             'new_manager': manager_key,
-            'new_oracle': oracle_key,
+        },
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def set_pool_delegates_instruction(
+    manager: Union[Pubkey, str],
+    pool_id: int,
+    withdrawer: Optional[Union[Pubkey, str]] = None,
+    oracle: Optional[Union[Pubkey, str]] = None,
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `set_pool_delegates` instruction (`latest` IDL target only)."""
+    withdrawer_key = _as_pubkey(withdrawer) if withdrawer is not None else None
+    oracle_key = _as_pubkey(oracle) if oracle is not None else None
+    if withdrawer_key == _ZERO_PUBKEY or oracle_key == _ZERO_PUBKEY:
+        raise ValueError('delegate pubkey cannot be the default public key')
+    return _build_instruction(
+        'set_pool_delegates',
+        {
+            'manager': _as_pubkey(manager),
+            'pool': pool_address(pool_id, program_id),
+            'pool_delegates': pool_delegates_address(pool_id, program_id),
+        },
+        {
+            'withdrawer': withdrawer_key,
+            'oracle': oracle_key,
         },
         idl_target=idl_target,
         surface='admin',
@@ -393,10 +450,11 @@ __all__ = [
     'fulfill_sol_instruction',
     'fulfill_token_instruction',
     'initialize_instruction',
+    'set_pool_delegates_instruction',
     'set_rates_instruction',
     'update_config_instruction',
     'update_limit_instruction',
-    'update_pool_roles_instruction',
+    'update_pool_manager_instruction',
     'withdraw_instruction',
     'withdraw_sol_instruction',
     'withdraw_token_instruction',

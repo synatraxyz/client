@@ -6,9 +6,9 @@
 
 use crate::{
     associated_token_address, claim_address_for, global_address_for, meta, pool_address_for,
-    reject_default_pubkey, reject_native_sol_mint, ClaimRecord, ClientConfig, Error, IdlTarget,
-    Instruction, Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
-    TOKEN_PROGRAM_ID,
+    pool_delegates_address_for, reject_default_pubkey, reject_native_sol_mint, ClaimRecord,
+    ClientConfig, Error, IdlTarget, Instruction, Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID,
+    NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID,
 };
 
 const INITIALIZE_DISC: [u8; 8] = [175, 175, 109, 31, 13, 152, 155, 237];
@@ -20,7 +20,8 @@ const FULFILL_TOKEN_DISC: [u8; 8] = [218, 198, 12, 160, 224, 222, 129, 123];
 const WITHDRAW_SOL_DISC: [u8; 8] = [145, 131, 74, 136, 65, 137, 42, 38];
 const WITHDRAW_TOKEN_DISC: [u8; 8] = [136, 235, 181, 5, 101, 109, 57, 81];
 const UPDATE_CONFIG_DISC: [u8; 8] = [29, 158, 252, 191, 10, 83, 219, 99];
-const UPDATE_POOL_ROLES_DISC: [u8; 8] = [4, 222, 53, 202, 246, 110, 120, 227];
+const UPDATE_POOL_MANAGER_DISC: [u8; 8] = [49, 214, 121, 235, 177, 200, 48, 241];
+const SET_POOL_DELEGATES_DISC: [u8; 8] = [198, 30, 13, 176, 199, 63, 97, 98];
 
 /// Parameters for building a `create_pool` instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,46 +656,33 @@ pub fn update_config(
     )
 }
 
-/// Build an unsigned `update_pool_roles` instruction (`IdlTarget::Latest` only).
+/// Build an unsigned `update_pool_manager` instruction (`IdlTarget::Latest` only).
 ///
 /// # Errors
 ///
 /// Returns [`Error::UnsupportedInstruction`] if `config.idl_target` is [`IdlTarget::Deployed`],
-/// [`Error::NoRoleChange`] if both `new_manager` and `new_oracle` are `None`, or
-/// [`Error::DefaultPubkey`] if either role pubkey is the default pubkey.
-pub fn update_pool_roles_with_config(
+/// or [`Error::DefaultPubkey`] if `new_manager` is the default pubkey.
+pub fn update_pool_manager_with_config(
     signer: &Pubkey,
     pool_id: u64,
-    new_manager: Option<Pubkey>,
-    new_oracle: Option<Pubkey>,
+    new_manager: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
     if config.idl_target == IdlTarget::Deployed {
         return Err(Error::UnsupportedInstruction {
-            name: "update_pool_roles".to_owned(),
+            name: "update_pool_manager".to_owned(),
             target: IdlTarget::Deployed,
         });
     }
-    if new_manager.is_none() && new_oracle.is_none() {
-        return Err(Error::NoRoleChange);
-    }
-    if let Some(manager) = new_manager {
-        reject_default_pubkey(&manager, "new_manager")?;
-    }
-    if let Some(oracle) = new_oracle {
-        reject_default_pubkey(&oracle, "new_oracle")?;
-    }
+    reject_default_pubkey(new_manager, "new_manager")?;
     let accounts = vec![
         meta(*signer, true, false),
         meta(global_address_for(&config.program_id), false, false),
         meta(pool_address_for(&config.program_id, pool_id), false, true),
     ];
-    let capacity =
-        8 + if new_manager.is_some() { 33 } else { 1 } + if new_oracle.is_some() { 33 } else { 1 };
-    let mut data = Vec::with_capacity(capacity);
-    data.extend_from_slice(&UPDATE_POOL_ROLES_DISC);
-    push_option_pubkey(&mut data, new_manager);
-    push_option_pubkey(&mut data, new_oracle);
+    let mut data = Vec::with_capacity(40);
+    data.extend_from_slice(&UPDATE_POOL_MANAGER_DISC);
+    data.extend_from_slice(&new_manager.0);
     Ok(Instruction {
         program_id: config.program_id,
         accounts,
@@ -702,22 +690,77 @@ pub fn update_pool_roles_with_config(
     })
 }
 
-/// Build an unsigned `update_pool_roles` instruction targeting `IdlTarget::Latest`.
+/// Build an unsigned `update_pool_manager` instruction targeting `IdlTarget::Latest`.
 ///
 /// # Errors
 ///
-/// See [`update_pool_roles_with_config`].
-pub fn update_pool_roles(
+/// See [`update_pool_manager_with_config`].
+pub fn update_pool_manager(
     signer: &Pubkey,
     pool_id: u64,
-    new_manager: Option<Pubkey>,
-    new_oracle: Option<Pubkey>,
+    new_manager: &Pubkey,
 ) -> Result<Instruction, Error> {
-    update_pool_roles_with_config(
-        signer,
-        pool_id,
-        new_manager,
-        new_oracle,
-        &ClientConfig::latest(),
-    )
+    update_pool_manager_with_config(signer, pool_id, new_manager, &ClientConfig::latest())
+}
+
+/// Build an unsigned `set_pool_delegates` instruction (`IdlTarget::Latest` only).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] if `config.idl_target` is [`IdlTarget::Deployed`],
+/// or [`Error::DefaultPubkey`] if `withdrawer` or `oracle` is `Some(default_pubkey)`.
+pub fn set_pool_delegates_with_config(
+    manager: &Pubkey,
+    pool_id: u64,
+    withdrawer: Option<Pubkey>,
+    oracle: Option<Pubkey>,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    if config.idl_target == IdlTarget::Deployed {
+        return Err(Error::UnsupportedInstruction {
+            name: "set_pool_delegates".to_owned(),
+            target: IdlTarget::Deployed,
+        });
+    }
+    if let Some(w) = withdrawer {
+        reject_default_pubkey(&w, "withdrawer")?;
+    }
+    if let Some(o) = oracle {
+        reject_default_pubkey(&o, "oracle")?;
+    }
+    let accounts = vec![
+        meta(*manager, true, true),
+        meta(pool_address_for(&config.program_id, pool_id), false, false),
+        meta(
+            pool_delegates_address_for(&config.program_id, pool_id),
+            false,
+            true,
+        ),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let capacity =
+        8 + if withdrawer.is_some() { 33 } else { 1 } + if oracle.is_some() { 33 } else { 1 };
+    let mut data = Vec::with_capacity(capacity);
+    data.extend_from_slice(&SET_POOL_DELEGATES_DISC);
+    push_option_pubkey(&mut data, withdrawer);
+    push_option_pubkey(&mut data, oracle);
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `set_pool_delegates` instruction targeting `IdlTarget::Latest`.
+///
+/// # Errors
+///
+/// See [`set_pool_delegates_with_config`].
+pub fn set_pool_delegates(
+    manager: &Pubkey,
+    pool_id: u64,
+    withdrawer: Option<Pubkey>,
+    oracle: Option<Pubkey>,
+) -> Result<Instruction, Error> {
+    set_pool_delegates_with_config(manager, pool_id, withdrawer, oracle, &ClientConfig::latest())
 }

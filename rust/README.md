@@ -56,7 +56,7 @@ let ix = admin::fulfill(&fulfiller, &pool, &claim_record)?;
 let ix = admin::withdraw(&manager, &pool, 1_000_000, &destination)?;
 
 // Undeployed `main` instructions target IdlTarget::Latest (only the pool manager can set `new_oracle`; global admin rotates `new_manager`):
-let ix = admin::update_pool_roles(&manager, 0, None, Some(new_oracle))?;
+let ix = admin::update_pool_manager(&manager, 0, &new_manager)?;
 ```
 
 An unstake does not pay out at once: it opens a claim record (`claim_address(pool_id, nonce)`)

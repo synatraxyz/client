@@ -182,8 +182,13 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
     )
     await expect(admin.buildUpdateConfigInstruction(key, { signer: key })).rejects.toThrow(/boolean/)
     await expect(admin.buildUpdateConfigInstruction('', null, { signer: key })).rejects.toThrow()
-    await expect(admin.buildUpdatePoolRolesInstruction(0, '', null, { signer: key })).rejects.toThrow()
-    await expect(admin.buildUpdatePoolRolesInstruction(0, null, '', { signer: key })).rejects.toThrow()
+    await expect(admin.buildUpdatePoolManagerInstruction(0, '', { signer: key })).rejects.toThrow()
+    await expect(
+      admin.buildSetPoolDelegatesInstruction(0, '', null, { manager: key })
+    ).rejects.toThrow()
+    await expect(
+      admin.buildSetPoolDelegatesInstruction(0, null, '', { manager: key })
+    ).rejects.toThrow()
 
     // Honors opts.manager on manager-callable instructions and rejects unsupported opts.payer
     const setRatesIx = await admin.buildSetRatesInstruction(0, 100_000, 100_000, { manager })
@@ -193,8 +198,10 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
       claimRecord: { claimer: key },
     })
     expect(fulfillSolIx.keys[0].pubkey.equals(manager)).toBe(true)
-    const rolesIx = await admin.buildUpdatePoolRolesInstruction(0, key, null, { manager })
-    expect(rolesIx.keys[0].pubkey.equals(manager)).toBe(true)
+    const mgrIx = await admin.buildUpdatePoolManagerInstruction(0, key, { manager })
+    expect(mgrIx.keys[0].pubkey.equals(manager)).toBe(true)
+    const delIx = await admin.buildSetPoolDelegatesInstruction(0, key, null, { manager })
+    expect(delIx.keys[0].pubkey.equals(manager)).toBe(true)
 
     await expect(
       admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer: key, payer })

@@ -411,6 +411,82 @@
       ]
     },
     {
+      "name": "set_pool_delegates",
+      "docs": [
+        "Manager-only: configure per-pool `withdrawer` and `oracle` delegates in the companion",
+        "`PoolDelegates` PDA. Pass `None` to unset/revoke a role."
+      ],
+      "discriminator": [
+        198,
+        30,
+        13,
+        176,
+        199,
+        63,
+        97,
+        98
+      ],
+      "accounts": [
+        {
+          "name": "manager",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "pool"
+        },
+        {
+          "name": "pool_delegates",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  45,
+                  100,
+                  101,
+                  108,
+                  101,
+                  103,
+                  97,
+                  116,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "withdrawer",
+          "type": {
+            "option": "pubkey"
+          }
+        },
+        {
+          "name": "oracle",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    },
+    {
       "name": "set_rates",
       "discriminator": [
         53,
@@ -1035,6 +1111,13 @@
           "writable": true
         },
         {
+          "name": "associated_token_program",
+          "docs": [
+            "Retained at index 6 for wire backwards-compatibility with deployed `unstake` clients."
+          ],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
@@ -1136,21 +1219,20 @@
       ]
     },
     {
-      "name": "update_pool_roles",
+      "name": "update_pool_manager",
       "docs": [
-        "Hand over a pool's roles. Pass None to leave a role unchanged.",
-        "The pool's current manager may change the manager and/or the oracle.",
-        "The global admin may change the manager only. Pool's layout is unchanged."
+        "Hand over a pool's manager role. Both the pool's current manager and the global admin",
+        "may update `new_manager`. Pool's layout is unchanged."
       ],
       "discriminator": [
-        4,
-        222,
-        53,
-        202,
-        246,
-        110,
-        120,
-        227
+        49,
+        214,
+        121,
+        235,
+        177,
+        200,
+        48,
+        241
       ],
       "accounts": [
         {
@@ -1183,15 +1265,7 @@
       "args": [
         {
           "name": "new_manager",
-          "type": {
-            "option": "pubkey"
-          }
-        },
-        {
-          "name": "new_oracle",
-          "type": {
-            "option": "pubkey"
-          }
+          "type": "pubkey"
         }
       ]
     },
@@ -1210,6 +1284,9 @@
       "accounts": [
         {
           "name": "manager",
+          "docs": [
+            "Pool manager (0 remaining accounts) or delegated withdrawer (`remaining_accounts[0]` = `PoolDelegates` PDA)."
+          ],
           "signer": true
         },
         {
@@ -1243,6 +1320,9 @@
       "accounts": [
         {
           "name": "manager",
+          "docs": [
+            "Pool manager (0 remaining accounts) or delegated withdrawer (`remaining_accounts[0]` = `PoolDelegates` PDA)."
+          ],
           "writable": true,
           "signer": true
         },
@@ -1495,6 +1575,19 @@
         109,
         188
       ]
+    },
+    {
+      "name": "PoolDelegates",
+      "discriminator": [
+        112,
+        12,
+        206,
+        108,
+        6,
+        242,
+        119,
+        250
+      ]
     }
   ],
   "events": [
@@ -1525,16 +1618,29 @@
       ]
     },
     {
-      "name": "PoolRolesUpdated",
+      "name": "PoolDelegatesUpdated",
       "discriminator": [
-        160,
-        19,
-        46,
-        191,
-        20,
-        196,
-        90,
-        160
+        24,
+        130,
+        39,
+        165,
+        13,
+        182,
+        23,
+        105
+      ]
+    },
+    {
+      "name": "PoolManagerUpdated",
+      "discriminator": [
+        84,
+        76,
+        126,
+        12,
+        135,
+        157,
+        81,
+        120
       ]
     },
     {
@@ -1790,7 +1896,85 @@
       }
     },
     {
-      "name": "PoolRolesUpdated",
+      "name": "PoolDelegates",
+      "docs": [
+        "Optional per-pool companion PDA (`seeds = [b\"pool-delegates\", pool.key().as_ref()]`)",
+        "separating automated `withdrawer` and `oracle` delegates from the manually controlled",
+        "`Pool.manager` without altering `Pool`'s 176-byte layout or existing instruction signatures."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "withdrawer",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "oracle",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "type": {
+              "array": [
+                "u8",
+                128
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolDelegatesUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "old_withdrawer",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "new_withdrawer",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "old_oracle",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "new_oracle",
+            "type": {
+              "option": "pubkey"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolManagerUpdated",
       "type": {
         "kind": "struct",
         "fields": [
@@ -1804,14 +1988,6 @@
           },
           {
             "name": "new_manager",
-            "type": "pubkey"
-          },
-          {
-            "name": "old_oracle",
-            "type": "pubkey"
-          },
-          {
-            "name": "new_oracle",
             "type": "pubkey"
           }
         ]

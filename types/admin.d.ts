@@ -39,6 +39,7 @@ export {
   getClaimRecordPda,
   getGlobalPda,
   getPda,
+  getPoolDelegatesPda,
   getPoolPda,
   previewStake,
   previewUnstake,
@@ -58,6 +59,11 @@ export interface AdminSignerOptions {
   manager?: PublicKey | string;
   /** @deprecated Admin instructions do not accept a separate payer account; passing payer throws at runtime. */
   payer?: PublicKey | string;
+}
+
+export interface DelegateOptions {
+  /** Pass `true` to append the pool's PoolDelegates PDA as a read-only remaining account, or an explicit pubkey. */
+  poolDelegates?: boolean | PublicKey | string | null;
 }
 
 export interface CreatePoolParams {
@@ -107,7 +113,7 @@ export declare class SynatraAdminClient extends SynatraClient {
     poolId: U64Input,
     stakeRate: U64Input,
     unstakeRate: U64Input,
-    opts?: AdminSignerOptions & { pool?: PoolLike }
+    opts?: AdminSignerOptions & DelegateOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
   setRates(poolId: U64Input, stakeRate: U64Input, unstakeRate: U64Input): Promise<string>;
 
@@ -143,7 +149,7 @@ export declare class SynatraAdminClient extends SynatraClient {
     poolId: U64Input,
     amount: U64Input,
     destination: PublicKey | string,
-    opts?: AdminSignerOptions
+    opts?: AdminSignerOptions & DelegateOptions
   ): Promise<TransactionInstruction>;
   withdrawSol(poolId: U64Input, amount: U64Input, destination: PublicKey | string): Promise<string>;
 
@@ -152,7 +158,7 @@ export declare class SynatraAdminClient extends SynatraClient {
     amount: U64Input,
     tokenMint: PublicKey | string,
     destination: PublicKey | string,
-    opts?: AdminSignerOptions
+    opts?: AdminSignerOptions & DelegateOptions
   ): Promise<TransactionInstruction>;
   withdrawToken(
     poolId: U64Input,
@@ -165,7 +171,7 @@ export declare class SynatraAdminClient extends SynatraClient {
     poolId: U64Input,
     amount: U64Input,
     destination: PublicKey | string,
-    opts?: AdminSignerOptions & { pool?: PoolLike }
+    opts?: AdminSignerOptions & DelegateOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
   withdraw(poolId: U64Input, amount: U64Input, destination: PublicKey | string): Promise<string>;
 
@@ -179,15 +185,22 @@ export declare class SynatraAdminClient extends SynatraClient {
     allowPublicPoolCreation?: boolean | null
   ): Promise<string>;
 
-  buildUpdatePoolRolesInstruction(
+  buildUpdatePoolManagerInstruction(
     poolId: U64Input,
-    newManagerPublicKey?: PublicKey | string | null,
-    newOraclePublicKey?: PublicKey | string | null,
+    newManagerPublicKey: PublicKey | string,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
-  updatePoolRoles(
+  updatePoolManager(poolId: U64Input, newManagerPublicKey: PublicKey | string): Promise<string>;
+
+  buildSetPoolDelegatesInstruction(
     poolId: U64Input,
-    newManagerPublicKey?: PublicKey | string | null,
-    newOraclePublicKey?: PublicKey | string | null
+    withdrawerPublicKey?: PublicKey | string | null,
+    oraclePublicKey?: PublicKey | string | null,
+    opts?: AdminSignerOptions
+  ): Promise<TransactionInstruction>;
+  setPoolDelegates(
+    poolId: U64Input,
+    withdrawerPublicKey?: PublicKey | string | null,
+    oraclePublicKey?: PublicKey | string | null
   ): Promise<string>;
 }

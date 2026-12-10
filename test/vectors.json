@@ -424,6 +424,11 @@
           "writable": true
         },
         {
+          "pubkey": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+          "signer": false,
+          "writable": false
+        },
+        {
           "pubkey": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
           "signer": false,
           "writable": false
@@ -1389,13 +1394,12 @@
     },
     {
       "target": "latest",
-      "name": "update_pool_roles",
-      "variant": "oracle_only",
+      "name": "update_pool_manager",
+      "variant": "replace_manager",
       "params": {
         "signer": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
         "pool_id": 0,
-        "new_manager": null,
-        "new_oracle": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+        "new_manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
       },
       "keys": [
         {
@@ -1414,7 +1418,75 @@
           "writable": true
         }
       ],
-      "data": "04de35caf66e78e30001054a535a992921064d24e87160da387c7c35b5ddbc92bb81e41fa8404105448d"
+      "data": "31d679ebb1c830f1850f2d6e02a47af824d09ab69dc42d70cb28cbfa249fb7ee57b9d256c12762ef"
+    },
+    {
+      "target": "latest",
+      "name": "set_pool_delegates",
+      "variant": "both_some",
+      "params": {
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "pool_id": 0,
+        "withdrawer": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+        "oracle": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+      },
+      "keys": [
+        {
+          "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "HdWaZNGtKRnkVgF3m8zxLt1Y2SizPEha5GFXZqaSu6Fy",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "11111111111111111111111111111111",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "data": "c61e0db0c73f6162016752055c20b3e9d8746656ddf73855507f87ab6d87523e4c76a7fa36096a99eb01054a535a992921064d24e87160da387c7c35b5ddbc92bb81e41fa8404105448d"
+    },
+    {
+      "target": "latest",
+      "name": "set_pool_delegates",
+      "variant": "clear_all",
+      "params": {
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "pool_id": 0,
+        "withdrawer": null,
+        "oracle": null
+      },
+      "keys": [
+        {
+          "pubkey": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "pubkey": "2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg",
+          "signer": false,
+          "writable": false
+        },
+        {
+          "pubkey": "HdWaZNGtKRnkVgF3m8zxLt1Y2SizPEha5GFXZqaSu6Fy",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "pubkey": "11111111111111111111111111111111",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "data": "c61e0db0c73f61620000"
     }
   ],
   "accounts": [

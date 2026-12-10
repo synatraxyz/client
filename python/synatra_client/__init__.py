@@ -6,7 +6,7 @@ Public surface (top-level `synatra_client`): derives program addresses, builds p
 
 Admin surface (`synatra_client.admin`): full-IDL offline/unsigned admin instruction builders
 (`initialize`, `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, and
-`latest`-only `update_config` / `update_pool_roles`).
+`latest`-only `update_config` / `update_pool_manager` / `set_pool_delegates`).
 
 Offline and dependency-free: it does not talk to an RPC node or sign. All amounts are integers in
 base units.
@@ -34,6 +34,7 @@ from .client import (
     global_address,
     is_on_curve,
     pool_address,
+    pool_delegates_address,
     preview_stake,
     preview_unstake,
     resolve_idl,
@@ -65,6 +66,7 @@ __all__ = [
     'global_address',
     'is_on_curve',
     'pool_address',
+    'pool_delegates_address',
     'preview_stake',
     'preview_unstake',
     'resolve_idl',

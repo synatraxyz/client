@@ -259,10 +259,13 @@ fn static_builders_match_all_canonical_idl_instructions() {
                     admin::update_config_with_config(&signer, Some(admin), Some(false), &cfg)
                         .unwrap()
                 }
-                "update_pool_roles" => admin::update_pool_roles_with_config(
-                    &signer,
+                "update_pool_manager" => {
+                    admin::update_pool_manager_with_config(&signer, 0, &manager, &cfg).unwrap()
+                }
+                "set_pool_delegates" => admin::set_pool_delegates_with_config(
+                    &manager,
                     0,
-                    Some(manager),
+                    Some(signer),
                     Some(oracle),
                     &cfg,
                 )
@@ -463,11 +466,16 @@ fn public_and_admin_wrappers_and_config_builders() {
         .unwrap()
     );
     assert_eq!(
-        admin::update_pool_roles(&signer, 0, None, Some(oracle)).unwrap(),
-        admin::update_pool_roles_with_config(
+        admin::update_pool_manager(&signer, 0, &oracle).unwrap(),
+        admin::update_pool_manager_with_config(&signer, 0, &oracle, &ClientConfig::latest())
+            .unwrap()
+    );
+    assert_eq!(
+        admin::set_pool_delegates(&signer, 0, Some(admin_pk), Some(oracle)).unwrap(),
+        admin::set_pool_delegates_with_config(
             &signer,
             0,
-            None,
+            Some(admin_pk),
             Some(oracle),
             &ClientConfig::latest()
         )
@@ -757,19 +765,20 @@ fn admin_and_public_safety_guards() {
         })
     );
 
-    // update_pool_roles & update_config guards
+    // update_pool_manager, set_pool_delegates & update_config guards
     assert_eq!(
-        admin::update_pool_roles(&signer, 0, None, None),
-        Err(Error::NoRoleChange)
-    );
-    assert_eq!(
-        admin::update_pool_roles(&signer, 0, Some(default), None),
+        admin::update_pool_manager(&signer, 0, &default),
         Err(Error::DefaultPubkey("new_manager"))
     );
     assert_eq!(
-        admin::update_pool_roles(&signer, 0, None, Some(default)),
-        Err(Error::DefaultPubkey("new_oracle"))
+        admin::set_pool_delegates(&signer, 0, Some(default), None),
+        Err(Error::DefaultPubkey("withdrawer"))
     );
+    assert_eq!(
+        admin::set_pool_delegates(&signer, 0, None, Some(default)),
+        Err(Error::DefaultPubkey("oracle"))
+    );
+    assert!(admin::set_pool_delegates(&signer, 0, None, None).is_ok());
     assert_eq!(
         admin::update_config(&signer, Some(default), None),
         Err(Error::DefaultPubkey("new_admin"))

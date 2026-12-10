@@ -332,6 +332,22 @@ export function getPoolPda(programId, poolId) {
 }
 
 /**
+ * Derive a PoolDelegates companion PDA (`["pool-delegates", poolPubkey]`).
+ * @param {PublicKey|string} programId
+ * @param {number|bigint|string} poolId
+ * @returns {PublicKey}
+ */
+export function getPoolDelegatesPda(programId, poolId) {
+  const key = asPublicKey(programId, 'programId')
+  const poolKey = getPoolPda(key, poolId)
+  const [pdaPublicKey] = PublicKey.findProgramAddressSync(
+    [TEXT_ENCODER.encode('pool-delegates'), poolKey.toBuffer()],
+    key
+  )
+  return pdaPublicKey
+}
+
+/**
  * Derive a ClaimRecord PDA (`["claim-{poolId}-", "{nonce}"]`).
  * @param {PublicKey|string} programId
  * @param {number|bigint|string} poolId
@@ -575,6 +591,14 @@ export class SynatraCore {
    */
   _getPoolPublicKey(poolId) {
     return getPoolPda(this.programPublicKey, poolId)
+  }
+
+  /**
+   * @param {number|bigint|string} poolId
+   * @returns {import('@solana/web3.js').PublicKey}
+   */
+  _getPoolDelegatesPublicKey(poolId) {
+    return getPoolDelegatesPda(this.programPublicKey, poolId)
   }
 
   /**

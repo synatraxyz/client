@@ -164,9 +164,14 @@ describe('cross-language vectors', () => {
               signer: p.signer,
             })
             break
-          case 'update_pool_roles':
-            ix = await admin.buildUpdatePoolRolesInstruction(p.pool_id, p.new_manager, p.new_oracle, {
+          case 'update_pool_manager':
+            ix = await admin.buildUpdatePoolManagerInstruction(p.pool_id, p.new_manager, {
               signer: p.signer,
+            })
+            break
+          case 'set_pool_delegates':
+            ix = await admin.buildSetPoolDelegatesInstruction(p.pool_id, p.withdrawer, p.oracle, {
+              manager: p.manager,
             })
             break
           default:

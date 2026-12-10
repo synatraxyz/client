@@ -340,11 +340,18 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
-            "update_pool_roles" => admin::update_pool_roles_with_config(
+            "update_pool_manager" => admin::update_pool_manager_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
-                opt_key(&p["new_manager"]),
-                opt_key(&p["new_oracle"]),
+                &key(&p["new_manager"]),
+                &cfg,
+            )
+            .unwrap(),
+            "set_pool_delegates" => admin::set_pool_delegates_with_config(
+                &key(&p["manager"]),
+                p["pool_id"].as_u64().unwrap(),
+                opt_key(&p["withdrawer"]),
+                opt_key(&p["oracle"]),
                 &cfg,
             )
             .unwrap(),
@@ -362,7 +369,20 @@ fn admin_instructions() {
         })
     ));
     assert!(matches!(
-        admin::update_pool_roles_with_config(&user, 0, Some(user), None, &ClientConfig::deployed()),
+        admin::update_pool_manager_with_config(&user, 0, &user, &ClientConfig::deployed()),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        admin::set_pool_delegates_with_config(
+            &user,
+            0,
+            Some(user),
+            None,
+            &ClientConfig::deployed()
+        ),
         Err(Error::UnsupportedInstruction {
             target: IdlTarget::Deployed,
             ..

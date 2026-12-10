@@ -209,6 +209,12 @@ def pool_address(pool_id: int, program_id: Pubkey = PROGRAM_ID) -> Pubkey:
     return _seed_pda(f'pool-{_uint(pool_id)}', program_id)
 
 
+def pool_delegates_address(pool_id: int, program_id: Pubkey = PROGRAM_ID) -> Pubkey:
+    """Derive the PoolDelegates companion PDA (`["pool-delegates", pool_pubkey]`)."""
+    pool = pool_address(pool_id, program_id)
+    return find_program_address([b'pool-delegates', bytes(pool)], program_id)[0]
+
+
 def claim_address(pool_id: int, nonce: int, program_id: Pubkey = PROGRAM_ID) -> Pubkey:
     """The claim record an unstake creates; `nonce` is the pool's nonce before the unstake."""
     return find_program_address(

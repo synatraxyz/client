@@ -41,7 +41,8 @@ describe('Public vs Admin Surface Separation', () => {
     expect(client.fulfill).toBeUndefined()
     expect(client.withdraw).toBeUndefined()
     expect(client.updateConfig).toBeUndefined()
-    expect(client.updatePoolRoles).toBeUndefined()
+    expect(client.updatePoolManager).toBeUndefined()
+    expect(client.setPoolDelegates).toBeUndefined()
     expect(RATE_SCALE).toBe(100_000)
   })
 
@@ -67,16 +68,19 @@ describe('Public vs Admin Surface Separation', () => {
     await expect(admin.buildUpdateConfigInstruction(signer, true, { signer })).rejects.toThrow(
       'idlTarget: "latest"'
     )
-    await expect(admin.buildUpdatePoolRolesInstruction(0, signer, null, { signer })).rejects.toThrow(
+    await expect(admin.buildUpdatePoolManagerInstruction(0, signer, { signer })).rejects.toThrow(
       'idlTarget: "latest"'
     )
+    await expect(
+      admin.buildSetPoolDelegatesInstruction(0, signer, null, { manager: signer })
+    ).rejects.toThrow('idlTarget: "latest"')
   })
 
   test('SynatraAdminClient builds unsigned instructions for all admin methods with zero private keys', async () => {
     const admin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
       idlTarget: 'latest',
     })
-    expect(admin.idl.instructions.length).toBe(13)
+    expect(admin.idl.instructions.length).toBe(14)
 
     const signer = Keypair.generate().publicKey
     const manager = Keypair.generate().publicKey
@@ -142,8 +146,18 @@ describe('Public vs Admin Surface Separation', () => {
     const cfgIx = await admin.buildUpdateConfigInstruction(signer, true, { signer })
     expect(cfgIx.programId.equals(admin.programPublicKey)).toBe(true)
 
-    const rolesIx = await admin.buildUpdatePoolRolesInstruction(0, manager, oracle, { signer })
-    expect(rolesIx.programId.equals(admin.programPublicKey)).toBe(true)
+    const mgrIx = await admin.buildUpdatePoolManagerInstruction(0, manager, { signer })
+    expect(mgrIx.programId.equals(admin.programPublicKey)).toBe(true)
+
+    const delIx = await admin.buildSetPoolDelegatesInstruction(0, manager, oracle, { manager })
+    expect(delIx.programId.equals(admin.programPublicKey)).toBe(true)
+
+    const delegatedWithdrawIx = await admin.buildWithdrawSolInstruction(0, 500_000, destination, {
+      manager,
+      poolDelegates: true,
+    })
+    expect(delegatedWithdrawIx.keys[delegatedWithdrawIx.keys.length - 1].isWritable).toBe(false)
+    expect(delegatedWithdrawIx.keys[delegatedWithdrawIx.keys.length - 1].isSigner).toBe(false)
   })
 
   test('public client builds unsigned stake/unstake instructions and composes Jupiter compute budget', async () => {
@@ -828,14 +842,14 @@ describe('Public vs Admin Surface Separation', () => {
     await expect(admin.buildUpdateConfigInstruction(PublicKey.default, null, { signer })).rejects.toThrow(
       /default public key/
     )
-    await expect(admin.buildUpdatePoolRolesInstruction(0, null, null, { signer })).rejects.toThrow(
-      /at least one/
-    )
     await expect(
-      admin.buildUpdatePoolRolesInstruction(0, PublicKey.default, null, { signer })
+      admin.buildUpdatePoolManagerInstruction(0, PublicKey.default, { signer })
     ).rejects.toThrow(/default public key/)
     await expect(
-      admin.buildUpdatePoolRolesInstruction(0, null, PublicKey.default, { signer })
+      admin.buildSetPoolDelegatesInstruction(0, PublicKey.default, null, { manager: signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildSetPoolDelegatesInstruction(0, null, PublicKey.default, { manager: signer })
     ).rejects.toThrow(/default public key/)
   })
 
@@ -1419,9 +1433,10 @@ describe('Public vs Admin Surface Separation', () => {
     expect(await admin.withdraw(0, 1_000, destination)).toBe('sig-admin-11')
     expect(await admin.withdraw(1, 1_000, destination)).toBe('sig-admin-12')
     expect(await admin.updateConfig(manager, true)).toBe('sig-admin-13')
-    expect(await admin.updatePoolRoles(0, manager, oracle)).toBe('sig-admin-14')
+    expect(await admin.updatePoolManager(0, manager)).toBe('sig-admin-14')
+    expect(await admin.setPoolDelegates(0, manager, oracle)).toBe('sig-admin-15')
 
-    expect(sentPayloads).toHaveLength(14)
+    expect(sentPayloads).toHaveLength(15)
     for (const tx of sentPayloads) {
       // Every signed admin tx includes priority fee + instruction and valid signature
       expect(tx.message.compiledInstructions.length).toBe(2)

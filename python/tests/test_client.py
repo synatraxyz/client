@@ -44,7 +44,7 @@ class IdlTest(unittest.TestCase):
 
         dev_idl = sc.resolve_idl(target='latest', surface='admin', program_id=VECTORS['devnetProgramId'])
         self.assertEqual(dev_idl['address'], VECTORS['devnetProgramId'])
-        self.assertEqual(len(dev_idl['instructions']), 13)
+        self.assertEqual(len(dev_idl['instructions']), 14)
 
         # Public top-level module must not expose admin mutators
         self.assertFalse(hasattr(sc, 'set_rates_instruction'))
@@ -368,9 +368,13 @@ class AdminInstructionTest(unittest.TestCase):
                 ix = sc_admin.update_config_instruction(
                     p['signer'], p['new_admin'], p['allow_public_pool_creation'], idl_target=target
                 )
-            elif name == 'update_pool_roles':
-                ix = sc_admin.update_pool_roles_instruction(
-                    p['signer'], p['pool_id'], p['new_manager'], p['new_oracle'], idl_target=target
+            elif name == 'update_pool_manager':
+                ix = sc_admin.update_pool_manager_instruction(
+                    p['signer'], p['pool_id'], p['new_manager'], idl_target=target
+                )
+            elif name == 'set_pool_delegates':
+                ix = sc_admin.set_pool_delegates_instruction(
+                    p['manager'], p['pool_id'], p['withdrawer'], p['oracle'], idl_target=target
                 )
             else:
                 self.fail(f'unhandled admin instruction {name}')
@@ -383,7 +387,9 @@ class AdminInstructionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc_admin.update_config_instruction(USER, USER, True, idl_target='deployed')
         with self.assertRaises(ValueError):
-            sc_admin.update_pool_roles_instruction(USER, 0, USER, None, idl_target='deployed')
+            sc_admin.update_pool_manager_instruction(USER, 0, USER, idl_target='deployed')
+        with self.assertRaises(ValueError):
+            sc_admin.set_pool_delegates_instruction(USER, 0, USER, None, idl_target='deployed')
 
     def test_rejects_zero_rates_replay_mismatches_and_invalid_roles(self):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
@@ -415,11 +421,11 @@ class AdminInstructionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sc_admin.update_config_instruction(USER, zero, None)
         with self.assertRaises(ValueError):
-            sc_admin.update_pool_roles_instruction(USER, 0, None, None)
+            sc_admin.update_pool_manager_instruction(USER, 0, zero)
         with self.assertRaises(ValueError):
-            sc_admin.update_pool_roles_instruction(USER, 0, zero, None)
+            sc_admin.set_pool_delegates_instruction(USER, 0, zero, None)
         with self.assertRaises(ValueError):
-            sc_admin.update_pool_roles_instruction(USER, 0, None, zero)
+            sc_admin.set_pool_delegates_instruction(USER, 0, None, zero)
 
     def test_fulfill_and_withdraw_dispatchers(self):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
@@ -504,10 +510,15 @@ class AdminInstructionTest(unittest.TestCase):
             self.assertEqual(ix_cfg.program_id, devnet)
             self.assertEqual(ix_cfg.accounts[1].pubkey, dev_global)
 
-            ix_roles = sc_admin.update_pool_roles_instruction(USER, 1, ysol, None, program_id=pid)
-            self.assertEqual(ix_roles.program_id, devnet)
-            self.assertEqual(ix_roles.accounts[1].pubkey, dev_global)
-            self.assertEqual(ix_roles.accounts[2].pubkey, dev_pool_1)
+            ix_mgr = sc_admin.update_pool_manager_instruction(USER, 1, ysol, program_id=pid)
+            self.assertEqual(ix_mgr.program_id, devnet)
+            self.assertEqual(ix_mgr.accounts[1].pubkey, dev_global)
+            self.assertEqual(ix_mgr.accounts[2].pubkey, dev_pool_1)
+
+            ix_del = sc_admin.set_pool_delegates_instruction(USER, 1, ysol, None, program_id=pid)
+            self.assertEqual(ix_del.program_id, devnet)
+            self.assertEqual(ix_del.accounts[1].pubkey, dev_pool_1)
+            self.assertEqual(ix_del.accounts[2].pubkey, sc.pool_delegates_address(1, devnet))
 
 
 class AccountAndMathTest(unittest.TestCase):

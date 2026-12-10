@@ -197,6 +197,9 @@ fn hot_path_allocation_budgets() {
     let (_, allocs) = measure(|| admin::update_config(&user, Some(admin_pk), Some(true)));
     assert_eq!(allocs, 2, "admin::update_config must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::update_pool_roles(&user, 0, Some(admin_pk), None));
-    assert_eq!(allocs, 2, "admin::update_pool_roles must be 2 allocs");
+    let (_, allocs) = measure(|| admin::update_pool_manager(&user, 0, &admin_pk));
+    assert_eq!(allocs, 2, "admin::update_pool_manager must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::set_pool_delegates(&user, 0, Some(admin_pk), None));
+    assert_eq!(allocs, 2, "admin::set_pool_delegates must be 2 allocs");
 }

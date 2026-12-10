@@ -100,6 +100,7 @@ export declare function resolveIdl(opts?: ResolveIdlOptions): Record<string, unk
 export declare function getPda(programId: PublicKey | string, seed: string): PublicKey;
 export declare function getGlobalPda(programId: PublicKey | string): PublicKey;
 export declare function getPoolPda(programId: PublicKey | string, poolId: U64Input): PublicKey;
+export declare function getPoolDelegatesPda(programId: PublicKey | string, poolId: U64Input): PublicKey;
 export declare function getClaimRecordPda(programId: PublicKey | string, poolId: U64Input, nonce: U64Input): PublicKey;
 export declare function getAta(owner: PublicKey | string, mint: PublicKey | string): PublicKey;
 

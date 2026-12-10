@@ -96,6 +96,10 @@ export const buildVectors = async () => {
   const pool0 = pda('pool-0')[0]
   const pool1 = pda('pool-1')[0]
   const pool2 = pda('pool-2')[0]
+  const poolDelegates0 = PublicKey.findProgramAddressSync(
+    [Buffer.from('pool-delegates'), pool0.toBuffer()],
+    PROGRAM_ID
+  )[0]
   const claim0_4 = pda('claim-0-4')[0]
   const claim1_42 = pda('claim-1-42')[0]
   const amount = '1000000000'
@@ -422,23 +426,65 @@ export const buildVectors = async () => {
         },
         {
           target,
-          name: 'update_pool_roles',
-          variant: 'oracle_only',
+          name: 'update_pool_manager',
+          variant: 'replace_manager',
           params: {
             signer: USER.toBase58(),
             pool_id: 0,
-            new_manager: null,
-            new_oracle: ORACLE.toBase58(),
+            new_manager: MANAGER.toBase58(),
           },
-          keys: buildKeysFromIdl(idl, 'update_pool_roles', {
+          keys: buildKeysFromIdl(idl, 'update_pool_manager', {
             signer: USER,
             global: globalPda,
             pool: pool0,
           }),
           data: coder
-            .encode('update_pool_roles', {
-              new_manager: null,
-              new_oracle: ORACLE,
+            .encode('update_pool_manager', {
+              new_manager: MANAGER,
+            })
+            .toString('hex'),
+        },
+        {
+          target,
+          name: 'set_pool_delegates',
+          variant: 'both_some',
+          params: {
+            manager: MANAGER.toBase58(),
+            pool_id: 0,
+            withdrawer: USER.toBase58(),
+            oracle: ORACLE.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'set_pool_delegates', {
+            manager: MANAGER,
+            pool: pool0,
+            pool_delegates: poolDelegates0,
+          }),
+          data: coder
+            .encode('set_pool_delegates', {
+              withdrawer: USER,
+              oracle: ORACLE,
+            })
+            .toString('hex'),
+        },
+        {
+          target,
+          name: 'set_pool_delegates',
+          variant: 'clear_all',
+          params: {
+            manager: MANAGER.toBase58(),
+            pool_id: 0,
+            withdrawer: null,
+            oracle: null,
+          },
+          keys: buildKeysFromIdl(idl, 'set_pool_delegates', {
+            manager: MANAGER,
+            pool: pool0,
+            pool_delegates: poolDelegates0,
+          }),
+          data: coder
+            .encode('set_pool_delegates', {
+              withdrawer: null,
+              oracle: null,
             })
             .toString('hex'),
         }

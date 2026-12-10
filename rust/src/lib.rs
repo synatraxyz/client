@@ -6,7 +6,7 @@
 //!
 //! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders (`initialize`,
 //! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, and `latest`-only
-//! `update_config` / `update_pool_roles`).
+//! `update_config` / `update_pool_manager` / `set_pool_delegates`).
 //!
 //! Everything comes from the canonical cluster-agnostic IDL pipeline
 //! (`idl/{deployed,deployed-public,latest,latest-public}.json`): discriminators, account order
@@ -502,6 +502,19 @@ pub fn pool_address(pool_id: u64) -> Pubkey {
     pool_address_for(&PROGRAM_ID, pool_id)
 }
 
+/// Derive the `PoolDelegates` companion PDA (`["pool-delegates", pool_pubkey]`) for a given `program`.
+#[must_use]
+pub fn pool_delegates_address_for(program: &Pubkey, pool_id: u64) -> Pubkey {
+    let pool = pool_address_for(program, pool_id);
+    must_find_pda(&[b"pool-delegates", &pool.0], program)
+}
+
+/// Derive the `PoolDelegates` companion PDA for [`program_id()`].
+#[must_use]
+pub fn pool_delegates_address(pool_id: u64) -> Pubkey {
+    pool_delegates_address_for(&PROGRAM_ID, pool_id)
+}
+
 /// The claim record an unstake creates; `nonce` is the pool's nonce before the unstake.
 #[must_use]
 pub fn claim_address_for(program: &Pubkey, pool_id: u64, nonce: u64) -> Pubkey {
@@ -804,6 +817,7 @@ pub fn unstake_with_config(
             meta(*receipt_mint, false, true),
             meta(user_receipt_ata, false, true),
             meta(claim_record, false, true),
+            meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
             meta(TOKEN_PROGRAM_ID, false, false),
             meta(SYSTEM_PROGRAM_ID, false, false),
         ],
