@@ -122,7 +122,9 @@ pub fn create_pool_with_config(
         return Err(Error::ZeroRate);
     }
     reject_default_pubkey(&params.manager, "manager")?;
-    reject_default_pubkey(&params.oracle, "oracle")?;
+    if config.idl_target == IdlTarget::Deployed {
+        reject_default_pubkey(&params.oracle, "oracle")?;
+    }
     reject_default_pubkey(&params.stake_token, "stake_token")?;
     reject_default_pubkey(&params.receipt_token, "receipt_token")?;
     let accounts = vec![
@@ -137,10 +139,16 @@ pub fn create_pool_with_config(
         meta(TOKEN_PROGRAM_ID, false, false),
         meta(SYSTEM_PROGRAM_ID, false, false),
     ];
-    let mut data = Vec::with_capacity(136);
+    let capacity = match config.idl_target {
+        IdlTarget::Deployed => 136,
+        IdlTarget::Latest => 104,
+    };
+    let mut data = Vec::with_capacity(capacity);
     data.extend_from_slice(&CREATE_POOL_DISC);
     data.extend_from_slice(&params.manager.0);
-    data.extend_from_slice(&params.oracle.0);
+    if config.idl_target == IdlTarget::Deployed {
+        data.extend_from_slice(&params.oracle.0);
+    }
     data.extend_from_slice(&params.stake_token.0);
     data.extend_from_slice(&params.stake_rate.to_le_bytes());
     data.extend_from_slice(&params.unstake_rate.to_le_bytes());
@@ -177,9 +185,54 @@ pub fn set_rates_with_config(
     if stake_rate == 0 || unstake_rate == 0 {
         return Err(Error::ZeroRate);
     }
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let accounts = match config.idl_target {
+        IdlTarget::Deployed => vec![meta(*signer, true, false), meta(pool, false, true)],
+        IdlTarget::Latest => vec![
+            meta(*signer, true, false),
+            meta(pool, false, true),
+            meta(config.program_id, false, false),
+        ],
+    };
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&SET_RATES_DISC);
+    data.extend_from_slice(&stake_rate.to_le_bytes());
+    data.extend_from_slice(&unstake_rate.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `set_rates` instruction with the pool's `PoolDelegates` PDA (`IdlTarget::Latest` only).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`] or [`Error::ZeroRate`]
+/// if either rate is zero.
+pub fn set_rates_delegated_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    stake_rate: u64,
+    unstake_rate: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    if config.idl_target == IdlTarget::Deployed {
+        return Err(Error::UnsupportedInstruction {
+            name: "set_rates(pool_delegates)".to_owned(),
+            target: IdlTarget::Deployed,
+        });
+    }
+    if stake_rate == 0 || unstake_rate == 0 {
+        return Err(Error::ZeroRate);
+    }
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let delegates = pool_delegates_address_for(&config.program_id, pool_id);
     let accounts = vec![
         meta(*signer, true, false),
-        meta(pool_address_for(&config.program_id, pool_id), false, true),
+        meta(pool, false, true),
+        meta(delegates, false, true),
     ];
     let mut data = Vec::with_capacity(24);
     data.extend_from_slice(&SET_RATES_DISC);
@@ -447,6 +500,7 @@ pub fn withdraw_sol_with_config(
             meta(*manager, true, false),
             meta(pool, false, true),
             meta(*destination, false, true),
+            meta(config.program_id, false, false),
         ],
     };
     let mut data = Vec::with_capacity(16);
@@ -502,7 +556,8 @@ pub fn withdraw_token_with_config(
     reject_default_pubkey(destination, "destination")?;
     let pool = pool_address_for(&config.program_id, pool_id);
     let deployed = matches!(config.idl_target, IdlTarget::Deployed);
-    let accounts = vec![
+    let mut accounts = Vec::with_capacity(if deployed { 9 } else { 10 });
+    accounts.extend_from_slice(&[
         meta(*manager, true, true),
         meta(pool, false, false),
         meta(*token_mint, false, deployed),
@@ -516,7 +571,10 @@ pub fn withdraw_token_with_config(
         meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
         meta(TOKEN_PROGRAM_ID, false, false),
         meta(SYSTEM_PROGRAM_ID, false, false),
-    ];
+    ]);
+    if !deployed {
+        accounts.push(meta(config.program_id, false, false));
+    }
     let mut data = Vec::with_capacity(16);
     data.extend_from_slice(&WITHDRAW_TOKEN_DISC);
     data.extend_from_slice(&amount.to_le_bytes());

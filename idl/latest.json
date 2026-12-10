@@ -66,10 +66,6 @@
           "type": "pubkey"
         },
         {
-          "name": "oracle",
-          "type": "pubkey"
-        },
-        {
           "name": "stake_token",
           "type": "pubkey"
         },
@@ -506,6 +502,11 @@
         {
           "name": "pool",
           "writable": true
+        },
+        {
+          "name": "pool_delegates",
+          "writable": true,
+          "optional": true
         }
       ],
       "args": [
@@ -1283,9 +1284,9 @@
       ],
       "accounts": [
         {
-          "name": "manager",
+          "name": "signer",
           "docs": [
-            "Pool manager (0 remaining accounts) or delegated withdrawer (`remaining_accounts[0]` = `PoolDelegates` PDA)."
+            "Pool manager or delegated withdrawer (`pool_delegates.withdrawer`)."
           ],
           "signer": true
         },
@@ -1296,6 +1297,10 @@
         {
           "name": "destination",
           "writable": true
+        },
+        {
+          "name": "pool_delegates",
+          "optional": true
         }
       ],
       "args": [
@@ -1319,9 +1324,9 @@
       ],
       "accounts": [
         {
-          "name": "manager",
+          "name": "signer",
           "docs": [
-            "Pool manager (0 remaining accounts) or delegated withdrawer (`remaining_accounts[0]` = `PoolDelegates` PDA)."
+            "Pool manager or delegated withdrawer (`pool_delegates.withdrawer`)."
           ],
           "writable": true,
           "signer": true
@@ -1526,6 +1531,10 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "pool_delegates",
+          "optional": true
         }
       ],
       "args": [
@@ -1641,6 +1650,19 @@
         157,
         81,
         120
+      ]
+    },
+    {
+      "name": "PoolWithdrawn",
+      "discriminator": [
+        23,
+        62,
+        221,
+        23,
+        53,
+        222,
+        69,
+        207
       ]
     },
     {
@@ -1900,7 +1922,11 @@
       "docs": [
         "Optional per-pool companion PDA (`seeds = [b\"pool-delegates\", pool.key().as_ref()]`)",
         "separating automated `withdrawer` and `oracle` delegates from the manually controlled",
-        "`Pool.manager` without altering `Pool`'s 176-byte layout or existing instruction signatures."
+        "`Pool.manager` without altering `Pool`'s 176-byte layout.",
+        "",
+        "`manager` records the `Pool.manager` that authorized these delegates; any",
+        "`update_pool_manager` rotation atomically invalidates prior delegates until the new",
+        "manager calls `set_pool_delegates`."
       ],
       "type": {
         "kind": "struct",
@@ -1908,6 +1934,26 @@
           {
             "name": "pool",
             "type": "pubkey"
+          },
+          {
+            "name": "manager",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "oracle_window_start_ts",
+            "type": "i64"
+          },
+          {
+            "name": "oracle_window_stake_rate",
+            "type": "u64"
+          },
+          {
+            "name": "oracle_window_unstake_rate",
+            "type": "u64"
           },
           {
             "name": "withdrawer",
@@ -1922,15 +1968,11 @@
             }
           },
           {
-            "name": "bump",
-            "type": "u8"
-          },
-          {
             "name": "reserved",
             "type": {
               "array": [
                 "u8",
-                128
+                72
               ]
             }
           }
@@ -1989,6 +2031,38 @@
           {
             "name": "new_manager",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolWithdrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "destination",
+            "type": "pubkey"
+          },
+          {
+            "name": "token",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "is_delegate",
+            "type": "bool"
           }
         ]
       }

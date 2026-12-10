@@ -313,21 +313,22 @@ def _build_instruction(
             f'Instruction "{name}" is not available on IDL target "{idl_target}" (surface "{surface}"). '
             'Pass idl_target="latest" to target undeployed main instructions.'
         )
-    metas = [
-        AccountMeta(
-            Pubkey(a['address']) if 'address' in a else _as_pubkey(accounts[a['name']]),
-            bool(a.get('signer')),
-            bool(a.get('writable')),
-        )
-        for a in ix['accounts']
-    ]
+    resolved_program_id = _as_pubkey(program_id)
+    metas = []
+    for a in ix['accounts']:
+        if 'address' in a:
+            metas.append(AccountMeta(Pubkey(a['address']), bool(a.get('signer')), bool(a.get('writable'))))
+        elif a.get('optional') and accounts.get(a['name']) is None:
+            metas.append(AccountMeta(resolved_program_id, False, False))
+        else:
+            metas.append(AccountMeta(_as_pubkey(accounts[a['name']]), bool(a.get('signer')), bool(a.get('writable'))))
     data = bytearray(ix['discriminator'])
     for arg in ix['args']:
         arg_name = arg['name']
         if arg_name not in args:
             raise ValueError(f'missing argument {arg_name!r} for instruction {name!r}')
         data.extend(_encode_arg(arg['type'], args[arg_name]))
-    return Instruction(_as_pubkey(program_id), metas, bytes(data))
+    return Instruction(resolved_program_id, metas, bytes(data))
 
 
 def stake_sol_instruction(

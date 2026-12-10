@@ -235,7 +235,27 @@ export class SynatraAdminClient extends SynatraCore {
     const parsedReceiptMaxSupply = parseNonNegativeU64(receiptMaxSupply, 'receiptMaxSupply')
     const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
     const poolPublicKey = this._getPoolPublicKey(resolvedPoolId)
-
+    const isLatest = this.idlTarget === 'latest'
+    const accounts = {
+      signer,
+      global: this.globalPublicKey,
+      pool: poolPublicKey,
+      receiptToken: asPublicKey(receiptToken, 'receiptToken'),
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    }
+    if (isLatest) {
+      return this._requireMethod('createPool')(
+        asPublicKey(manager, 'manager'),
+        asPublicKey(stakeToken, 'stakeToken'),
+        this._toBn(parsedStakeRate),
+        this._toBn(parsedUnstakeRate),
+        this._toBn(parsedReceiptMaxSupply),
+        this._toBn(parsedNonce)
+      )
+        .accounts(accounts)
+        .instruction()
+    }
     return this._requireMethod('createPool')(
       asPublicKey(manager, 'manager'),
       asPublicKey(oracle, 'oracle'),
@@ -245,14 +265,7 @@ export class SynatraAdminClient extends SynatraCore {
       this._toBn(parsedReceiptMaxSupply),
       this._toBn(parsedNonce)
     )
-      .accounts({
-        signer,
-        global: this.globalPublicKey,
-        pool: poolPublicKey,
-        receiptToken: asPublicKey(receiptToken, 'receiptToken'),
-        tokenProgram: TOKEN_PROGRAM_ID,
-        systemProgram: SystemProgram.programId,
-      })
+      .accounts(accounts)
       .instruction()
   }
 
@@ -262,16 +275,14 @@ export class SynatraAdminClient extends SynatraCore {
     return this._sendInstruction(ix, ctx)
   }
 
-  _resolvePoolDelegatesRemainingAccounts(poolId, opts = {}) {
+  _resolvePoolDelegatesAccount(poolId, opts = {}) {
     const value = opts?.poolDelegates
     if (value === undefined || value === null || value === false) {
-      return []
+      return null
     }
-    const pubkey =
-      value === true
-        ? this._getPoolDelegatesPublicKey(poolId)
-        : asPublicKey(value, 'poolDelegates')
-    return [{ pubkey, isSigner: false, isWritable: false }]
+    return value === true
+      ? this._getPoolDelegatesPublicKey(poolId)
+      : asPublicKey(value, 'poolDelegates')
   }
 
   async buildSetRatesInstruction(poolId, stakeRate, unstakeRate, opts = {}) {
@@ -281,15 +292,23 @@ export class SynatraAdminClient extends SynatraCore {
     const parsedStakeRate = parsePositiveU64(stakeRate, 'stakeRate')
     const parsedUnstakeRate = parsePositiveU64(unstakeRate, 'unstakeRate')
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    const remaining = this._resolvePoolDelegatesRemainingAccounts(poolId, opts)
-    const builder = this._requireMethod('setRates')(
+    const accounts =
+      this.idlTarget === 'latest'
+        ? {
+            signer,
+            pool: poolPublicKey,
+            poolDelegates: this._resolvePoolDelegatesAccount(poolId, opts),
+          }
+        : {
+            signer,
+            pool: poolPublicKey,
+          }
+    return this._requireMethod('setRates')(
       this._toBn(parsedStakeRate),
       this._toBn(parsedUnstakeRate)
-    ).accounts({
-      signer,
-      pool: poolPublicKey,
-    })
-    return (remaining.length > 0 ? builder.remainingAccounts(remaining) : builder).instruction()
+    )
+      .accounts(accounts)
+      .instruction()
   }
 
   async setRates(poolId, stakeRate, unstakeRate) {
@@ -424,15 +443,24 @@ export class SynatraAdminClient extends SynatraCore {
   async buildWithdrawSolInstruction(poolId, amount, destination, opts = {}) {
     this._validatePoolId(poolId)
     const parsedAmount = parsePositiveU64(amount, 'amount')
-    const manager = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
-    const remaining = this._resolvePoolDelegatesRemainingAccounts(poolId, opts)
-    const builder = this._requireMethod('withdrawSol')(this._toBn(parsedAmount)).accounts({
-      manager,
-      pool: this._getPoolPublicKey(poolId),
-      destination: asPublicKey(destination, 'destination'),
-      systemProgram: SystemProgram.programId,
-    })
-    return (remaining.length > 0 ? builder.remainingAccounts(remaining) : builder).instruction()
+    const signer = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
+    const accounts =
+      this.idlTarget === 'latest'
+        ? {
+            signer,
+            pool: this._getPoolPublicKey(poolId),
+            destination: asPublicKey(destination, 'destination'),
+            poolDelegates: this._resolvePoolDelegatesAccount(poolId, opts),
+          }
+        : {
+            manager: signer,
+            pool: this._getPoolPublicKey(poolId),
+            destination: asPublicKey(destination, 'destination'),
+            systemProgram: SystemProgram.programId,
+          }
+    return this._requireMethod('withdrawSol')(this._toBn(parsedAmount))
+      .accounts(accounts)
+      .instruction()
   }
 
   async withdrawSol(poolId, amount, destination) {
@@ -446,13 +474,11 @@ export class SynatraAdminClient extends SynatraCore {
   async buildWithdrawTokenInstruction(poolId, amount, tokenMint, destination, opts = {}) {
     this._validatePoolId(poolId)
     const parsedAmount = parsePositiveU64(amount, 'amount')
-    const manager = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
+    const signer = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const tokenPublicKey = asPublicKey(tokenMint, 'tokenMint')
     const destinationPublicKey = asPublicKey(destination, 'destination')
-    const remaining = this._resolvePoolDelegatesRemainingAccounts(poolId, opts)
-    const builder = this._requireMethod('withdrawToken')(this._toBn(parsedAmount)).accounts({
-      manager,
+    const commonAccounts = {
       pool: poolPublicKey,
       token: tokenPublicKey,
       destination: destinationPublicKey,
@@ -461,8 +487,21 @@ export class SynatraAdminClient extends SynatraCore {
       associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
-    })
-    return (remaining.length > 0 ? builder.remainingAccounts(remaining) : builder).instruction()
+    }
+    const accounts =
+      this.idlTarget === 'latest'
+        ? {
+            signer,
+            ...commonAccounts,
+            poolDelegates: this._resolvePoolDelegatesAccount(poolId, opts),
+          }
+        : {
+            manager: signer,
+            ...commonAccounts,
+          }
+    return this._requireMethod('withdrawToken')(this._toBn(parsedAmount))
+      .accounts(accounts)
+      .instruction()
   }
 
   async withdrawToken(poolId, amount, tokenMint, destination) {

@@ -55,7 +55,13 @@ function buildKeysFromIdl(idl, ixName, map) {
   const ix = idl.instructions.find((i) => i.name === ixName)
   if (!ix) throw new Error(`Missing instruction ${ixName} in IDL`)
   return ix.accounts.map((a) => {
-    const pubkey = a.address ? new PublicKey(a.address) : map[a.name]
+    if (a.address) {
+      return meta(new PublicKey(a.address), Boolean(a.signer), Boolean(a.writable))
+    }
+    if (a.optional && (map[a.name] === null || map[a.name] === undefined)) {
+      return meta(PROGRAM_ID, false, false)
+    }
+    const pubkey = map[a.name]
     if (!pubkey) throw new Error(`Missing account ${a.name} for ${ixName}`)
     return meta(pubkey, Boolean(a.signer), Boolean(a.writable))
   })
@@ -244,15 +250,27 @@ export const buildVectors = async () => {
           receipt_token: RECEIPTS[1],
         }),
         data: coder
-          .encode('create_pool', {
-            manager: MANAGER,
-            oracle: ORACLE,
-            stake_token: USDC,
-            stake_rate: new BN(100_000),
-            unstake_rate: new BN(100_000),
-            receipt_max_supply: new BN('1000000000000'),
-            nonce: new BN(0),
-          })
+          .encode(
+            'create_pool',
+            target === 'latest'
+              ? {
+                  manager: MANAGER,
+                  stake_token: USDC,
+                  stake_rate: new BN(100_000),
+                  unstake_rate: new BN(100_000),
+                  receipt_max_supply: new BN('1000000000000'),
+                  nonce: new BN(0),
+                }
+              : {
+                  manager: MANAGER,
+                  oracle: ORACLE,
+                  stake_token: USDC,
+                  stake_rate: new BN(100_000),
+                  unstake_rate: new BN(100_000),
+                  receipt_max_supply: new BN('1000000000000'),
+                  nonce: new BN(0),
+                }
+          )
           .toString('hex'),
       },
       {
@@ -332,8 +350,10 @@ export const buildVectors = async () => {
         },
         keys: buildKeysFromIdl(idl, 'withdraw_sol', {
           manager: MANAGER,
+          signer: MANAGER,
           pool: pool0,
           destination: DESTINATION,
+          pool_delegates: null,
         }),
         data: coder.encode('withdraw_sol', { amount: new BN(500_000_000) }).toString('hex'),
       },
@@ -349,11 +369,13 @@ export const buildVectors = async () => {
           },
           keys: buildKeysFromIdl(idl, 'withdraw_token', {
             manager: MANAGER,
+            signer: MANAGER,
             pool: pool1,
             token: USDC,
             destination: DESTINATION,
             pool_ata: ata(pool1, USDC),
             destination_ata: ata(DESTINATION, USDC),
+            pool_delegates: null,
           }),
           data: coder.encode('withdraw_token', { amount: new BN(250_000_000) }).toString('hex'),
         },
@@ -381,8 +403,10 @@ export const buildVectors = async () => {
           },
           keys: buildKeysFromIdl(idl, 'withdraw_sol', {
             manager: MANAGER,
+            signer: MANAGER,
             pool: pool0,
             destination: DESTINATION,
+            pool_delegates: null,
           }),
           data: coder.encode('withdraw_sol', { amount: new BN('9007199254740993') }).toString('hex'),
         },

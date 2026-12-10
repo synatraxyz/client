@@ -66,7 +66,7 @@ def create_pool_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
     manager: Union[Pubkey, str],
-    oracle: Union[Pubkey, str],
+    oracle: Optional[Union[Pubkey, str]],
     stake_token: Union[Pubkey, str],
     receipt_token: Union[Pubkey, str],
     stake_rate: int,
@@ -78,6 +78,18 @@ def create_pool_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `create_pool` instruction."""
+    args = {
+        'manager': _as_pubkey(manager),
+        'stake_token': _as_pubkey(stake_token),
+        'stake_rate': _amount(stake_rate),
+        'unstake_rate': _amount(unstake_rate),
+        'receipt_max_supply': _uint(receipt_max_supply),
+        'nonce': _uint(nonce),
+    }
+    if idl_target == 'deployed':
+        if oracle is None:
+            raise ValueError('oracle is required for deployed create_pool')
+        args['oracle'] = _as_pubkey(oracle)
     return _build_instruction(
         'create_pool',
         {
@@ -86,39 +98,23 @@ def create_pool_instruction(
             'pool': pool_address(pool_id, program_id),
             'receipt_token': _as_pubkey(receipt_token),
         },
-        {
-            'manager': _as_pubkey(manager),
-            'oracle': _as_pubkey(oracle),
-            'stake_token': _as_pubkey(stake_token),
-            'stake_rate': _amount(stake_rate),
-            'unstake_rate': _amount(unstake_rate),
-            'receipt_max_supply': _uint(receipt_max_supply),
-            'nonce': _uint(nonce),
-        },
+        args,
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
 
 
-def _with_pool_delegates(
-    ix: Instruction,
+def _resolve_pool_delegates(
     pool_id: int,
     pool_delegates: Optional[Union[Pubkey, str, bool]],
     program_id: Pubkey,
-) -> Instruction:
+) -> Optional[Pubkey]:
     if pool_delegates is None or pool_delegates is False:
-        return ix
-    pda = (
-        pool_delegates_address(pool_id, program_id)
-        if pool_delegates is True
-        else _as_pubkey(pool_delegates)
-    )
-    return Instruction(
-        ix.program_id,
-        [*ix.accounts, AccountMeta(pda, False, False)],
-        ix.data,
-    )
+        return None
+    if pool_delegates is True:
+        return pool_delegates_address(pool_id, program_id)
+    return _as_pubkey(pool_delegates)
 
 
 def set_rates_instruction(
@@ -132,11 +128,12 @@ def set_rates_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `set_rates` instruction."""
-    ix = _build_instruction(
+    return _build_instruction(
         'set_rates',
         {
             'signer': _as_pubkey(signer),
             'pool': pool_address(pool_id, program_id),
+            'pool_delegates': _resolve_pool_delegates(pool_id, pool_delegates, program_id),
         },
         {
             'stake_rate': _amount(stake_rate),
@@ -146,7 +143,6 @@ def set_rates_instruction(
         surface='admin',
         program_id=program_id,
     )
-    return _with_pool_delegates(ix, pool_id, pool_delegates, program_id)
 
 
 def update_limit_instruction(
@@ -273,19 +269,21 @@ def withdraw_sol_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `withdraw_sol` instruction."""
-    ix = _build_instruction(
+    signer_key = _as_pubkey(manager)
+    return _build_instruction(
         'withdraw_sol',
         {
-            'manager': _as_pubkey(manager),
+            'manager': signer_key,
+            'signer': signer_key,
             'pool': pool_address(pool_id, program_id),
             'destination': _as_pubkey(destination),
+            'pool_delegates': _resolve_pool_delegates(pool_id, pool_delegates, program_id),
         },
         {'amount': _amount(amount)},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
-    return _with_pool_delegates(ix, pool_id, pool_delegates, program_id)
 
 
 def withdraw_token_instruction(
@@ -300,25 +298,27 @@ def withdraw_token_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `withdraw_token` instruction."""
+    signer_key = _as_pubkey(manager)
     pool = pool_address(pool_id, program_id)
     token = _as_pubkey(token_mint)
     dest = _as_pubkey(destination)
-    ix = _build_instruction(
+    return _build_instruction(
         'withdraw_token',
         {
-            'manager': _as_pubkey(manager),
+            'manager': signer_key,
+            'signer': signer_key,
             'pool': pool,
             'token': token,
             'destination': dest,
             'pool_ata': get_associated_token_address(pool, token),
             'destination_ata': get_associated_token_address(dest, token),
+            'pool_delegates': _resolve_pool_delegates(pool_id, pool_delegates, program_id),
         },
         {'amount': _amount(amount)},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
-    return _with_pool_delegates(ix, pool_id, pool_delegates, program_id)
 
 
 def withdraw_instruction(

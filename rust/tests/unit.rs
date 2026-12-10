@@ -117,9 +117,15 @@ fn assert_matches_idl_spec(ix: &Instruction, spec: &Value, expected_program: Pub
             spec["name"],
             want["name"]
         );
+        let is_optional_none =
+            want["optional"].as_bool().unwrap_or(false) && actual.pubkey == expected_program;
         assert_eq!(
             actual.is_writable,
-            want["writable"].as_bool().unwrap_or(false),
+            if is_optional_none {
+                false
+            } else {
+                want["writable"].as_bool().unwrap_or(false)
+            },
             "{}.{}",
             spec["name"],
             want["name"]

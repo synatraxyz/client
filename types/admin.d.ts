@@ -69,7 +69,8 @@ export interface DelegateOptions {
 export interface CreatePoolParams {
   poolId?: U64Input;
   manager: PublicKey | string;
-  oracle: PublicKey | string;
+  /** Required on `deployed` IDL target; omitted/ignored on `latest` target. */
+  oracle?: PublicKey | string;
   stakeToken: PublicKey | string;
   receiptToken: PublicKey | string;
   stakeRate: U64Input;
