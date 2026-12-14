@@ -116,6 +116,15 @@ async function checkConsumer(
   const asPublicClient: SynatraClient = admin;
   void asPublicClient;
 
+  const bytes = new Uint8Array(0);
+  const allowPublic: boolean = admin.decodeGlobalAccount(bytes).allowPublicPoolCreation;
+  const decodedPool: PoolAccount = admin.decodePoolAccount(bytes);
+  const claimAmount: U64 = admin.decodeClaimRecordAccount(bytes).receiptAmount;
+  // @ts-expect-error Raw account bytes are required, not encoded text.
+  admin.decodePoolAccount('unparsed');
+  // @ts-expect-error The public client does not expose admin decoders.
+  client.decodeGlobalAccount(bytes);
+
   const stakeOnly = { stakeToken: pk };
   const claimRecord = { claimer: pk };
   await admin.buildFulfillInstruction(0, 1, { signer: pk, pool: stakeOnly, claimRecord });

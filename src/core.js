@@ -420,6 +420,28 @@ export function asPublicKey(value, label = 'publicKey') {
   throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
 }
 
+export function normalizePoolAccount(raw) {
+  return {
+    ...raw,
+    id: toExactU64(raw.id),
+    stakeRate: toExactU64(raw.stakeRate),
+    unstakeRate: toExactU64(raw.unstakeRate),
+    receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
+    nonce: toExactU64(raw.nonce),
+  }
+}
+
+export function normalizeClaimRecordAccount(record) {
+  return {
+    poolId: toExactU64(record.poolId),
+    claimer: record.claimer,
+    nonce: toExactU64(record.nonce),
+    receiptAmount: toExactU64(record.receiptAmount),
+    unstakeRate: toExactU64(record.unstakeRate),
+    fulfilled: record.fulfilled,
+  }
+}
+
 export class SynatraCore {
   /**
    * @param {string} rpcUrl
@@ -650,14 +672,7 @@ export class SynatraCore {
     try {
       const raw = await this.program.account.pool.fetch(poolPublicKey)
       if (!raw) return null
-      return {
-        ...raw,
-        id: toExactU64(raw.id),
-        stakeRate: toExactU64(raw.stakeRate),
-        unstakeRate: toExactU64(raw.unstakeRate),
-        receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
-        nonce: toExactU64(raw.nonce),
-      }
+      return normalizePoolAccount(raw)
     } catch (err) {
       if (isMissingAccountError(err)) {
         if (this.enableLogging) {
@@ -681,14 +696,7 @@ export class SynatraCore {
     try {
       const record = await this.program.account.claimRecord.fetch(claimRecordPublicKey)
       if (!record) return null
-      return {
-        poolId: toExactU64(record.poolId),
-        claimer: record.claimer,
-        nonce: toExactU64(record.nonce),
-        receiptAmount: toExactU64(record.receiptAmount),
-        unstakeRate: toExactU64(record.unstakeRate),
-        fulfilled: record.fulfilled,
-      }
+      return normalizeClaimRecordAccount(record)
     } catch (err) {
       if (isMissingAccountError(err)) {
         if (this.enableLogging) {

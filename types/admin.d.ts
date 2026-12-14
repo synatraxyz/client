@@ -91,6 +91,11 @@ export declare class SynatraAdminClient extends SynatraClient {
     options?: SynatraClientOptions | string
   );
 
+  /** Decode account bytes with the configured IDL, without fetching or verifying the account owner. */
+  decodeGlobalAccount(data: Uint8Array): GlobalAccount & { allowPublicPoolCreation: boolean };
+  decodePoolAccount(data: Uint8Array): PoolAccount;
+  decodeClaimRecordAccount(data: Uint8Array): ClaimRecordAccount;
+
   getGlobal(): Promise<GlobalAccount>;
   getPoolBalance(poolId: U64Input): Promise<U64>;
   getWithdrawableSol(poolId: U64Input): Promise<U64>;
