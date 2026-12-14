@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer'
 import { ADMIN_IDLS } from './src/idls-admin.js'
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -17,6 +18,8 @@ import {
   getPda,
   getPoolPda,
   isMissingTokenAccountError,
+  normalizeClaimRecordAccount,
+  normalizePoolAccount,
   parseNonNegativeU64,
   parsePositiveU64,
   previewStake,
@@ -40,6 +43,23 @@ export {
   previewStake,
   previewUnstake,
   toExactU64,
+}
+
+// Anchor verifies the discriminator, but can accept a partial trailing u64.
+// Require the full IDL layout and expose only this view, including for slices of larger buffers.
+function decodeAccount(coder, name, data) {
+  if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
+    throw new TypeError('Expected Uint8Array account data')
+  }
+  const size = coder.size(name)
+  if (data.byteLength < size) {
+    throw new RangeError(`${name} account requires at least ${size} bytes, got ${data.byteLength}`)
+  }
+  return coder.decode(name, Buffer.from(data.buffer, data.byteOffset, size))
+}
+
+function normalizeGlobalAccount(global) {
+  return { ...global, count: toExactU64(global.count) }
 }
 
 /**
@@ -81,15 +101,23 @@ export class SynatraAdminClient extends SynatraCore {
     return fn
   }
 
+  decodeGlobalAccount(data) {
+    return normalizeGlobalAccount(decodeAccount(this.program.coder.accounts, 'global', data))
+  }
+
+  decodePoolAccount(data) {
+    return normalizePoolAccount(decodeAccount(this.program.coder.accounts, 'pool', data))
+  }
+
+  decodeClaimRecordAccount(data) {
+    return normalizeClaimRecordAccount(decodeAccount(this.program.coder.accounts, 'claimRecord', data))
+  }
+
   /**
    * @returns {Promise<Object>}
    */
   async getGlobal() {
-    const global = await this.program.account.global.fetch(this.globalPublicKey)
-    return {
-      ...global,
-      count: toExactU64(global.count),
-    }
+    return normalizeGlobalAccount(await this.program.account.global.fetch(this.globalPublicKey))
   }
 
   /**

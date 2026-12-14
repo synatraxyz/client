@@ -6,8 +6,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Keypair, PublicKey } from '@solana/web3.js'
-import { SynatraClient, getAta, previewStake, previewUnstake, toExactU64 } from '../SynatraClient.js'
-import { SynatraAdminClient } from '../admin.js'
+import { SynatraClient, getAta, previewStake, previewUnstake } from '../SynatraClient.js'
+import { SOLANA_TOKEN_ADDRESS, SynatraAdminClient } from '../admin.js'
 import { syncIdls } from '../scripts/sync-idls.mjs'
 import { buildVectors } from './vectors.js'
 
@@ -178,6 +178,29 @@ describe('cross-language vectors', () => {
     }
   })
 
+  test('minimal and complete pools produce identical unsigned fulfill and withdrawal instructions', async () => {
+    const { user, manager, payer, receiptMints, atas } = read('./vectors.json')
+    const admin = new SynatraAdminClient('https://offline.invalid')
+    for (const stakeToken of [SOLANA_TOKEN_ADDRESS, atas[1].mint]) {
+      const minimal = { stakeToken }
+      const full = { ...minimal, receiptToken: receiptMints[0] }
+      const build = async pool => {
+        const opts = { signer: manager, pool, claimRecord: { claimer: user } }
+        const instructions = [
+          await admin.buildFulfillInstruction(1, 7, opts),
+          await admin.buildWithdrawInstruction(1, '9007199254740993', payer, { manager, pool }),
+        ]
+        if (stakeToken !== SOLANA_TOKEN_ADDRESS) {
+          instructions.push(await admin.buildFulfillTokenInstruction(1, 7, opts))
+        }
+        return instructions.map(ix => ({
+          program: ix.programId.toBase58(), keys: normalizeKeys(ix), data: ix.data.toString('hex'),
+        }))
+      }
+      expect(await build(minimal)).toEqual(await build(full))
+    }
+  })
+
   test('vectors.atas match getAta and client._getAta', () => {
     const vectors = read('./vectors.json')
     const client = new SynatraClient('http://127.0.0.1:8899', null, '')
@@ -188,16 +211,11 @@ describe('cross-language vectors', () => {
     }
   })
 
-  test('vectors.accounts decode Pool, ClaimRecord, and Global with exact u64 precision', () => {
-    const vectors = read('./vectors.json')
-    const admin = new SynatraAdminClient('http://127.0.0.1:8899', null, '')
-    expect(vectors.accounts).toHaveLength(3)
+  test.each(['deployed', 'latest'])('decodes shared account vectors exactly on %s', idlTarget => {
+    const { accounts } = read('./vectors.json')
+    const admin = new SynatraAdminClient('https://offline.invalid', null, undefined, 0, false, { idlTarget })
+    expect(accounts).toHaveLength(3)
 
-    const accountMap = {
-      Pool: { idlName: 'pool', normalize: (v) => (typeof v === 'boolean' ? v : v.toBase58 ? v.toBase58() : String(toExactU64(v))) },
-      ClaimRecord: { idlName: 'claimRecord', normalize: (v) => (typeof v === 'boolean' ? v : v.toBase58 ? v.toBase58() : String(toExactU64(v))) },
-      Global: { idlName: 'global', normalize: (v) => (typeof v === 'boolean' ? v : v.toBase58 ? v.toBase58() : String(toExactU64(v))) },
-    }
     const fieldMap = {
       Pool: {
         id: 'id',
@@ -225,15 +243,46 @@ describe('cross-language vectors', () => {
       },
     }
 
-    for (const v of vectors.accounts) {
-      const spec = accountMap[v.name]
-      const decoded = admin.program.coder.accounts.decode(spec.idlName, Buffer.from(v.data, 'base64'))
-      const mapping = fieldMap[v.name]
-      expect(Object.keys(v.fields).sort()).toEqual(Object.keys(mapping).sort())
+    for (const { name, data, fields } of accounts) {
+      const decode = bytes => admin[`decode${name}Account`](bytes)
+      const bytes = Buffer.from(data, 'base64')
+      const decoded = decode(bytes)
+      const mapping = fieldMap[name]
+      expect(Object.keys(fields).sort()).toEqual(Object.keys(mapping).sort())
       for (const [vecKey, jsKey] of Object.entries(mapping)) {
-        expect(spec.normalize(decoded[jsKey])).toEqual(v.fields[vecKey])
+        const value = decoded[jsKey]
+        if (value instanceof PublicKey) expect(value.toBase58()).toBe(fields[vecKey])
+        else if (typeof value === 'boolean') expect(value).toBe(fields[vecKey])
+        else {
+          const n = Number(fields[vecKey])
+          expect(value).toBe(Number.isSafeInteger(n) ? n : fields[vecKey])
+        }
+      }
+
+      // Sliced views must not read the preceding bytes or depend on a Node Buffer input.
+      const padded = new Uint8Array(bytes.length + 10).fill(255)
+      padded.set(bytes, 3)
+      expect(decode(padded.subarray(3))).toEqual(decoded)
+      expect(() => decode(padded.subarray(3, 3 + bytes.length - 1))).toThrow(/at least/)
+      const wrongType = Buffer.from(bytes)
+      wrongType[0] ^= 1
+      expect(() => decode(wrongType)).toThrow(/discriminator/i)
+      if (name !== 'Pool') {
+        bytes[bytes.length - 1] = 2
+        expect(() => decode(bytes)).toThrow(/bool/i)
       }
     }
+  })
+
+  test('a truncated pool cannot silently change its trailing nonce', () => {
+    const admin = new SynatraAdminClient('https://offline.invalid')
+    const pool = read('./vectors.json').accounts.find(x => x.name === 'Pool')
+    const bytes = Buffer.from(pool.data, 'base64')
+    bytes.writeBigUInt64LE(4294967297n, bytes.length - 8)
+    expect(admin.decodePoolAccount(bytes).nonce).toBe(4294967297)
+    expect(() => admin.decodePoolAccount(bytes.subarray(0, -4))).toThrow(RangeError)
+    expect(() => admin.decodePoolAccount(bytes.buffer)).toThrow(TypeError)
+    expect(() => admin.decodePoolAccount(new Uint16Array(bytes.length))).toThrow(TypeError)
   })
 
   test('rate math helpers match vectors', () => {

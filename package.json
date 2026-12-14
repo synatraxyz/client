@@ -95,7 +95,8 @@
   "homepage": "https://github.com/synatraxyz/client#readme",
   "dependencies": {
     "@coral-xyz/anchor": "^0.32.1",
-    "@solana/web3.js": "^1.98.0"
+    "@solana/web3.js": "^1.98.0",
+    "buffer": "6.0.3"
   },
   "devDependencies": {
     "@solana/spl-token": "^0.4.9",

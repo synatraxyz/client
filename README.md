@@ -67,6 +67,14 @@ const ix = await admin.buildSetRatesInstruction(0, 105_000, 104_500, {
 })
 ```
 
+When supplying a pool to `buildFulfillInstruction`, `buildFulfillTokenInstruction` or `buildWithdrawInstruction`, the only required pool field is `stakeToken`. Full pool objects remain valid.
+
+### Decoding raw accounts
+
+Use `admin.decodeGlobalAccount(data)`, `admin.decodePoolAccount(data)` and `admin.decodeClaimRecordAccount(data)` on a `Uint8Array` or `Buffer` from an existing read. These synchronous methods use the selected IDL and make no RPC calls. They check the account discriminator and minimum layout size, allow trailing allocation padding, and reject invalid Borsh booleans. As with the existing readers, u64 fields are safe numbers or exact decimal strings.
+
+The caller still verifies the account address, owner and slot. The decoder only receives bytes.
+
 ### Signed Operations (Tests / Scripts)
 
 ```javascript
