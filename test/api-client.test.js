@@ -55,6 +55,25 @@ describe('SynatraApiClient & OpenAPI types', () => {
     }
   })
 
+  test('reads latency, an empty pool page and exact daily flows without extra requests', async () => {
+    const latency = { nowMs: 42, pools: [{ poolId: 0, last30d: null, months: [] }] }
+    const fetch = jest.fn()
+      .mockResolvedValueOnce(Response.json(latency))
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(new Response('{"deposits":[[42,9007199254740993]],"withdrawals":[[42,0]]}'))
+    const api = SynatraApiClient.exact({ fetch, timeoutMs: 0 })
+    const { signal } = new AbortController()
+    await expect(api.getClaimsLatency({ signal })).resolves.toEqual(latency)
+    expect(fetch.mock.calls[0][1].signal).toBe(signal)
+    await expect(api.getPoolClaims(0, { fulfilled: false, limit: 0 })).resolves.toEqual([])
+    await expect(api.getPoolHistory(0)).resolves.toEqual({
+      deposits: [[42, '9007199254740993']], withdrawals: [[42, 0]],
+    })
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search)).toEqual([
+      '/claims/latency', '/claims/pools/0?fulfilled=false&limit=0', '/pools/0/history',
+    ])
+  })
+
   test.each([
     ['getTransactions', [], '/transactions'],
     ['getPoolTransactions', [0], '/transactions/pools/0'],
@@ -360,7 +379,7 @@ describe('SynatraApiClient & OpenAPI types', () => {
     )
   })
 
-  test('forwards query params across all 37 OpenAPI public GET routes without breaking (options) calls (#45)', async () => {
+  test('forwards query params across all OpenAPI public GET routes without breaking (options) calls (#45)', async () => {
     const captured = []
     const api = new SynatraApiClient({
       baseUrl: SYNATRA_API_URL,
@@ -383,7 +402,8 @@ describe('SynatraApiClient & OpenAPI types', () => {
       ['getPoolFloorHistory', [{ from: 100, to: 200 }], `${SYNATRA_API_URL}/history/floors/pools?from=100&to=200`],
       ['getClaim', ['ClaimAddr1'], `${SYNATRA_API_URL}/claims/ClaimAddr1`],
       ['getClaims', [{ fulfilled: true, from: 1, to: 9 }], `${SYNATRA_API_URL}/claims?fulfilled=true&from=1&to=9`],
-      ['getPoolClaims', [1, { fulfilled: false }], `${SYNATRA_API_URL}/claims/pools/1?fulfilled=false`],
+      ['getClaimsLatency', [], `${SYNATRA_API_URL}/claims/latency`],
+      ['getPoolClaims', [0, { fulfilled: true, limit: 20 }], `${SYNATRA_API_URL}/claims/pools/0?fulfilled=true&limit=20`],
       ['getUserClaims', ['UserAddr1', { from: 5 }], `${SYNATRA_API_URL}/claims/users/UserAddr1?from=5`],
       ['getPoolUserClaims', [1, 'UserAddr1', { to: 99 }], `${SYNATRA_API_URL}/claims/pools/1/users/UserAddr1?to=99`],
       ['getRecentClaims', [], `${SYNATRA_API_URL}/claims/recent`],

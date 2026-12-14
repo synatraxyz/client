@@ -84,7 +84,14 @@ import { SynatraApiClient } from 'synatra-client/api'
 const api = new SynatraApiClient() // defaults to https://api.synatra.xyz
 const pools = await api.getPools()
 const claims = await api.getPoolClaims(0, { fulfilled: false })
+const latest = await api.getPoolClaims(0, { fulfilled: true, limit: 20 })
+const { nowMs, pools: latency } = await api.getClaimsLatency()
+const { deposits, withdrawals } = await SynatraApiClient.exact().getPoolHistory(0)
 ```
+
+Pool claims apply `limit` after filtering, newest unstake first. `getRecentClaims()` remains the fixed global feed of ten. Latency groups fulfilled claims by unstake date. Divide each inclusive `within5m`, `within1h` or `within24h` count by `n` for its share. A pool can have no `last30d` sample.
+
+Both history methods return aligned daily `[timestampMs, amount]` pairs in underlying token base units. Withdrawals represent requested unstakes. Days without activity are omitted. Older servers can omit the two series.
 
 TypeScript declarations (`types/api.d.ts`) are generated deterministically from `openapi/synatra-api.json` (`npm run api:types && npm run api:types:check`).
 

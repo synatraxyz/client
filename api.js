@@ -396,6 +396,10 @@ export class SynatraApiClient {
     return this._get('/claims', query, options)
   }
 
+  getClaimsLatency(options) {
+    return this._get('/claims/latency', null, options)
+  }
+
   getPoolClaims(pool, query, options) {
     return this._get(`/claims/pools/${encodeSegment(pool, 'pool')}`, query, options)
   }

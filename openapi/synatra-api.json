@@ -273,7 +273,7 @@
           {
             "name": "fulfilled",
             "in": "query",
-            "description": "Filter by fulfillment status. Omit to return both.",
+            "description": "Filter by fulfillment status. Omit for both.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -302,7 +302,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Array of claim objects",
+            "description": "Claims grouped by ascending pool ID, newest unstake first within each pool",
             "content": {
               "application/json": {
                 "schema": {
@@ -335,8 +335,33 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid fulfillment status or time window"
+          },
           "503": {
             "description": "Too many heavy requests at once: retry after `Retry-After` seconds"
+          }
+        }
+      }
+    },
+    "/claims/latency": {
+      "get": {
+        "tags": [
+          "Claims"
+        ],
+        "summary": "Unstake to fulfillment latency and pending claims by pool",
+        "description": "Includes the last 30 days and UTC months by unstake date. Wait percentiles are in hours. Counts within 5 minutes, 1 hour and 24 hours are cumulative and inclusive. Pending claims are excluded from wait statistics. Snapshots are cached for up to 60 seconds.",
+        "operationId": "get_claims_latency",
+        "responses": {
+          "200": {
+            "description": "Per-pool fulfillment times and pending totals",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClaimsLatency"
+                }
+              }
+            }
           }
         }
       }
@@ -362,10 +387,20 @@
           {
             "name": "fulfilled",
             "in": "query",
-            "description": "Filter by fulfillment status. Omit to return both.",
+            "description": "Filter by fulfillment status. Omit for both.",
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of claims after filtering, newest unstake first. Omit for all matches. Zero returns an empty list.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -391,7 +426,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Array of claims",
+            "description": "Pool claims, newest unstake first",
             "content": {
               "application/json": {
                 "schema": {
@@ -402,6 +437,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid fulfillment status, limit or time window"
           },
           "503": {
             "description": "Too many heavy requests at once: retry after `Retry-After` seconds"
@@ -943,7 +981,7 @@
           "Pools"
         ],
         "summary": "Get history for every pool in a single request",
-        "description": "Daily history keyed by pool ID, with the same fields as /pools/{pool}/history. Each pool counts distinct wallets holding strictly more than 0.00001 of its receipt tokens at the last balance update of each active UTC day. The holderCount series remains present with apy=false.",
+        "description": "Daily history keyed by pool ID with the same fields as /pools/{pool}/history. Each pool reports deposits and withdrawals in its own underlying token base units. The two series sum stakes and unstake requests per UTC day at the day's last stake or unstake timestamp. A one-way day has zero on the other side. Days with neither are omitted. Full days are summed before filtering by timestamp. Only rolling APY is omitted with apy=false.",
         "operationId": "get_all_pools_history",
         "parameters": [
           {
@@ -1024,6 +1062,12 @@
                         12500000000000.0
                       ]
                     ],
+                    "deposits": [
+                      [
+                        1772264714000,
+                        2500000000
+                      ]
+                    ],
                     "holderCount": [
                       [
                         1772264714000,
@@ -1047,6 +1091,12 @@
                         1772264714000,
                         184033.0
                       ]
+                    ],
+                    "withdrawals": [
+                      [
+                        1772264714000,
+                        500000000
+                      ]
                     ]
                   },
                   "4": {
@@ -1058,10 +1108,12 @@
                       "alltime": []
                     },
                     "currentSupply": [],
+                    "deposits": [],
                     "holderCount": [],
                     "maxSupply": [],
                     "stakeRate": [],
-                    "unstakeRate": []
+                    "unstakeRate": [],
+                    "withdrawals": []
                   }
                 }
               }
@@ -1188,8 +1240,8 @@
         "tags": [
           "Pools"
         ],
-        "summary": "Get pool timeseries history",
-        "description": "Rates, supply, holder counts and rolling APY (7d/30d/90d/1y/alltime) as [timestamp_ms, value] pairs. Each series keeps the last sample on each UTC day with activity. The holderCount series counts distinct wallets with strictly more than 0.00001 receipt tokens in this pool at the last balance update of the day. The cutoff applies only to history.",
+        "summary": "Get pool history including daily deposits and withdrawals",
+        "description": "Daily [timestamp_ms, value] pairs. Rates, supply and holderCount use the last update of each active UTC day. Each wallet counts once above 0.00001 receipt tokens. The deposits and withdrawals series sum stakes and amounts owed at unstake request time in underlying token base units. Both use the day's last stake or unstake timestamp, with zero for an inactive direction. Days with neither are omitted. Full days are summed before filtering by timestamp. Only rolling APY is omitted with apy=false.",
         "operationId": "get_pool_history",
         "parameters": [
           {
@@ -1234,7 +1286,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Daily rates, supply, holder counts and optional APY windows",
+            "description": "Daily rates, supply, deposits, withdrawals, holder counts and optional APY windows",
             "content": {
               "application/json": {
                 "schema": {
@@ -1279,6 +1331,12 @@
                       12500000000000.0
                     ]
                   ],
+                  "deposits": [
+                    [
+                      1772264714000,
+                      2500000000
+                    ]
+                  ],
                   "holderCount": [
                     [
                       1772264714000,
@@ -1310,6 +1368,12 @@
                     [
                       1772264714000,
                       184033.0
+                    ]
+                  ],
+                  "withdrawals": [
+                    [
+                      1772264714000,
+                      500000000
                     ]
                   ]
                 }
@@ -3939,6 +4003,27 @@
           }
         }
       },
+      "ClaimsLatency": {
+        "type": "object",
+        "required": [
+          "nowMs",
+          "pools"
+        ],
+        "properties": {
+          "nowMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Time of this snapshot in Unix milliseconds."
+          },
+          "pools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PoolLatency"
+            },
+            "description": "Pools with at least one claim, in pool ID order."
+          }
+        }
+      },
       "ConfigReply": {
         "type": "object",
         "description": "What a config upload did.",
@@ -4708,6 +4793,25 @@
           }
         }
       },
+      "MonthLatency": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Quantiles"
+          },
+          {
+            "type": "object",
+            "required": [
+              "month"
+            ],
+            "properties": {
+              "month": {
+                "type": "string",
+                "description": "`YYYY-MM`, by unstake date (UTC)."
+              }
+            }
+          }
+        ]
+      },
       "MonthRow": {
         "allOf": [
           {
@@ -5048,6 +5152,33 @@
           }
         ]
       },
+      "Pending": {
+        "type": "object",
+        "description": "Claims unstaked but not yet fulfilled — the queue as it stands.",
+        "required": [
+          "count",
+          "amount"
+        ],
+        "properties": {
+          "amount": {
+            "type": "number",
+            "format": "double",
+            "description": "Owed, in whole stake tokens."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "oldestMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unstake time of the longest-waiting claim."
+          }
+        }
+      },
       "PeriodInfo": {
         "type": "object",
         "description": "A period as the API writes it.",
@@ -5284,7 +5415,9 @@
           "unstakeRate",
           "maxSupply",
           "currentSupply",
-          "holderCount"
+          "holderCount",
+          "deposits",
+          "withdrawals"
         ],
         "properties": {
           "apy": {
@@ -5308,6 +5441,25 @@
               ]
             },
             "description": "Receipt tokens outstanding, base units."
+          },
+          "deposits": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              ]
+            },
+            "description": "Total staked that UTC day in underlying token base units."
           },
           "holderCount": {
             "type": "array",
@@ -5381,6 +5533,25 @@
               ]
             },
             "description": "Stake tokens per receipt token to unstake, ×100 000."
+          },
+          "withdrawals": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              ]
+            },
+            "description": "Underlying token base units owed on unstakes requested that UTC day."
           }
         }
       },
@@ -5429,6 +5600,49 @@
           "valueUsd": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "PoolLatency": {
+        "type": "object",
+        "required": [
+          "poolId",
+          "symbol",
+          "stakeToken",
+          "pending",
+          "months"
+        ],
+        "properties": {
+          "last30d": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Quantiles",
+                "description": "Claims unstaked in the last 30 days and since fulfilled."
+              }
+            ]
+          },
+          "months": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonthLatency"
+            },
+            "description": "One entry per month with fulfilled claims, oldest first."
+          },
+          "pending": {
+            "$ref": "#/components/schemas/Pending"
+          },
+          "poolId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "stakeToken": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
           }
         }
       },
@@ -5809,6 +6023,58 @@
         },
         "propertyNames": {
           "type": "string"
+        }
+      },
+      "Quantiles": {
+        "type": "object",
+        "description": "Wait times for one set of fulfilled claims, in hours.",
+        "required": [
+          "n",
+          "within5m",
+          "within1h",
+          "within24h",
+          "p50H",
+          "p90H",
+          "p99H",
+          "maxH"
+        ],
+        "properties": {
+          "maxH": {
+            "type": "number",
+            "format": "double"
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of fulfilled claims with measured wait times.",
+            "minimum": 0
+          },
+          "p50H": {
+            "type": "number",
+            "format": "double"
+          },
+          "p90H": {
+            "type": "number",
+            "format": "double"
+          },
+          "p99H": {
+            "type": "number",
+            "format": "double"
+          },
+          "within1h": {
+            "type": "integer",
+            "description": "Fulfilled in at most 1 hour, including those within 5 minutes.",
+            "minimum": 0
+          },
+          "within24h": {
+            "type": "integer",
+            "description": "Fulfilled in at most 24 hours, including those within 1 hour.",
+            "minimum": 0
+          },
+          "within5m": {
+            "type": "integer",
+            "description": "Fulfilled in at most 5 minutes.",
+            "minimum": 0
+          }
         }
       },
       "Role": {
