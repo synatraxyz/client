@@ -31,6 +31,7 @@ export function runTypecheck() {
     'types/index.d.ts',
     'types/admin.d.ts',
     'types/api.d.ts',
+    'types/ws.d.ts',
   ])
 
   // 2. Consumer compile checks across nodenext, bundler, and legacy node module resolution
@@ -69,6 +70,7 @@ import {
   type ParsedTx,
   type Transfer,
 } from 'synatra-client/api';
+import { SynatraWsClient, type WsMessage, type WsStatus } from 'synatra-client/api/ws';
 
 async function checkConsumer(
   anchorWallet: Wallet,
@@ -123,6 +125,22 @@ async function checkConsumer(
   await admin.withdraw(0n, bal, pk);
   void sol;
 
+  const feed = new SynatraWsClient({
+    onMessage(message: WsMessage) {
+      if (message.type === 'snapshot' || message.type === 'update') {
+        const amount: number | string | undefined = message.data.claims?.[0]?.receiptAmount;
+      }
+    },
+    onStatus(state: WsStatus) {},
+    onError(error: Error) {},
+    createSocket: url => new WebSocket(url),
+  });
+  feed.connect([{ channels: ['staking', 'prices'] }, { channels: ['positions'], user: pk.toBase58() }]);
+  // @ts-expect-error Prices are a public channel only.
+  feed.connect([{ channels: ['prices'], user: pk.toBase58() }]);
+  const healthy: boolean = feed.isHealthy();
+  feed.resync();
+  feed.close();
   const exact = SynatraApiClient.exact();
   const raw: string | number = (await exact.getClaims())[0].receiptAmount;
   await exact.getApys({ signal: controller.signal });
