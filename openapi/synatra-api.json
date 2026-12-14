@@ -715,7 +715,7 @@
           "Holders"
         ],
         "summary": "List holders by USD value across all pools or in one pool",
-        "description": "Ranks wallets by totalValueUsd descending, then by address ascending. Without pool, totals cover all positions, including zero balances. With pool, only wallets with a positive token balance in that pool appear. Each wallet's pools, totalValueUsd and totalProfitUsd cover just that pool. The prices map is unchanged. For example, /holders?pool=0&limit=10 returns the ten largest holders in pool 0.",
+        "description": "Ranks wallets by totalValueUsd descending, then by address ascending. Without pool, totals cover all positions, including zero balances. With pool, only wallets with a positive token balance in that pool appear. Each wallet's pools, totalValueUsd and totalProfitUsd cover just that pool. firstSeenAt and lastSeenAt are the first and last receipt-token movements in Unix seconds, scoped to the selected pool or all pools. The prices map is unchanged. For example, /holders?pool=0&limit=10 returns the ten largest holders in pool 0.",
         "operationId": "get_holders",
         "parameters": [
           {
@@ -1389,7 +1389,7 @@
           "Portfolio"
         ],
         "summary": "Get portfolio P&L",
-        "description": "Returns portfolio profit & loss data with transfer history and cost basis for ySol/yUSD holdings.",
+        "description": "Daily portfolio values plus lifetime firstSeenAt and lastSeenAt in Unix seconds, with activityByPool keyed by pool ID. poolId scopes the dates to one pool. Time filters (`from`/`to`) only affect daily records and do not limit lifetime dates.",
         "operationId": "get_portfolio",
         "parameters": [
           {
@@ -3444,6 +3444,7 @@
           "Users"
         ],
         "summary": "Get user profile",
+        "description": "firstSeenAt and lastSeenAt are lifetime receipt-token movement times in Unix seconds. activityByPool is keyed by pool ID. Date filters (`from`/`to`) affect history only and do not limit lifetime dates. Claims and price updates do not advance these timestamps.",
         "operationId": "get_user",
         "parameters": [
           {
@@ -5585,6 +5586,16 @@
           "profitUsd"
         ],
         "properties": {
+          "firstSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First receipt-token movement in this pool, in Unix seconds."
+          },
+          "lastSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last receipt-token movement in this pool, in Unix seconds."
+          },
           "poolId": {
             "type": "integer",
             "format": "int64"
@@ -5825,13 +5836,39 @@
       },
       "Portfolio": {
         "type": "object",
-        "description": "`address`, then one key per pool the wallet has held.",
+        "description": "`address`, lifetime movement dates, and one key per pool the wallet has held.",
         "required": [
           "address"
         ],
         "properties": {
+          "activityByPool": {
+            "type": "object",
+            "description": "Lifetime transfer dates keyed by pool ID. Not limited by `from`/`to` time filters.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Seen"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "address": {
             "type": "string"
+          },
+          "firstSeenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "First receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
+          },
+          "lastSeenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
           }
         },
         "additionalProperties": {
@@ -6218,6 +6255,26 @@
           }
         }
       },
+      "Seen": {
+        "type": "object",
+        "description": "Lifetime bounds of receipt-token movements, including closed positions.",
+        "required": [
+          "firstSeenAt",
+          "lastSeenAt"
+        ],
+        "properties": {
+          "firstSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First receipt-token movement, in Unix seconds."
+          },
+          "lastSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last receipt-token movement, in Unix seconds."
+          }
+        }
+      },
       "Session": {
         "type": "object",
         "description": "A signed-in session.",
@@ -6408,6 +6465,16 @@
       "User": {
         "type": "object",
         "properties": {
+          "activityByPool": {
+            "type": "object",
+            "description": "Lifetime transfer dates keyed by pool ID. Not limited by `from`/`to` time filters.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Seen"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "address": {
             "type": [
               "string",
@@ -6422,6 +6489,22 @@
             "items": {
               "$ref": "#/components/schemas/Claim"
             }
+          },
+          "firstSeenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "First receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
+          },
+          "lastSeenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
           },
           "portfolio": {
             "type": [
@@ -6487,6 +6570,16 @@
         "properties": {
           "address": {
             "type": "string"
+          },
+          "firstSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "First receipt-token movement in Unix seconds, scoped to the selected pool or all pools."
+          },
+          "lastSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last receipt-token movement in Unix seconds, scoped to the selected pool or all pools."
           },
           "pools": {
             "type": "array",

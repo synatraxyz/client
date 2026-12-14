@@ -64,11 +64,16 @@ import {
   type Pool,
   type PoolDetail,
   type PoolHistory,
+  type PoolHolding,
   type PoolStatsBody,
+  type Portfolio,
   type Price,
   type PriceHistory,
   type ParsedTx,
+  type Seen,
   type Transfer,
+  type User,
+  type UserHolding,
 } from 'synatra-client/api';
 import { SynatraWsClient, type WsMessage, type WsStatus } from 'synatra-client/api/ws';
 
@@ -149,6 +154,10 @@ async function checkConsumer(
     onMessage(message: WsMessage) {
       if (message.type === 'snapshot' || message.type === 'update') {
         const amount: number | string | undefined = message.data.claims?.[0]?.receiptAmount;
+        const pos = message.data.positions?.[0];
+        const wsFirst: number | string | undefined = pos?.firstSeenAt;
+        const wsPoolLast: number | string | undefined = pos?.pools[0]?.lastSeenAt;
+        void [amount, wsFirst, wsPoolLast];
       }
     },
     onStatus(state: WsStatus) {},
@@ -173,6 +182,42 @@ async function checkConsumer(
   const count: number | undefined = (await api.getPoolsHistory())['0'].holderCount?.[0]?.[1];
   await api.getHolders({ pool: '0', limit: 10, offset: 0 });
   await api.getHolders({ pool: 0, limit: 0 });
+  const holders = await api.getHolders({ pool: 0 });
+  const restHolding: UserHolding | undefined = holders.users[0];
+  const restPoolHolding: PoolHolding | undefined = restHolding?.pools[0];
+  const restSeenAt: number | undefined = restHolding?.firstSeenAt ?? restPoolHolding?.lastSeenAt;
+  const exactHolders = await exact.getHolders();
+  const exactSeenAt: number | string | undefined = exactHolders.users[0]?.firstSeenAt;
+  const olderPoolHolding: PoolHolding = { poolId: 0, tokenBalance: 1, valueUsd: 2, profitUsd: 0.5 };
+  const olderUserHolding: UserHolding = {
+    address: pk.toBase58(),
+    totalValueUsd: 2,
+    totalProfitUsd: 0.5,
+    pools: [olderPoolHolding],
+  };
+  const emptyPortfolio: Portfolio = { address: pk.toBase58(), firstSeenAt: null, lastSeenAt: null, activityByPool: {} };
+  const olderPortfolio: Portfolio = { address: pk.toBase58(), ysol: { '2026-02-28': { balance: 1 } } };
+  const portfolio = await api.getPortfolio(pk.toBase58(), { poolId: 0, from: 100, to: 200 });
+  const portfolioSpan: Seen | undefined = portfolio.activityByPool?.['0'];
+  const exactPortfolio = await exact.getPortfolio(pk.toBase58());
+  const exactPortfolioFirst: number | string | null | undefined = exactPortfolio.firstSeenAt;
+  const user: User = await api.getUser(pk.toBase58(), { from: 100, to: 200 });
+  const userLast: number | null | undefined = user.lastSeenAt;
+  const userPoolSpan: Seen | undefined = user.activityByPool?.['0'];
+  const exactUser = await exact.getUser(pk.toBase58());
+  const exactUserFirst: number | string | null | undefined = exactUser.activityByPool?.['0']?.firstSeenAt;
+  void [
+    restSeenAt,
+    exactSeenAt,
+    olderUserHolding,
+    emptyPortfolio,
+    olderPortfolio,
+    portfolioSpan,
+    exactPortfolioFirst,
+    userLast,
+    userPoolSpan,
+    exactUserFirst,
+  ];
   const latency: ClaimsLatency = await api.getClaimsLatency({ signal: controller.signal });
   const within: number | undefined = latency.pools[0]?.last30d?.within5m;
   const monthly: number = latency.pools[0].months[0].within24h;

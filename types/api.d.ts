@@ -397,6 +397,8 @@ export type PoolHistoryOf = PoolHistory & {
 };
 
 export type PoolHolding = {
+  firstSeenAt?: number;
+  lastSeenAt?: number;
   poolId: number;
   profitUsd: number;
   tokenBalance: number;
@@ -446,8 +448,11 @@ export type PoolSummary = {
 };
 
 export type Portfolio = {
+  activityByPool?: Record<string, Seen>;
   address: string;
-  [key: string]: PortfolioDays | string;
+  firstSeenAt?: number | null;
+  lastSeenAt?: number | null;
+  [key: string]: PortfolioDays | Record<string, Seen> | string | number | null | undefined;
 };
 
 export type PortfolioDayEntry = {
@@ -535,6 +540,11 @@ export type Seat = {
   role: Role;
 };
 
+export type Seen = {
+  firstSeenAt: number;
+  lastSeenAt: number;
+};
+
 export type Session = {
   address: string;
   admin: boolean;
@@ -575,8 +585,11 @@ export type Transfer = {
 };
 
 export type User = {
+  activityByPool?: Record<string, Seen>;
   address?: string | null;
   claims?: Claim[] | null;
+  firstSeenAt?: number | null;
+  lastSeenAt?: number | null;
   portfolio?: Record<string, PortfolioDays> | null;
   transactions?: ParsedTx[] | null;
   transfers?: Transfer[] | null;
@@ -584,6 +597,8 @@ export type User = {
 
 export type UserHolding = {
   address: string;
+  firstSeenAt?: number;
+  lastSeenAt?: number;
   pools: PoolHolding[];
   totalProfitUsd: number;
   totalValueUsd: number;

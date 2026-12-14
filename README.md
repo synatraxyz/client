@@ -121,7 +121,7 @@ const rows = await api.getTransactions(
 )
 ```
 
-The holders endpoint supports `pool` and `limit` for ranking and has no offset pagination.
+The holders endpoint supports `pool` and `limit` for ranking and has no offset pagination. `getHolders` (and WebSocket `positions`) include optional lifetime `firstSeenAt` and `lastSeenAt` Unix-second timestamps on both the wallet and each pool entry, while `getUser` and `getPortfolio` include nullable `firstSeenAt`/`lastSeenAt` and `activityByPool` keyed by pool ID; `from`/`to` time filters only affect daily history and do not limit these lifetime dates.
 
 ## Public live feed (`synatra-client/api/ws`)
 

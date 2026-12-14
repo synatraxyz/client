@@ -294,3 +294,30 @@ test('an error followed by the idle close starts exactly one reconnect', () => {
   expect(sockets[1].sent).toHaveLength(1)
   expect(feed.isHealthy()).toBe(true)
 })
+
+test('delivers lifetime activity timestamps on position snapshots and updates, including older payloads', () => {
+  const ws = open(wallet(a))
+  const snapshotPos = {
+    address: a,
+    firstSeenAt: 1700000000,
+    lastSeenAt: 1770000000,
+    totalValueUsd: 250,
+    totalProfitUsd: 12,
+    pools: [
+      { poolId: 0, tokenBalance: 1, valueUsd: 200, profitUsd: 10, firstSeenAt: 1710000000, lastSeenAt: 1760000000 },
+      { poolId: 1, tokenBalance: 50, valueUsd: 50, profitUsd: 2, firstSeenAt: 1700000000, lastSeenAt: 1770000000 },
+    ],
+  }
+  const legacyPos = {
+    address: b,
+    totalValueUsd: 50,
+    totalProfitUsd: 0,
+    pools: [{ poolId: 0, tokenBalance: 0.25, valueUsd: 50, profitUsd: 0 }],
+  }
+  ws.emit({ type: 'snapshot', channel: 'positions', id: 1, user: a, data: { positions: [snapshotPos] } })
+  ws.emit({ type: 'snapshot', channel: 'staking', id: 1, user: a, data: {} })
+  ws.ack()
+  ws.emit({ type: 'update', channel: 'positions', action: 'repair', data: { positions: [legacyPos] } })
+  expect(messages[0].data.positions[0]).toEqual(snapshotPos)
+  expect(messages.at(-1).data.positions[0]).toEqual(legacyPos)
+})

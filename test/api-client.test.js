@@ -74,6 +74,107 @@ describe('SynatraApiClient & OpenAPI types', () => {
     ])
   })
 
+  test('reads lifetime wallet and pool activity timestamps across ordinary, exact, older, empty, pool 0, and multi-pool shapes', async () => {
+    const holdersPayload = {
+      prices: { 'ysol-usdc': 200 },
+      users: [
+        {
+          address: 'WalletMulti111',
+          firstSeenAt: 1700000000,
+          lastSeenAt: 1770000000,
+          totalValueUsd: 350,
+          totalProfitUsd: 25,
+          pools: [
+            {
+              poolId: 0,
+              tokenBalance: 1,
+              valueUsd: 200,
+              profitUsd: 20,
+              firstSeenAt: 1710000000,
+              lastSeenAt: 1760000000,
+            },
+            {
+              poolId: 1,
+              tokenBalance: 100,
+              valueUsd: 150,
+              profitUsd: 5,
+              firstSeenAt: 1700000000,
+              lastSeenAt: 1770000000,
+            },
+          ],
+        },
+        {
+          address: 'WalletLegacy111',
+          totalValueUsd: 50,
+          totalProfitUsd: 1,
+          pools: [{ poolId: 0, tokenBalance: 0.25, valueUsd: 50, profitUsd: 1 }],
+        },
+      ],
+    }
+    const emptyProfile = {
+      address: 'WalletEmpty111',
+      firstSeenAt: null,
+      lastSeenAt: null,
+      activityByPool: {},
+      claims: [],
+      transfers: [],
+      transactions: [],
+      portfolio: {},
+    }
+    const filteredPortfolio = {
+      address: 'WalletMulti111',
+      firstSeenAt: 1700000000,
+      lastSeenAt: 1770000000,
+      activityByPool: {
+        '0': { firstSeenAt: 1710000000, lastSeenAt: 1760000000 },
+        '1': { firstSeenAt: 1700000000, lastSeenAt: 1770000000 },
+      },
+      ysol: {
+        '2026-02-28': { balance: 1, valueUsd: 200, rate: 1.8, pnlTokens: 0.1, pnlUsd: 20, costBasis: 180, date: '2026-02-28' },
+      },
+    }
+    const exactHoldersJson =
+      '{"prices":{"ysol-usdc":200},"users":[{"address":"WalletExact111","firstSeenAt":9007199254740993,"lastSeenAt":1770000000,"totalValueUsd":200,"totalProfitUsd":10,"pools":[{"poolId":0,"firstSeenAt":9007199254740993,"lastSeenAt":1770000000,"tokenBalance":1,"valueUsd":200,"profitUsd":10}]}]}'
+    const exactUserJson =
+      '{"address":"WalletExact111","firstSeenAt":9007199254740993,"lastSeenAt":null,"activityByPool":{"0":{"firstSeenAt":9007199254740993,"lastSeenAt":1770000000}},"claims":[],"transfers":[],"transactions":[],"portfolio":{}}'
+
+    const fetch = jest.fn()
+      .mockResolvedValueOnce(Response.json(holdersPayload))
+      .mockResolvedValueOnce(Response.json(emptyProfile))
+      .mockResolvedValueOnce(Response.json(filteredPortfolio))
+      .mockResolvedValueOnce(new Response(exactHoldersJson))
+      .mockResolvedValueOnce(new Response(exactUserJson))
+
+    const api = new SynatraApiClient({ fetch, timeoutMs: 0 })
+    const exact = SynatraApiClient.exact({ fetch, timeoutMs: 0 })
+
+    const holders = await api.getHolders({ pool: 0 })
+    expect(holders).toEqual(holdersPayload)
+    expect(holders.users[0].firstSeenAt).toBe(1700000000)
+    expect(holders.users[0].pools[0].firstSeenAt).toBe(1710000000)
+    expect(holders.users[1].firstSeenAt).toBeUndefined()
+
+    await expect(api.getUser('WalletEmpty111', { from: 1760000000, to: 1760086400 })).resolves.toEqual(emptyProfile)
+    await expect(api.getPortfolio('WalletMulti111', { poolId: 0, from: 1760000000, to: 1760086400 })).resolves.toEqual(filteredPortfolio)
+
+    const exactHolders = await exact.getHolders()
+    expect(exactHolders.users[0].firstSeenAt).toBe('9007199254740993')
+    expect(exactHolders.users[0].pools[0].firstSeenAt).toBe('9007199254740993')
+
+    const exactUser = await exact.getUser('WalletExact111')
+    expect(exactUser.firstSeenAt).toBe('9007199254740993')
+    expect(exactUser.lastSeenAt).toBeNull()
+    expect(exactUser.activityByPool['0']).toEqual({ firstSeenAt: '9007199254740993', lastSeenAt: 1770000000 })
+
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search)).toEqual([
+      '/holders?pool=0',
+      '/users/WalletEmpty111?from=1760000000&to=1760086400',
+      '/portfolio/WalletMulti111?poolId=0&from=1760000000&to=1760086400',
+      '/holders',
+      '/users/WalletExact111',
+    ])
+  })
+
   test.each([
     ['getTransactions', [], '/transactions'],
     ['getPoolTransactions', [0], '/transactions/pools/0'],
