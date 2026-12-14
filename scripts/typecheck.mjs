@@ -61,6 +61,7 @@ import {
   type PartnerView,
   type Pool,
   type PoolDetail,
+  type PoolHistory,
   type PoolStatsBody,
   type Price,
   type PriceHistory,
@@ -122,6 +123,11 @@ async function checkConsumer(
   void sol;
 
   const api = new SynatraApiClient({ baseUrl: '' });
+  const legacy: PoolHistory = { stakeRate: [], unstakeRate: [], maxSupply: [], currentSupply: [] };
+  const daily: Array<[number, number]> | undefined = (await api.getPoolHistory(0, { apy: false })).holderCount;
+  const count: number | undefined = (await api.getPoolsHistory())['0'].holderCount?.[0]?.[1];
+  await api.getHolders({ pool: '0', limit: 10, offset: 0 });
+  await api.getHolders({ pool: 0, limit: 0 });
   const pools: Pool[] = await api.getPools();
   const onePool: null | Pool = await api.getPool(0);
   const oneClaim: null | Claim = await api.getClaim(pk.toBase58());

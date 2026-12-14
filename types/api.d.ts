@@ -369,6 +369,7 @@ export type PoolHistories = Record<string, PoolHistory>;
 export type PoolHistory = {
   apy?: ApyHistory;
   currentSupply: Array<[number, number]>;
+  holderCount?: Array<[number, number]>;
   maxSupply: Array<[number, number]>;
   stakeRate: Array<[number, number]>;
   unstakeRate: Array<[number, number]>;
@@ -603,11 +604,9 @@ export interface ClaimsQuery {
 
 export interface HoldersQuery {
   users?: string;
-  /** @deprecated Not in OpenAPI spec; use `users` instead. */
   pool?: number | string;
-  /** @deprecated Not in OpenAPI spec; use `users` instead. */
   limit?: number;
-  /** @deprecated Not in OpenAPI spec; use `users` instead. */
+  /** @deprecated The holders endpoint does not support offsets. */
   offset?: number;
 }
 

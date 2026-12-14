@@ -676,17 +676,38 @@
         "tags": [
           "Holders"
         ],
-        "summary": "All users' holdings across pools",
-        "description": "Latest balance per user per pool, marked to USD with current prices, with profit pulled from the per-user pnlUsd time series. Sorted by totalValueUsd desc, ties by address, so the order is the same on every request. Zero-balance positions are included.",
+        "summary": "List holders by USD value across all pools or in one pool",
+        "description": "Ranks wallets by totalValueUsd descending, then by address ascending. Without pool, totals cover all positions, including zero balances. With pool, only wallets with a positive token balance in that pool appear. Each wallet's pools, totalValueUsd and totalProfitUsd cover just that pool. The prices map is unchanged. For example, /holders?pool=0&limit=10 returns the ten largest holders in pool 0.",
         "operationId": "get_holders",
         "parameters": [
           {
             "name": "users",
             "in": "query",
-            "description": "CSV of wallets to keep. Omit for every holder.",
+            "description": "Comma-separated list of up to 200 wallet addresses to consider before ranking.",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "pool",
+            "in": "query",
+            "description": "Numeric pool ID from /pools. An unknown ID returns an empty users list.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum wallets to return after filtering and ranking. Omit for all matches. Zero returns no wallets.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -700,10 +721,10 @@
                 },
                 "example": {
                   "prices": {
-                    "sol-usdc": 175.5,
-                    "ysol-sol": 1.864,
-                    "ysol-usdc": 327.13,
-                    "yusd-usdc": 1.629
+                    "sol-usdc": 175.0,
+                    "ysol-sol": 1.8,
+                    "ysol-usdc": 315.0,
+                    "yusd-usdc": 1.5
                   },
                   "users": [
                     {
@@ -713,22 +734,25 @@
                           "poolId": 0,
                           "profitUsd": 20.04,
                           "tokenBalance": 1.5,
-                          "valueUsd": 491.1
+                          "valueUsd": 472.5
                         },
                         {
                           "poolId": 1,
                           "profitUsd": 0,
                           "tokenBalance": 456.0,
-                          "valueUsd": 743.45
+                          "valueUsd": 684.0
                         }
                       ],
                       "totalProfitUsd": 20.04,
-                      "totalValueUsd": 1234.56
+                      "totalValueUsd": 1156.5
                     }
                   ]
                 }
               }
             }
+          },
+          "400": {
+            "description": "Invalid pool or limit. Both must be non-negative integers."
           }
         }
       }
@@ -919,7 +943,7 @@
           "Pools"
         ],
         "summary": "Get history for every pool in a single request",
-        "description": "Same per-pool shape as /pools/{pool}/history (stakeRate, unstakeRate, maxSupply, currentSupply, apy), but keyed by pool id. One TS.MRANGE filtered to the pools' own series, so the cost doesn't grow with pool count or holders.",
+        "description": "Daily history keyed by pool ID, with the same fields as /pools/{pool}/history. Each pool counts distinct wallets holding strictly more than 0.00001 of its receipt tokens at the last balance update of each active UTC day. The holderCount series remains present with apy=false.",
         "operationId": "get_all_pools_history",
         "parameters": [
           {
@@ -1000,6 +1024,12 @@
                         12500000000000.0
                       ]
                     ],
+                    "holderCount": [
+                      [
+                        1772264714000,
+                        189
+                      ]
+                    ],
                     "maxSupply": [
                       [
                         1760818596000,
@@ -1028,6 +1058,7 @@
                       "alltime": []
                     },
                     "currentSupply": [],
+                    "holderCount": [],
                     "maxSupply": [],
                     "stakeRate": [],
                     "unstakeRate": []
@@ -1158,7 +1189,7 @@
           "Pools"
         ],
         "summary": "Get pool timeseries history",
-        "description": "All per-pool time series in one response: stake/unstake rates, current/max supply, and the 5-window rolling APY history (7d/30d/90d/1y/all). Each series is a list of [timestamp_ms, value] pairs, one per UTC day, at the day's last change.",
+        "description": "Rates, supply, holder counts and rolling APY (7d/30d/90d/1y/alltime) as [timestamp_ms, value] pairs. Each series keeps the last sample on each UTC day with activity. The holderCount series counts distinct wallets with strictly more than 0.00001 receipt tokens in this pool at the last balance update of the day. The cutoff applies only to history.",
         "operationId": "get_pool_history",
         "parameters": [
           {
@@ -1203,7 +1234,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Per-pool history: stakeRate, unstakeRate, maxSupply, currentSupply, apy={7d,30d,90d,1y,alltime}",
+            "description": "Daily rates, supply, holder counts and optional APY windows",
             "content": {
               "application/json": {
                 "schema": {
@@ -1246,6 +1277,12 @@
                     [
                       1772264714000,
                       12500000000000.0
+                    ]
+                  ],
+                  "holderCount": [
+                    [
+                      1772264714000,
+                      189
                     ]
                   ],
                   "maxSupply": [
@@ -5246,7 +5283,8 @@
           "stakeRate",
           "unstakeRate",
           "maxSupply",
-          "currentSupply"
+          "currentSupply",
+          "holderCount"
         ],
         "properties": {
           "apy": {
@@ -5270,6 +5308,25 @@
               ]
             },
             "description": "Receipt tokens outstanding, base units."
+          },
+          "holderCount": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              ]
+            },
+            "description": "Distinct wallets with strictly more than 0.00001 receipt tokens in this pool."
           },
           "maxSupply": {
             "type": "array",

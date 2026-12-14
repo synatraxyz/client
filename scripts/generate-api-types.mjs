@@ -348,11 +348,7 @@ const DEPRECATED_QUERY_FIELDS = {
     ['limit', 'number', 'Not in OpenAPI spec; use `from`/`to` instead.'],
     ['offset', 'number', 'Not in OpenAPI spec; use `from`/`to` instead.'],
   ],
-  HoldersQuery: [
-    ['pool', 'number | string', 'Not in OpenAPI spec; use `users` instead.'],
-    ['limit', 'number', 'Not in OpenAPI spec; use `users` instead.'],
-    ['offset', 'number', 'Not in OpenAPI spec; use `users` instead.'],
-  ],
+  HoldersQuery: [['offset', 'number', 'The holders endpoint does not support offsets.']],
 }
 
 function getKnownSchemas(spec) {
@@ -392,7 +388,10 @@ function buildQueryInterfaceBlocks(spec, ctx) {
     const fields = params.map((param) => ({
       name: param.name,
       required: Boolean(param.required),
-      ts: schemaToTs(param.schema, 0, ctx),
+      // Existing callers also pass decimal pool IDs as strings.
+      ts: endpoint.queryType === 'HoldersQuery' && param.name === 'pool'
+        ? 'number | string'
+        : schemaToTs(param.schema, 0, ctx),
     }))
     const signature = fields.map((f) => `${f.name}:${f.required ? '1' : '0'}:${f.ts}`).join('|')
     const existing = byName.get(endpoint.queryType)
@@ -481,7 +480,11 @@ export function generateApiDts(spec) {
 
   for (const name of names) {
     const def = schemas[name]
-    const ts = schemaToTs(def, 0, ctx)
+    // Older servers and saved histories predate the required holder series.
+    const schema = name === 'PoolHistory' && def.required
+      ? { ...def, required: def.required.filter((field) => field !== 'holderCount') }
+      : def
+    const ts = schemaToTs(schema, 0, ctx)
     lines.push(`export type ${name} = ${ts};`)
     lines.push('')
   }
