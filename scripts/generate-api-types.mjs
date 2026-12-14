@@ -225,11 +225,12 @@ export const API_ENDPOINTS = [
   },
   { method: 'getClaim', route: '/claims/{address}', pathParams: [['address', 'string']] },
   { method: 'getClaims', route: '/claims', queryType: 'ClaimsQuery' },
+  { method: 'getClaimsLatency', route: '/claims/latency' },
   {
     method: 'getPoolClaims',
     route: '/claims/pools/{pool}',
     pathParams: [['pool', 'number | string']],
-    queryType: 'ClaimsQuery',
+    queryType: 'PoolClaimsQuery',
   },
   {
     method: 'getUserClaims',
@@ -344,6 +345,7 @@ export const API_ENDPOINTS = [
 
 const DEPRECATED_QUERY_FIELDS = {
   PoolHistoryQuery: [['window', 'string', 'Not in OpenAPI spec; use `apy`/`from`/`to` instead.']],
+  PoolClaimsQuery: [['offset', 'number', 'Pool claims support a limit and date filters only.']],
   ClaimsQuery: [
     ['limit', 'number', 'Not in OpenAPI spec; use `from`/`to` instead.'],
     ['offset', 'number', 'Not in OpenAPI spec; use `from`/`to` instead.'],
@@ -481,9 +483,9 @@ export function generateApiDts(spec) {
 
   for (const name of names) {
     const def = schemas[name]
-    // Older servers and saved histories predate the required holder series.
+    // Older servers and saved histories predate the holder and flow series.
     const schema = name === 'PoolHistory' && def.required
-      ? { ...def, required: def.required.filter((field) => field !== 'holderCount') }
+      ? { ...def, required: def.required.filter((field) => !['holderCount', 'deposits', 'withdrawals'].includes(field)) }
       : def
     const ts = schemaToTs(schema, 0, ctx)
     lines.push(`export type ${name} = ${ts};`)

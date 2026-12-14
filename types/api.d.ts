@@ -88,6 +88,11 @@ export type Claim = {
   user: string;
 };
 
+export type ClaimsLatency = {
+  nowMs: number;
+  pools: PoolLatency[];
+};
+
 export type ConfigReply = {
   changed: boolean;
   sha256: string;
@@ -250,6 +255,10 @@ export type MethodTx = {
   hash: string;
 };
 
+export type MonthLatency = Quantiles & {
+  month: string;
+};
+
 export type MonthRow = PoolReport & {
   period: PeriodInfo;
 };
@@ -318,6 +327,12 @@ export type PartnerView = Partner & {
   tvlUsd: number;
 };
 
+export type Pending = {
+  amount: number;
+  count: number;
+  oldestMs?: number | null;
+};
+
 export type PeriodInfo = {
   kind: Kind;
   label: string;
@@ -369,10 +384,12 @@ export type PoolHistories = Record<string, PoolHistory>;
 export type PoolHistory = {
   apy?: ApyHistory;
   currentSupply: Array<[number, number]>;
+  deposits?: Array<[number, number]>;
   holderCount?: Array<[number, number]>;
   maxSupply: Array<[number, number]>;
   stakeRate: Array<[number, number]>;
   unstakeRate: Array<[number, number]>;
+  withdrawals?: Array<[number, number]>;
 };
 
 export type PoolHistoryOf = PoolHistory & {
@@ -384,6 +401,15 @@ export type PoolHolding = {
   profitUsd: number;
   tokenBalance: number;
   valueUsd: number;
+};
+
+export type PoolLatency = {
+  last30d?: null | Quantiles;
+  months: MonthLatency[];
+  pending: Pending;
+  poolId: number;
+  stakeToken: string;
+  symbol: string;
 };
 
 export type PoolReport = Stats & {
@@ -461,6 +487,17 @@ export type PriceDay = {
 };
 
 export type PriceHistory = Record<string, PriceDay>;
+
+export type Quantiles = {
+  maxH: number;
+  n: number;
+  p50H: number;
+  p90H: number;
+  p99H: number;
+  within1h: number;
+  within24h: number;
+  within5m: number;
+};
 
 export type Role = "driver" | "admin";
 
@@ -603,6 +640,15 @@ export interface ClaimsQuery {
   offset?: number;
 }
 
+export interface PoolClaimsQuery {
+  fulfilled?: boolean;
+  limit?: number;
+  from?: number;
+  to?: number;
+  /** @deprecated Pool claims support a limit and date filters only. */
+  offset?: number;
+}
+
 export interface HoldersQuery {
   users?: string;
   pool?: number | string;
@@ -694,7 +740,8 @@ export interface ExactSynatraApiClient {
   getPoolFloorHistory(query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<ExactJson<PriceHistory>>;
   getClaim(address: string, options?: ApiRequestOptions): Promise<ExactJson<null | Claim>>;
   getClaims(query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
-  getPoolClaims(pool: number | string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  getClaimsLatency(options?: ApiRequestOptions): Promise<ExactJson<ClaimsLatency>>;
+  getPoolClaims(pool: number | string, query?: PoolClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
   getUserClaims(address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
   getPoolUserClaims(pool: number | string, address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
   getRecentClaims(options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
@@ -750,7 +797,8 @@ export declare class SynatraApiClient {
   getPoolFloorHistory(query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<PriceHistory>;
   getClaim(address: string, options?: ApiRequestOptions): Promise<null | Claim>;
   getClaims(query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
-  getPoolClaims(pool: number | string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
+  getClaimsLatency(options?: ApiRequestOptions): Promise<ClaimsLatency>;
+  getPoolClaims(pool: number | string, query?: PoolClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getUserClaims(address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getPoolUserClaims(pool: number | string, address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<Claim[]>;
   getRecentClaims(options?: ApiRequestOptions): Promise<Claim[]>;
