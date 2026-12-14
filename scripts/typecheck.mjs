@@ -126,9 +126,11 @@ async function checkConsumer(
   void asPublicClient;
 
   const bytes = new Uint8Array(0);
-  const allowPublic: boolean = admin.decodeGlobalAccount(bytes).allowPublicPoolCreation;
+  const allowPublic: boolean | undefined = admin.decodeGlobalAccount(bytes).allowPublicPoolCreation;
   const decodedPool: PoolAccount = admin.decodePoolAccount(bytes);
+  const withdrawer: PublicKey | undefined = decodedPool.withdrawer;
   const claimAmount: U64 = admin.decodeClaimRecordAccount(bytes).receiptAmount;
+  void [allowPublic, withdrawer, claimAmount];
   // @ts-expect-error Raw account bytes are required, not encoded text.
   admin.decodePoolAccount('unparsed');
   // @ts-expect-error The public client does not expose admin decoders.
@@ -139,7 +141,27 @@ async function checkConsumer(
   await admin.buildFulfillInstruction(0, 1, { signer: pk, pool: stakeOnly, claimRecord });
   await admin.buildFulfillTokenInstruction(0, 1, { signer: pk, pool: { stakeToken: pk.toBase58() }, claimRecord });
   await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: stakeOnly });
-  await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: partialPool });
+  await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: partialPool, includeGlobal: true });
+  await admin.buildSetRatesInstruction(0, 100000, 100000, { signer: pk, includeGlobal: true });
+  await admin.buildUpdateLimitInstruction(0, 1000n, { manager: pk, includeGlobal: true });
+  await admin.buildCreatePoolInstruction(
+    {
+      manager: pk,
+      stakeToken: pk,
+      receiptToken: pk,
+      stakeRate: 100000,
+      unstakeRate: 100000,
+      receiptMaxSupply: 1000n,
+      oracle: null,
+      withdrawer: pk,
+    },
+    { signer: pk }
+  );
+  await admin.buildUpdateAdminInstruction(pk, { signer: pk });
+  await admin.buildUpdateManagerInstruction(0, pk, { signer: pk });
+  await admin.buildUpdateOracleInstruction(0, null, { signer: pk });
+  await admin.buildUpdateWithdrawerInstruction(0, pk, { signer: pk });
+  await admin.buildMigratePoolInstruction(0, { signer: pk });
   // @ts-expect-error A supplied pool must identify its stake token.
   await admin.buildFulfillInstruction(0, 1, { pool: { receiptToken: pk }, claimRecord });
   // @ts-expect-error Public stake still needs the receipt token.

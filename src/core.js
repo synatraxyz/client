@@ -1,3 +1,4 @@
+import { Buffer } from 'buffer'
 import * as anchor from '@coral-xyz/anchor'
 import { PUBLIC_IDLS } from './idls-public.js'
 import { SYNATRA_API_URL } from '../api.js'
@@ -33,6 +34,8 @@ export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL'
 )
 export const SPL_MINT_SIZE = 82
+export const LEGACY_POOL_ACCOUNT_SIZE = 176
+export const EXTENDED_POOL_ACCOUNT_SIZE = 208
 export const RATE_SCALE = 100_000
 
 const TEXT_ENCODER = new TextEncoder()
@@ -420,8 +423,39 @@ export function asPublicKey(value, label = 'publicKey') {
   throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
 }
 
-export function normalizePoolAccount(raw) {
-  return {
+export function decodePoolAccountBytes(coder, idlTarget, data) {
+  if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
+    throw new TypeError('Expected Uint8Array account data')
+  }
+  if (idlTarget === 'deployed') {
+    if (data.byteLength < LEGACY_POOL_ACCOUNT_SIZE) {
+      throw new RangeError(
+        `pool account requires at least ${LEGACY_POOL_ACCOUNT_SIZE} bytes, got ${data.byteLength}`
+      )
+    }
+    return coder.decode(
+      'pool',
+      Buffer.from(data.buffer, data.byteOffset, LEGACY_POOL_ACCOUNT_SIZE)
+    )
+  }
+  if (data.byteLength === LEGACY_POOL_ACCOUNT_SIZE) {
+    const padded = Buffer.alloc(EXTENDED_POOL_ACCOUNT_SIZE)
+    padded.set(data, 0)
+    return coder.decode('pool', padded)
+  }
+  if (data.byteLength < EXTENDED_POOL_ACCOUNT_SIZE) {
+    throw new RangeError(
+      `pool account requires ${LEGACY_POOL_ACCOUNT_SIZE} bytes (legacy) or at least ${EXTENDED_POOL_ACCOUNT_SIZE} bytes, got ${data.byteLength}`
+    )
+  }
+  return coder.decode(
+    'pool',
+    Buffer.from(data.buffer, data.byteOffset, EXTENDED_POOL_ACCOUNT_SIZE)
+  )
+}
+
+export function normalizePoolAccount(raw, idlTarget = 'deployed') {
+  const normalized = {
     ...raw,
     id: toExactU64(raw.id),
     stakeRate: toExactU64(raw.stakeRate),
@@ -429,6 +463,10 @@ export function normalizePoolAccount(raw) {
     receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
     nonce: toExactU64(raw.nonce),
   }
+  if (idlTarget === 'latest' && normalized.withdrawer === undefined) {
+    normalized.withdrawer = PublicKey.default
+  }
+  return normalized
 }
 
 export function normalizeClaimRecordAccount(record) {
@@ -672,7 +710,7 @@ export class SynatraCore {
     try {
       const raw = await this.program.account.pool.fetch(poolPublicKey)
       if (!raw) return null
-      return normalizePoolAccount(raw)
+      return normalizePoolAccount(raw, this.idlTarget)
     } catch (err) {
       if (isMissingAccountError(err)) {
         if (this.enableLogging) {
@@ -752,8 +790,11 @@ export class SynatraCore {
     if (!info.owner || !info.owner.equals(this.programPublicKey)) {
       throw new Error('Invalid Global account owner')
     }
-    if (info.data.byteLength < 49) {
-      throw new Error(`Truncated Global account data: expected at least 49 bytes, got ${info.data.byteLength}`)
+    const minGlobalBytes = this.idlTarget === 'deployed' ? 49 : 48
+    if (info.data.byteLength < minGlobalBytes) {
+      throw new Error(
+        `Truncated Global account data: expected at least ${minGlobalBytes} bytes, got ${info.data.byteLength}`
+      )
     }
     for (let i = 0; i < GLOBAL_ACCOUNT_DISCRIMINATOR.length; i++) {
       if (info.data[i] !== GLOBAL_ACCOUNT_DISCRIMINATOR[i]) {
@@ -1511,7 +1552,11 @@ export class SynatraCore {
       try {
         pools.push({
           key,
-          account: this.program.coder.accounts.decode('pool', infos[i].data),
+          account: decodePoolAccountBytes(
+            this.program.coder.accounts,
+            this.idlTarget,
+            infos[i].data
+          ),
         })
       } catch (err) {
         if (this.enableLogging) {
@@ -1548,7 +1593,7 @@ export class SynatraCore {
 
     return pools.map(({ key, account: pool }) => {
       const receiptTokenMint = pool.receiptToken.toString()
-      return {
+      const row = {
         id: toExactU64(pool.id),
         address: key.toBase58(),
         manager: pool.manager.toBase58(),
@@ -1561,6 +1606,10 @@ export class SynatraCore {
         receiptTokenMint,
         currentSupply: supplies.get(receiptTokenMint),
       }
+      if (pool.withdrawer) {
+        row.withdrawer = pool.withdrawer.toBase58()
+      }
+      return row
     })
   }
 

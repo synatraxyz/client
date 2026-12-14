@@ -66,10 +66,6 @@
           "type": "pubkey"
         },
         {
-          "name": "oracle",
-          "type": "pubkey"
-        },
-        {
           "name": "stake_token",
           "type": "pubkey"
         },
@@ -88,6 +84,18 @@
         {
           "name": "nonce",
           "type": "u64"
+        },
+        {
+          "name": "oracle",
+          "type": {
+            "option": "pubkey"
+          }
+        },
+        {
+          "name": "withdrawer",
+          "type": {
+            "option": "pubkey"
+          }
         }
       ]
     },
@@ -403,12 +411,58 @@
         {
           "name": "count",
           "type": "u64"
-        },
-        {
-          "name": "allow_public_pool_creation",
-          "type": "bool"
         }
       ]
+    },
+    {
+      "name": "migrate_pool",
+      "docs": [
+        "Pool manager or global admin: expand a legacy `Pool` account to `POOL_SPACE` (idempotent)."
+      ],
+      "discriminator": [
+        55,
+        170,
+        171,
+        123,
+        210,
+        69,
+        39,
+        172
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
     },
     {
       "name": "set_rates",
@@ -1035,6 +1089,13 @@
           "writable": true
         },
         {
+          "name": "associated_token_program",
+          "docs": [
+            "Retained at index 6 for wire backwards-compatibility with deployed `unstake` clients."
+          ],
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
@@ -1051,20 +1112,19 @@
       ]
     },
     {
-      "name": "update_config",
+      "name": "update_admin",
       "docs": [
-        "Admin-only: change the admin and/or the public pool creation switch.",
-        "Leaves `count` untouched; Global's layout is unchanged."
+        "Admin-only: rotate the global admin wallet."
       ],
       "discriminator": [
-        29,
-        158,
-        252,
-        191,
-        10,
-        83,
-        219,
-        99
+        161,
+        176,
+        40,
+        213,
+        60,
+        184,
+        179,
+        228
       ],
       "accounts": [
         {
@@ -1094,15 +1154,7 @@
       "args": [
         {
           "name": "new_admin",
-          "type": {
-            "option": "pubkey"
-          }
-        },
-        {
-          "name": "allow_public_pool_creation",
-          "type": {
-            "option": "bool"
-          }
+          "type": "pubkey"
         }
       ]
     },
@@ -1121,6 +1173,9 @@
       "accounts": [
         {
           "name": "manager",
+          "docs": [
+            "Pool manager, or (with trailing `Global` PDA) global admin."
+          ],
           "signer": true
         },
         {
@@ -1136,21 +1191,19 @@
       ]
     },
     {
-      "name": "update_pool_roles",
+      "name": "update_manager",
       "docs": [
-        "Hand over a pool's roles. Pass None to leave a role unchanged.",
-        "The pool's current manager may change the manager and/or the oracle.",
-        "The global admin may change the manager only. Pool's layout is unchanged."
+        "Pool manager or global admin: hand over a pool's manager role."
       ],
       "discriminator": [
-        4,
-        222,
-        53,
-        202,
-        246,
-        110,
-        120,
-        227
+        122,
+        100,
+        48,
+        96,
+        37,
+        167,
+        205,
+        59
       ],
       "accounts": [
         {
@@ -1183,15 +1236,113 @@
       "args": [
         {
           "name": "new_manager",
-          "type": {
-            "option": "pubkey"
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "update_oracle",
+      "docs": [
+        "Pool manager or global admin: set or remove (`Pubkey::default()`) a pool's oracle."
+      ],
+      "discriminator": [
+        112,
+        41,
+        209,
+        18,
+        248,
+        226,
+        252,
+        188
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
           }
         },
         {
+          "name": "pool",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
           "name": "new_oracle",
-          "type": {
-            "option": "pubkey"
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "update_withdrawer",
+      "docs": [
+        "Pool manager or global admin: set or remove (`Pubkey::default()`) a pool's withdrawer.",
+        "Transparently expands legacy 176-byte pools to `POOL_SPACE` before writing `withdrawer`."
+      ],
+      "discriminator": [
+        99,
+        229,
+        194,
+        123,
+        31,
+        218,
+        70,
+        48
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
           }
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "new_withdrawer",
+          "type": "pubkey"
         }
       ]
     },
@@ -1210,6 +1361,9 @@
       "accounts": [
         {
           "name": "manager",
+          "docs": [
+            "Pool withdrawer, pool manager, or (with trailing `Global` PDA) global admin."
+          ],
           "signer": true
         },
         {
@@ -1243,6 +1397,9 @@
       "accounts": [
         {
           "name": "manager",
+          "docs": [
+            "Pool withdrawer, pool manager, or (with trailing `Global` PDA) global admin."
+          ],
           "writable": true,
           "signer": true
         },
@@ -1499,16 +1656,16 @@
   ],
   "events": [
     {
-      "name": "ConfigUpdated",
+      "name": "AdminUpdated",
       "discriminator": [
-        40,
-        241,
-        230,
-        122,
-        11,
-        19,
-        198,
-        194
+        69,
+        82,
+        49,
+        171,
+        43,
+        3,
+        80,
+        161
       ]
     },
     {
@@ -1525,16 +1682,55 @@
       ]
     },
     {
-      "name": "PoolRolesUpdated",
+      "name": "PoolManagerUpdated",
       "discriminator": [
-        160,
-        19,
-        46,
-        191,
-        20,
-        196,
+        84,
+        76,
+        126,
+        12,
+        135,
+        157,
+        81,
+        120
+      ]
+    },
+    {
+      "name": "PoolOracleUpdated",
+      "discriminator": [
+        54,
+        35,
+        63,
+        10,
+        116,
+        64,
+        117,
+        29
+      ]
+    },
+    {
+      "name": "PoolWithdrawerUpdated",
+      "discriminator": [
+        210,
+        132,
+        107,
+        250,
         90,
-        160
+        182,
+        159,
+        207
+      ]
+    },
+    {
+      "name": "PoolWithdrawn",
+      "discriminator": [
+        23,
+        62,
+        221,
+        23,
+        53,
+        222,
+        69,
+        207
       ]
     },
     {
@@ -1615,7 +1811,7 @@
     {
       "code": 6012,
       "name": "AdminCannotSetOracle",
-      "msg": "Only the pool manager can change the oracle"
+      "msg": "Reserved (unused)"
     },
     {
       "code": 6013,
@@ -1646,9 +1842,50 @@
       "code": 6018,
       "name": "PoolTypeMismatch",
       "msg": "Pool stake token does not match this instruction type"
+    },
+    {
+      "code": 6019,
+      "name": "InvalidFreezeAuthority",
+      "msg": "Receipt token must not have a freeze authority"
+    },
+    {
+      "code": 6020,
+      "name": "InvalidStakeToken",
+      "msg": "Invalid pool stake token"
+    },
+    {
+      "code": 6021,
+      "name": "InvalidWithdrawAmount",
+      "msg": "Withdraw amount must be greater than zero"
+    },
+    {
+      "code": 6022,
+      "name": "InvalidWithdrawDestination",
+      "msg": "Withdraw destination cannot be the pool itself"
+    },
+    {
+      "code": 6023,
+      "name": "PoolMigrationRequired",
+      "msg": "Pool account must be migrated before using this instruction"
     }
   ],
   "types": [
+    {
+      "name": "AdminUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "old_admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "new_admin",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
     {
       "name": "ClaimRecord",
       "type": {
@@ -1682,30 +1919,6 @@
       }
     },
     {
-      "name": "ConfigUpdated",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "old_admin",
-            "type": "pubkey"
-          },
-          {
-            "name": "new_admin",
-            "type": "pubkey"
-          },
-          {
-            "name": "old_allow_public_pool_creation",
-            "type": "bool"
-          },
-          {
-            "name": "new_allow_public_pool_creation",
-            "type": "bool"
-          }
-        ]
-      }
-    },
-    {
       "name": "Global",
       "type": {
         "kind": "struct",
@@ -1717,10 +1930,6 @@
           {
             "name": "count",
             "type": "u64"
-          },
-          {
-            "name": "allow_public_pool_creation",
-            "type": "bool"
           }
         ]
       }
@@ -1785,12 +1994,16 @@
           {
             "name": "nonce",
             "type": "u64"
+          },
+          {
+            "name": "withdrawer",
+            "type": "pubkey"
           }
         ]
       }
     },
     {
-      "name": "PoolRolesUpdated",
+      "name": "PoolManagerUpdated",
       "type": {
         "kind": "struct",
         "fields": [
@@ -1805,6 +2018,18 @@
           {
             "name": "new_manager",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolOracleUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
           },
           {
             "name": "old_oracle",
@@ -1813,6 +2038,54 @@
           {
             "name": "new_oracle",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolWithdrawerUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "old_withdrawer",
+            "type": "pubkey"
+          },
+          {
+            "name": "new_withdrawer",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolWithdrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "destination",
+            "type": "pubkey"
+          },
+          {
+            "name": "token",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
           }
         ]
       }

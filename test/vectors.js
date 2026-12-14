@@ -48,6 +48,7 @@ const latestAdminIdl = resolveIdl({ target: 'latest', surface: 'admin', programA
 const deployedIxCoder = new BorshInstructionCoder(deployedAdminIdl)
 const latestIxCoder = new BorshInstructionCoder(latestAdminIdl)
 const accountsCoder = new BorshAccountsCoder(deployedAdminIdl)
+const latestAccountsCoder = new BorshAccountsCoder(latestAdminIdl)
 
 const meta = (pubkey, signer, writable) => ({ pubkey: pubkey.toBase58(), signer, writable })
 
@@ -211,11 +212,19 @@ export const buildVectors = async () => {
         },
         keys: buildKeysFromIdl(idl, 'initialize', { signer: USER, global: globalPda }),
         data: coder
-          .encode('initialize', {
-            admin: MANAGER,
-            count: new BN(0),
-            allow_public_pool_creation: false,
-          })
+          .encode(
+            'initialize',
+            target === 'deployed'
+              ? {
+                  admin: MANAGER,
+                  count: new BN(0),
+                  allow_public_pool_creation: false,
+                }
+              : {
+                  admin: MANAGER,
+                  count: new BN(0),
+                }
+          )
           .toString('hex'),
       },
       {
@@ -226,6 +235,7 @@ export const buildVectors = async () => {
           pool_id: 2,
           manager: MANAGER.toBase58(),
           oracle: ORACLE.toBase58(),
+          withdrawer: target === 'latest' ? PAYER.toBase58() : null,
           stake_token: USDC.toBase58(),
           receipt_token: RECEIPTS[1].toBase58(),
           stake_rate: '100000',
@@ -240,15 +250,29 @@ export const buildVectors = async () => {
           receipt_token: RECEIPTS[1],
         }),
         data: coder
-          .encode('create_pool', {
-            manager: MANAGER,
-            oracle: ORACLE,
-            stake_token: USDC,
-            stake_rate: new BN(100_000),
-            unstake_rate: new BN(100_000),
-            receipt_max_supply: new BN('1000000000000'),
-            nonce: new BN(0),
-          })
+          .encode(
+            'create_pool',
+            target === 'deployed'
+              ? {
+                  manager: MANAGER,
+                  oracle: ORACLE,
+                  stake_token: USDC,
+                  stake_rate: new BN(100_000),
+                  unstake_rate: new BN(100_000),
+                  receipt_max_supply: new BN('1000000000000'),
+                  nonce: new BN(0),
+                }
+              : {
+                  manager: MANAGER,
+                  stake_token: USDC,
+                  stake_rate: new BN(100_000),
+                  unstake_rate: new BN(100_000),
+                  receipt_max_supply: new BN('1000000000000'),
+                  nonce: new BN(0),
+                  oracle: ORACLE,
+                  withdrawer: PAYER,
+                }
+          )
           .toString('hex'),
       },
       {
@@ -388,59 +412,228 @@ export const buildVectors = async () => {
       cases.push(
         {
           target,
-          name: 'update_config',
-          variant: 'both_some',
+          name: 'create_pool',
+          variant: 'roles_none',
           params: {
             signer: USER.toBase58(),
-            new_admin: MANAGER.toBase58(),
-            allow_public_pool_creation: true,
+            pool_id: 2,
+            manager: MANAGER.toBase58(),
+            oracle: null,
+            withdrawer: null,
+            stake_token: USDC.toBase58(),
+            receipt_token: RECEIPTS[1].toBase58(),
+            stake_rate: '100000',
+            unstake_rate: '100000',
+            receipt_max_supply: '1000000000000',
+            nonce: '0',
           },
-          keys: buildKeysFromIdl(idl, 'update_config', { signer: USER, global: globalPda }),
+          keys: buildKeysFromIdl(idl, 'create_pool', {
+            signer: USER,
+            global: globalPda,
+            pool: pool2,
+            receipt_token: RECEIPTS[1],
+          }),
           data: coder
-            .encode('update_config', {
-              new_admin: MANAGER,
-              allow_public_pool_creation: true,
+            .encode('create_pool', {
+              manager: MANAGER,
+              stake_token: USDC,
+              stake_rate: new BN(100_000),
+              unstake_rate: new BN(100_000),
+              receipt_max_supply: new BN('1000000000000'),
+              nonce: new BN(0),
+              oracle: null,
+              withdrawer: null,
             })
             .toString('hex'),
         },
         {
           target,
-          name: 'update_config',
-          variant: 'admin_none',
-          params: {
-            signer: USER.toBase58(),
-            new_admin: null,
-            allow_public_pool_creation: false,
-          },
-          keys: buildKeysFromIdl(idl, 'update_config', { signer: USER, global: globalPda }),
-          data: coder
-            .encode('update_config', {
-              new_admin: null,
-              allow_public_pool_creation: false,
-            })
-            .toString('hex'),
-        },
-        {
-          target,
-          name: 'update_pool_roles',
-          variant: 'oracle_only',
+          name: 'set_rates',
+          variant: 'as_admin',
           params: {
             signer: USER.toBase58(),
             pool_id: 0,
-            new_manager: null,
+            stake_rate: '105000',
+            unstake_rate: '104500',
+            include_global: true,
+          },
+          keys: [
+            ...buildKeysFromIdl(idl, 'set_rates', { signer: USER, pool: pool0 }),
+            meta(globalPda, false, false),
+          ],
+          data: coder
+            .encode('set_rates', {
+              stake_rate: new BN(105_000),
+              unstake_rate: new BN(104_500),
+            })
+            .toString('hex'),
+        },
+        {
+          target,
+          name: 'update_limit',
+          variant: 'as_admin',
+          params: {
+            manager: USER.toBase58(),
+            pool_id: 1,
+            new_limit: '5000000000',
+            include_global: true,
+          },
+          keys: [
+            ...buildKeysFromIdl(idl, 'update_limit', { manager: USER, pool: pool1 }),
+            meta(globalPda, false, false),
+          ],
+          data: coder.encode('update_limit', { new_limit: new BN('5000000000') }).toString('hex'),
+        },
+        {
+          target,
+          name: 'withdraw_sol',
+          variant: 'as_admin',
+          params: {
+            manager: USER.toBase58(),
+            pool_id: 0,
+            amount: '500000000',
+            destination: DESTINATION.toBase58(),
+            include_global: true,
+          },
+          keys: [
+            ...buildKeysFromIdl(idl, 'withdraw_sol', {
+              manager: USER,
+              pool: pool0,
+              destination: DESTINATION,
+            }),
+            meta(globalPda, false, false),
+          ],
+          data: coder.encode('withdraw_sol', { amount: new BN(500_000_000) }).toString('hex'),
+        },
+        {
+          target,
+          name: 'withdraw_token',
+          variant: 'as_admin',
+          params: {
+            manager: USER.toBase58(),
+            pool_id: 1,
+            amount: '250000000',
+            token_mint: USDC.toBase58(),
+            destination: DESTINATION.toBase58(),
+            include_global: true,
+          },
+          keys: [
+            ...buildKeysFromIdl(idl, 'withdraw_token', {
+              manager: USER,
+              pool: pool1,
+              token: USDC,
+              destination: DESTINATION,
+              pool_ata: ata(pool1, USDC),
+              destination_ata: ata(DESTINATION, USDC),
+            }),
+            meta(globalPda, false, false),
+          ],
+          data: coder.encode('withdraw_token', { amount: new BN(250_000_000) }).toString('hex'),
+        },
+        {
+          target,
+          name: 'update_admin',
+          params: {
+            signer: USER.toBase58(),
+            new_admin: MANAGER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'update_admin', { signer: USER, global: globalPda }),
+          data: coder.encode('update_admin', { new_admin: MANAGER }).toString('hex'),
+        },
+        {
+          target,
+          name: 'update_manager',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+            new_manager: MANAGER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'update_manager', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('update_manager', { new_manager: MANAGER }).toString('hex'),
+        },
+        {
+          target,
+          name: 'update_oracle',
+          variant: 'set',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
             new_oracle: ORACLE.toBase58(),
           },
-          keys: buildKeysFromIdl(idl, 'update_pool_roles', {
+          keys: buildKeysFromIdl(idl, 'update_oracle', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('update_oracle', { new_oracle: ORACLE }).toString('hex'),
+        },
+        {
+          target,
+          name: 'update_oracle',
+          variant: 'unset',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+            new_oracle: null,
+          },
+          keys: buildKeysFromIdl(idl, 'update_oracle', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('update_oracle', { new_oracle: PublicKey.default }).toString('hex'),
+        },
+        {
+          target,
+          name: 'update_withdrawer',
+          variant: 'set',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+            new_withdrawer: PAYER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'update_withdrawer', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('update_withdrawer', { new_withdrawer: PAYER }).toString('hex'),
+        },
+        {
+          target,
+          name: 'update_withdrawer',
+          variant: 'unset',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+            new_withdrawer: null,
+          },
+          keys: buildKeysFromIdl(idl, 'update_withdrawer', {
             signer: USER,
             global: globalPda,
             pool: pool0,
           }),
           data: coder
-            .encode('update_pool_roles', {
-              new_manager: null,
-              new_oracle: ORACLE,
-            })
+            .encode('update_withdrawer', { new_withdrawer: PublicKey.default })
             .toString('hex'),
+        },
+        {
+          target,
+          name: 'migrate_pool',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+          },
+          keys: buildKeysFromIdl(idl, 'migrate_pool', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('migrate_pool', {}).toString('hex'),
         }
       )
     }
@@ -499,6 +692,34 @@ export const buildVectors = async () => {
       name: 'Global',
       fields: globalAccount,
       data: (await accountsCoder.encode('Global', toBn(globalAccount))).toString('base64'),
+    },
+  ]
+
+  const latestPool = {
+    ...pool,
+    withdrawer: PAYER.toBase58(),
+  }
+  const latestGlobalAccount = {
+    admin: MANAGER.toBase58(),
+    count: '6',
+  }
+  const latestAccounts = [
+    {
+      name: 'Pool',
+      fields: latestPool,
+      data: (await latestAccountsCoder.encode('Pool', toBn(latestPool))).toString('base64'),
+    },
+    {
+      name: 'ClaimRecord',
+      fields: claim,
+      data: (await latestAccountsCoder.encode('ClaimRecord', toBn(claim))).toString('base64'),
+    },
+    {
+      name: 'Global',
+      fields: latestGlobalAccount,
+      data: (
+        await latestAccountsCoder.encode('Global', toBn(latestGlobalAccount))
+      ).toString('base64'),
     },
   ]
 
@@ -617,6 +838,7 @@ export const buildVectors = async () => {
     largeU64Instructions,
     adminInstructions,
     accounts,
+    latestAccounts,
     rateMath,
   }
 }

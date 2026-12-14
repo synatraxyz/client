@@ -11,7 +11,9 @@ import {
   SynatraCore,
   SystemProgram,
   TOKEN_PROGRAM_ID,
+  U64_MAX,
   asPublicKey,
+  decodePoolAccountBytes,
   getAta,
   getClaimRecordPda,
   getGlobalPda,
@@ -106,7 +108,10 @@ export class SynatraAdminClient extends SynatraCore {
   }
 
   decodePoolAccount(data) {
-    return normalizePoolAccount(decodeAccount(this.program.coder.accounts, 'pool', data))
+    return normalizePoolAccount(
+      decodePoolAccountBytes(this.program.coder.accounts, this.idlTarget, data),
+      this.idlTarget
+    )
   }
 
   decodeClaimRecordAccount(data) {
@@ -153,7 +158,11 @@ export class SynatraAdminClient extends SynatraCore {
     if (!accountInfo.owner || !accountInfo.owner.equals(this.programPublicKey)) {
       throw new Error('Invalid pool account owner')
     }
-    const decoded = this.program.coder.accounts.decode('pool', accountInfo.data)
+    const decoded = decodePoolAccountBytes(
+      this.program.coder.accounts,
+      this.idlTarget,
+      accountInfo.data
+    )
     if (decoded.stakeToken.toBase58() !== SOLANA_TOKEN_ADDRESS) {
       throw new Error('Pool is not a native SOL pool')
     }
@@ -209,14 +218,49 @@ export class SynatraAdminClient extends SynatraCore {
     }
   }
 
+  _withOptionalGlobalRemaining(builder, opts) {
+    if (opts?.includeGlobal === undefined || opts?.includeGlobal === false) {
+      return builder
+    }
+    if (opts.includeGlobal !== true) {
+      throw new TypeError('opts.includeGlobal must be a boolean')
+    }
+    if (this.idlTarget === 'deployed') {
+      throw new Error(
+        'opts.includeGlobal is not supported on IDL target "deployed". Pass { idlTarget: "latest" } to authorize via trailing Global PDA.'
+      )
+    }
+    return builder.remainingAccounts([
+      { pubkey: this.globalPublicKey, isSigner: false, isWritable: false },
+    ])
+  }
+
   async buildInitializeInstruction(adminPublicKey, count, allowPublicPoolCreation = false, opts = {}) {
-    const signer = this._resolveAdminSigner(opts)
+    let resolvedFlag = allowPublicPoolCreation
+    let resolvedOpts = opts
+    if (
+      arguments.length === 3 &&
+      allowPublicPoolCreation !== null &&
+      typeof allowPublicPoolCreation === 'object' &&
+      !Array.isArray(allowPublicPoolCreation)
+    ) {
+      resolvedFlag = false
+      resolvedOpts = allowPublicPoolCreation
+    }
+    const signer = this._resolveAdminSigner(resolvedOpts)
     const admin = asPublicKey(adminPublicKey, 'adminPublicKey')
+    if (admin.equals(PublicKey.default)) {
+      throw new Error('adminPublicKey cannot be the default public key')
+    }
     const parsedCount = parseNonNegativeU64(count, 'count')
-    if (typeof allowPublicPoolCreation !== 'boolean') {
+    if (typeof resolvedFlag !== 'boolean') {
       throw new Error('allowPublicPoolCreation must be a boolean')
     }
-    return this._requireMethod('initialize')(admin, this._toBn(parsedCount), allowPublicPoolCreation)
+    const call =
+      this.idlTarget === 'deployed'
+        ? this._requireMethod('initialize')(admin, this._toBn(parsedCount), resolvedFlag)
+        : this._requireMethod('initialize')(admin, this._toBn(parsedCount))
+    return call
       .accounts({
         signer,
         global: this.globalPublicKey,
@@ -241,6 +285,7 @@ export class SynatraAdminClient extends SynatraCore {
     const {
       manager,
       oracle,
+      withdrawer,
       stakeToken,
       receiptToken,
       stakeRate,
@@ -257,26 +302,83 @@ export class SynatraAdminClient extends SynatraCore {
       'poolId'
     )
     this._validatePoolId(resolvedPoolId)
+    const managerKey = asPublicKey(manager, 'manager')
+    if (managerKey.equals(PublicKey.default)) {
+      throw new Error('manager cannot be the default public key')
+    }
+    const stakeTokenKey = asPublicKey(stakeToken, 'stakeToken')
+    if (stakeTokenKey.equals(PublicKey.default)) {
+      throw new Error('stakeToken cannot be the default public key')
+    }
+    const receiptTokenKey = asPublicKey(receiptToken, 'receiptToken')
+    if (receiptTokenKey.equals(PublicKey.default)) {
+      throw new Error('receiptToken cannot be the default public key')
+    }
     const parsedStakeRate = parsePositiveU64(stakeRate, 'stakeRate')
     const parsedUnstakeRate = parsePositiveU64(unstakeRate, 'unstakeRate')
     const parsedReceiptMaxSupply = parseNonNegativeU64(receiptMaxSupply, 'receiptMaxSupply')
     const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
     const poolPublicKey = this._getPoolPublicKey(resolvedPoolId)
 
-    return this._requireMethod('createPool')(
-      asPublicKey(manager, 'manager'),
-      asPublicKey(oracle, 'oracle'),
-      asPublicKey(stakeToken, 'stakeToken'),
-      this._toBn(parsedStakeRate),
-      this._toBn(parsedUnstakeRate),
-      this._toBn(parsedReceiptMaxSupply),
-      this._toBn(parsedNonce)
-    )
+    let builder
+    if (this.idlTarget === 'deployed') {
+      if (withdrawer !== undefined && withdrawer !== null) {
+        throw new Error(
+          'params.withdrawer is not supported on IDL target "deployed". Pass { idlTarget: "latest" }.'
+        )
+      }
+      const oracleKey = asPublicKey(oracle, 'oracle')
+      if (oracleKey.equals(PublicKey.default)) {
+        throw new Error('oracle cannot be the default public key')
+      }
+      builder = this._requireMethod('createPool')(
+        managerKey,
+        oracleKey,
+        stakeTokenKey,
+        this._toBn(parsedStakeRate),
+        this._toBn(parsedUnstakeRate),
+        this._toBn(parsedReceiptMaxSupply),
+        this._toBn(parsedNonce)
+      )
+    } else {
+      if (stakeTokenKey.equals(receiptTokenKey)) {
+        throw new Error('stakeToken cannot equal receiptToken')
+      }
+      if (parsedNonce === U64_MAX) {
+        throw new Error('nonce cannot be u64::MAX (claim counter exhausted)')
+      }
+      const oracleKey =
+        oracle === undefined || oracle === null ? null : asPublicKey(oracle, 'oracle')
+      if (oracleKey && oracleKey.equals(PublicKey.default)) {
+        throw new Error('oracle cannot be the default public key; pass null or omit to leave unset')
+      }
+      const withdrawerKey =
+        withdrawer === undefined || withdrawer === null
+          ? null
+          : asPublicKey(withdrawer, 'withdrawer')
+      if (withdrawerKey && withdrawerKey.equals(PublicKey.default)) {
+        throw new Error(
+          'withdrawer cannot be the default public key; pass null or omit to leave unset'
+        )
+      }
+      builder = this._requireMethod('createPool')(
+        managerKey,
+        stakeTokenKey,
+        this._toBn(parsedStakeRate),
+        this._toBn(parsedUnstakeRate),
+        this._toBn(parsedReceiptMaxSupply),
+        this._toBn(parsedNonce),
+        oracleKey,
+        withdrawerKey
+      )
+    }
+
+    return builder
       .accounts({
         signer,
         global: this.globalPublicKey,
         pool: poolPublicKey,
-        receiptToken: asPublicKey(receiptToken, 'receiptToken'),
+        receiptToken: receiptTokenKey,
         tokenProgram: TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
       })
@@ -296,21 +398,21 @@ export class SynatraAdminClient extends SynatraCore {
     const parsedStakeRate = parsePositiveU64(stakeRate, 'stakeRate')
     const parsedUnstakeRate = parsePositiveU64(unstakeRate, 'unstakeRate')
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    return this._requireMethod('setRates')(
+    const builder = this._requireMethod('setRates')(
       this._toBn(parsedStakeRate),
       this._toBn(parsedUnstakeRate)
-    )
-      .accounts({
-        signer,
-        pool: poolPublicKey,
-      })
-      .instruction()
+    ).accounts({
+      signer,
+      pool: poolPublicKey,
+    })
+    return this._withOptionalGlobalRemaining(builder, opts).instruction()
   }
 
-  async setRates(poolId, stakeRate, unstakeRate) {
+  async setRates(poolId, stakeRate, unstakeRate, opts = {}) {
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildSetRatesInstruction(poolId, stakeRate, unstakeRate, {
       signer: ctx.signer,
+      includeGlobal: opts?.includeGlobal,
     })
     return this._sendInstruction(ix, ctx)
   }
@@ -321,17 +423,19 @@ export class SynatraAdminClient extends SynatraCore {
     const manager = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
     const parsedLimit = parseNonNegativeU64(newLimit, 'newLimit')
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    return this._requireMethod('updateLimit')(this._toBn(parsedLimit))
-      .accounts({
-        manager,
-        pool: poolPublicKey,
-      })
-      .instruction()
+    const builder = this._requireMethod('updateLimit')(this._toBn(parsedLimit)).accounts({
+      manager,
+      pool: poolPublicKey,
+    })
+    return this._withOptionalGlobalRemaining(builder, opts).instruction()
   }
 
-  async updateLimit(poolId, newLimit) {
+  async updateLimit(poolId, newLimit, opts = {}) {
     const ctx = this._snapshotSigningContext()
-    const ix = await this.buildUpdateLimitInstruction(poolId, newLimit, { manager: ctx.signer })
+    const ix = await this.buildUpdateLimitInstruction(poolId, newLimit, {
+      manager: ctx.signer,
+      includeGlobal: opts?.includeGlobal,
+    })
     return this._sendInstruction(ix, ctx)
   }
 
@@ -440,20 +544,32 @@ export class SynatraAdminClient extends SynatraCore {
     this._validatePoolId(poolId)
     const parsedAmount = parsePositiveU64(amount, 'amount')
     const manager = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
-    return this._requireMethod('withdrawSol')(this._toBn(parsedAmount))
-      .accounts({
-        manager,
-        pool: this._getPoolPublicKey(poolId),
-        destination: asPublicKey(destination, 'destination'),
-        systemProgram: SystemProgram.programId,
-      })
-      .instruction()
+    const destinationKey = asPublicKey(destination, 'destination')
+    if (destinationKey.equals(PublicKey.default)) {
+      throw new Error('destination cannot be the default public key')
+    }
+    const accounts =
+      this.idlTarget === 'deployed'
+        ? {
+            manager,
+            pool: this._getPoolPublicKey(poolId),
+            destination: destinationKey,
+            systemProgram: SystemProgram.programId,
+          }
+        : {
+            manager,
+            pool: this._getPoolPublicKey(poolId),
+            destination: destinationKey,
+          }
+    const builder = this._requireMethod('withdrawSol')(this._toBn(parsedAmount)).accounts(accounts)
+    return this._withOptionalGlobalRemaining(builder, opts).instruction()
   }
 
-  async withdrawSol(poolId, amount, destination) {
+  async withdrawSol(poolId, amount, destination, opts = {}) {
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildWithdrawSolInstruction(poolId, amount, destination, {
       manager: ctx.signer,
+      includeGlobal: opts?.includeGlobal,
     })
     return this._sendInstruction(ix, ctx)
   }
@@ -465,25 +581,28 @@ export class SynatraAdminClient extends SynatraCore {
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const tokenPublicKey = asPublicKey(tokenMint, 'tokenMint')
     const destinationPublicKey = asPublicKey(destination, 'destination')
-    return this._requireMethod('withdrawToken')(this._toBn(parsedAmount))
-      .accounts({
-        manager,
-        pool: poolPublicKey,
-        token: tokenPublicKey,
-        destination: destinationPublicKey,
-        poolAta: this._getAta(poolPublicKey, tokenPublicKey),
-        destinationAta: this._getAta(destinationPublicKey, tokenPublicKey),
-        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
-        tokenProgram: TOKEN_PROGRAM_ID,
-        systemProgram: SystemProgram.programId,
-      })
-      .instruction()
+    if (destinationPublicKey.equals(PublicKey.default)) {
+      throw new Error('destination cannot be the default public key')
+    }
+    const builder = this._requireMethod('withdrawToken')(this._toBn(parsedAmount)).accounts({
+      manager,
+      pool: poolPublicKey,
+      token: tokenPublicKey,
+      destination: destinationPublicKey,
+      poolAta: this._getAta(poolPublicKey, tokenPublicKey),
+      destinationAta: this._getAta(destinationPublicKey, tokenPublicKey),
+      associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    })
+    return this._withOptionalGlobalRemaining(builder, opts).instruction()
   }
 
-  async withdrawToken(poolId, amount, tokenMint, destination) {
+  async withdrawToken(poolId, amount, tokenMint, destination, opts = {}) {
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildWithdrawTokenInstruction(poolId, amount, tokenMint, destination, {
       manager: ctx.signer,
+      includeGlobal: opts?.includeGlobal,
     })
     return this._sendInstruction(ix, ctx)
   }
@@ -503,31 +622,22 @@ export class SynatraAdminClient extends SynatraCore {
     return this.buildWithdrawTokenInstruction(poolId, amount, stakeToken, destination, opts)
   }
 
-  async withdraw(poolId, amount, destination) {
+  async withdraw(poolId, amount, destination, opts = {}) {
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildWithdrawInstruction(poolId, amount, destination, {
       manager: ctx.signer,
+      includeGlobal: opts?.includeGlobal,
     })
     return this._sendInstruction(ix, ctx)
   }
 
-  async buildUpdateConfigInstruction(newAdminPublicKey = null, allowPublicPoolCreation = null, opts = {}) {
+  async buildUpdateAdminInstruction(newAdminPublicKey, opts = {}) {
     const signer = this._resolveAdminSigner(opts)
-    const admin =
-      newAdminPublicKey === null || newAdminPublicKey === undefined
-        ? null
-        : asPublicKey(newAdminPublicKey, 'newAdminPublicKey')
-    if (admin && admin.equals(PublicKey.default)) {
+    const newAdmin = asPublicKey(newAdminPublicKey, 'newAdminPublicKey')
+    if (newAdmin.equals(PublicKey.default)) {
       throw new Error('newAdminPublicKey cannot be the default public key')
     }
-    let flag = null
-    if (allowPublicPoolCreation !== null && allowPublicPoolCreation !== undefined) {
-      if (typeof allowPublicPoolCreation !== 'boolean') {
-        throw new Error('allowPublicPoolCreation must be a boolean')
-      }
-      flag = allowPublicPoolCreation
-    }
-    return this._requireMethod('updateConfig')(admin, flag)
+    return this._requireMethod('updateAdmin')(newAdmin)
       .accounts({
         signer,
         global: this.globalPublicKey,
@@ -535,42 +645,23 @@ export class SynatraAdminClient extends SynatraCore {
       .instruction()
   }
 
-  async updateConfig(newAdminPublicKey = null, allowPublicPoolCreation = null) {
+  async updateAdmin(newAdminPublicKey) {
     const ctx = this._snapshotSigningContext()
-    const ix = await this.buildUpdateConfigInstruction(newAdminPublicKey, allowPublicPoolCreation, {
+    const ix = await this.buildUpdateAdminInstruction(newAdminPublicKey, {
       signer: ctx.signer,
     })
     return this._sendInstruction(ix, ctx)
   }
 
-  async buildUpdatePoolRolesInstruction(
-    poolId,
-    newManagerPublicKey = null,
-    newOraclePublicKey = null,
-    opts = {}
-  ) {
+  async buildUpdateManagerInstruction(poolId, newManagerPublicKey, opts = {}) {
     this._validatePoolId(poolId)
+    if (opts?.pool) this._assertPoolIdMatches(opts.pool, poolId)
     const signer = this._resolveAdminSigner(opts, { allowManager: true })
-    const manager =
-      newManagerPublicKey === null || newManagerPublicKey === undefined
-        ? null
-        : asPublicKey(newManagerPublicKey, 'newManagerPublicKey')
-    const oracle =
-      newOraclePublicKey === null || newOraclePublicKey === undefined
-        ? null
-        : asPublicKey(newOraclePublicKey, 'newOraclePublicKey')
-    if (!manager && !oracle) {
-      throw new Error(
-        'updatePoolRoles requires at least one of newManagerPublicKey or newOraclePublicKey'
-      )
-    }
-    if (manager && manager.equals(PublicKey.default)) {
+    const newManager = asPublicKey(newManagerPublicKey, 'newManagerPublicKey')
+    if (newManager.equals(PublicKey.default)) {
       throw new Error('newManagerPublicKey cannot be the default public key')
     }
-    if (oracle && oracle.equals(PublicKey.default)) {
-      throw new Error('newOraclePublicKey cannot be the default public key')
-    }
-    return this._requireMethod('updatePoolRoles')(manager, oracle)
+    return this._requireMethod('updateManager')(newManager)
       .accounts({
         signer,
         global: this.globalPublicKey,
@@ -579,14 +670,84 @@ export class SynatraAdminClient extends SynatraCore {
       .instruction()
   }
 
-  async updatePoolRoles(poolId, newManagerPublicKey = null, newOraclePublicKey = null) {
+  async updateManager(poolId, newManagerPublicKey) {
     const ctx = this._snapshotSigningContext()
-    const ix = await this.buildUpdatePoolRolesInstruction(
-      poolId,
-      newManagerPublicKey,
-      newOraclePublicKey,
-      { signer: ctx.signer }
-    )
+    const ix = await this.buildUpdateManagerInstruction(poolId, newManagerPublicKey, {
+      signer: ctx.signer,
+    })
+    return this._sendInstruction(ix, ctx)
+  }
+
+  async buildUpdateOracleInstruction(poolId, newOraclePublicKey = null, opts = {}) {
+    this._validatePoolId(poolId)
+    if (opts?.pool) this._assertPoolIdMatches(opts.pool, poolId)
+    const signer = this._resolveAdminSigner(opts, { allowManager: true })
+    const newOracle =
+      newOraclePublicKey === null || newOraclePublicKey === undefined
+        ? PublicKey.default
+        : asPublicKey(newOraclePublicKey, 'newOraclePublicKey')
+    return this._requireMethod('updateOracle')(newOracle)
+      .accounts({
+        signer,
+        global: this.globalPublicKey,
+        pool: this._getPoolPublicKey(poolId),
+      })
+      .instruction()
+  }
+
+  async updateOracle(poolId, newOraclePublicKey = null) {
+    const ctx = this._snapshotSigningContext()
+    const ix = await this.buildUpdateOracleInstruction(poolId, newOraclePublicKey, {
+      signer: ctx.signer,
+    })
+    return this._sendInstruction(ix, ctx)
+  }
+
+  async buildUpdateWithdrawerInstruction(poolId, newWithdrawerPublicKey = null, opts = {}) {
+    this._validatePoolId(poolId)
+    if (opts?.pool) this._assertPoolIdMatches(opts.pool, poolId)
+    const signer = this._resolveAdminSigner(opts, { allowManager: true })
+    const newWithdrawer =
+      newWithdrawerPublicKey === null || newWithdrawerPublicKey === undefined
+        ? PublicKey.default
+        : asPublicKey(newWithdrawerPublicKey, 'newWithdrawerPublicKey')
+    return this._requireMethod('updateWithdrawer')(newWithdrawer)
+      .accounts({
+        signer,
+        global: this.globalPublicKey,
+        pool: this._getPoolPublicKey(poolId),
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction()
+  }
+
+  async updateWithdrawer(poolId, newWithdrawerPublicKey = null) {
+    const ctx = this._snapshotSigningContext()
+    const ix = await this.buildUpdateWithdrawerInstruction(poolId, newWithdrawerPublicKey, {
+      signer: ctx.signer,
+    })
+    return this._sendInstruction(ix, ctx)
+  }
+
+  async buildMigratePoolInstruction(poolId, opts = {}) {
+    this._validatePoolId(poolId)
+    if (opts?.pool) this._assertPoolIdMatches(opts.pool, poolId)
+    const signer = this._resolveAdminSigner(opts, { allowManager: true })
+    return this._requireMethod('migratePool')()
+      .accounts({
+        signer,
+        global: this.globalPublicKey,
+        pool: this._getPoolPublicKey(poolId),
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction()
+  }
+
+  async migratePool(poolId) {
+    const ctx = this._snapshotSigningContext()
+    const ix = await this.buildMigratePoolInstruction(poolId, {
+      signer: ctx.signer,
+    })
     return this._sendInstruction(ix, ctx)
   }
 }

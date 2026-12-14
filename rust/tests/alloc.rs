@@ -71,8 +71,7 @@ fn measure<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (out, after - before)
 }
 
-#[test]
-fn hot_path_allocation_budgets() {
+fn check_zero_allocation_hot_paths() {
     let vectors: Value = serde_json::from_str(include_str!("../../test/vectors.json")).unwrap();
     let pool_bytes = base64::engine::general_purpose::STANDARD
         .decode(vectors["accounts"][0]["data"].as_str().unwrap())
@@ -86,13 +85,8 @@ fn hot_path_allocation_budgets() {
 
     let prog = program_id();
     let user = Pubkey([3u8; 32]);
-    let admin_pk = Pubkey([4u8; 32]);
     let mint = Pubkey([5u8; 32]);
-    let receipt = Pubkey([6u8; 32]);
-    let claimer = Pubkey([7u8; 32]);
-    let dest = Pubkey([8u8; 32]);
 
-    // 0-allocation operations
     let (parsed, allocs) =
         measure(|| "synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur".parse::<Pubkey>());
     assert!(parsed.is_ok());
@@ -148,6 +142,15 @@ fn hot_path_allocation_budgets() {
 
     let (_, allocs) = measure(|| preview_unstake(1_000_000_000, 104_500));
     assert_eq!(allocs, 0, "preview_unstake must be 0 allocs");
+}
+
+fn check_instruction_builder_allocation_budgets() {
+    let user = Pubkey([3u8; 32]);
+    let admin_pk = Pubkey([4u8; 32]);
+    let mint = Pubkey([5u8; 32]);
+    let receipt = Pubkey([6u8; 32]);
+    let claimer = Pubkey([7u8; 32]);
+    let dest = Pubkey([8u8; 32]);
 
     // 2-allocation instruction builders (1 Vec<AccountMeta> + 1 Vec<u8>)
     let (_, allocs) = measure(|| stake_sol(&user, 0, &receipt, 1_000));
@@ -165,7 +168,8 @@ fn hot_path_allocation_budgets() {
     let params = CreatePoolParams {
         pool_id: 2,
         manager: admin_pk,
-        oracle: admin_pk,
+        oracle: Some(admin_pk),
+        withdrawer: None,
         stake_token: mint,
         receipt_token: receipt,
         stake_rate: RATE_SCALE,
@@ -194,9 +198,24 @@ fn hot_path_allocation_budgets() {
     let (_, allocs) = measure(|| admin::withdraw_token(&user, 1, 250, &mint, &dest));
     assert_eq!(allocs, 2, "admin::withdraw_token must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::update_config(&user, Some(admin_pk), Some(true)));
-    assert_eq!(allocs, 2, "admin::update_config must be 2 allocs");
+    let (_, allocs) = measure(|| admin::update_admin(&user, &admin_pk));
+    assert_eq!(allocs, 2, "admin::update_admin must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::update_pool_roles(&user, 0, Some(admin_pk), None));
-    assert_eq!(allocs, 2, "admin::update_pool_roles must be 2 allocs");
+    let (_, allocs) = measure(|| admin::update_manager(&user, 0, &admin_pk));
+    assert_eq!(allocs, 2, "admin::update_manager must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::update_oracle(&user, 0, Some(&admin_pk)));
+    assert_eq!(allocs, 2, "admin::update_oracle must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::update_withdrawer(&user, 0, Some(&admin_pk)));
+    assert_eq!(allocs, 2, "admin::update_withdrawer must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::migrate_pool(&user, 0));
+    assert_eq!(allocs, 2, "admin::migrate_pool must be 2 allocs");
+}
+
+#[test]
+fn hot_path_allocation_budgets() {
+    check_zero_allocation_hot_paths();
+    check_instruction_builder_allocation_budgets();
 }

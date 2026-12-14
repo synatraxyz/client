@@ -296,6 +296,7 @@ def _build_instruction(
     accounts: Dict[str, Pubkey],
     args: Dict[str, Any],
     *,
+    remaining_accounts: Optional[Sequence[AccountMeta]] = None,
     idl_target: str = 'deployed',
     surface: str = 'public',
     program_id: Pubkey = PROGRAM_ID,
@@ -315,6 +316,8 @@ def _build_instruction(
         )
         for a in ix['accounts']
     ]
+    if remaining_accounts:
+        metas.extend(remaining_accounts)
     data = bytearray(ix['discriminator'])
     for arg in ix['args']:
         arg_name = arg['name']
@@ -487,6 +490,14 @@ def decode_account(
         raise ValueError(f'not a {name} account')
     out, offset = {}, 8
     for field in type_def['type']['fields']:
+        if (
+            name == 'Pool'
+            and idl_target == 'latest'
+            and field['name'] == 'withdrawer'
+            and len(raw) == 176
+        ):
+            out['withdrawer'] = Pubkey(b'\x00' * 32)
+            continue
         kind = field['type']
         size = _SIZES.get(kind) if isinstance(kind, str) else None
         if size is None:
