@@ -59,6 +59,7 @@ import { SynatraAdminClient } from 'synatra-client/admin';
 import {
   SynatraApiClient,
   type Claim,
+  type ClaimsLatency,
   type PartnerView,
   type Pool,
   type PoolDetail,
@@ -172,6 +173,14 @@ async function checkConsumer(
   const count: number | undefined = (await api.getPoolsHistory())['0'].holderCount?.[0]?.[1];
   await api.getHolders({ pool: '0', limit: 10, offset: 0 });
   await api.getHolders({ pool: 0, limit: 0 });
+  const latency: ClaimsLatency = await api.getClaimsLatency({ signal: controller.signal });
+  const within: number | undefined = latency.pools[0]?.last30d?.within5m;
+  const monthly: number = latency.pools[0].months[0].within24h;
+  const paid: number | string = (await exact.getClaimsLatency()).pools[0].pending.amount;
+  const recent: Claim[] = await api.getPoolClaims(0, { fulfilled: true, limit: 20 });
+  await exact.getPoolClaims('0', { from: 0, to: 42, limit: 0 });
+  const deposits: Array<[number, number]> | undefined = (await api.getPoolHistory(0)).deposits;
+  const rawOut: number | string | undefined = (await exact.getPoolsHistory())['0'].withdrawals?.[0][1];
   const pools: Pool[] = await api.getPools();
   const onePool: null | Pool = await api.getPool(0, { onResponse: ({ headers }) => headers.get('etag') });
   const transactions: ParsedTx[] = await api.getTransactions(
