@@ -123,6 +123,12 @@ async function checkConsumer(
   await admin.withdraw(0n, bal, pk);
   void sol;
 
+  const exact = SynatraApiClient.exact();
+  const raw: string | number = (await exact.getClaims())[0].receiptAmount;
+  await exact.getApys({ signal: controller.signal });
+  await exact.getApys({ timeframes: '7d' }, { signal: controller.signal });
+  // @ts-expect-error Exact responses must be narrowed before numeric operations.
+  const rounded: number = raw;
   const api = new SynatraApiClient({ baseUrl: '' });
   const legacy: PoolHistory = { stakeRate: [], unstakeRate: [], maxSupply: [], currentSupply: [] };
   const daily: Array<[number, number]> | undefined = (await api.getPoolHistory(0, { apy: false })).holderCount;

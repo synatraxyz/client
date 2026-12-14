@@ -87,6 +87,10 @@ const claims = await api.getPoolClaims(0, { fulfilled: false })
 
 TypeScript declarations (`types/api.d.ts`) are generated deterministically from `openapi/synatra-api.json` (`npm run api:types && npm run api:types:check`).
 
+### Exact integer reads
+
+Use `SynatraApiClient.exact(options)` with the same options and methods to preserve unquoted integer literals outside the JavaScript safe range as decimal strings. Safe integers remain numbers. Check the type before arithmetic or convert an integer amount with `BigInt(value)`. Fractions and exponent notation keep standard JSON number semantics. Exact reads require a Fetch response with `text()`. The normal constructor still uses `response.json()`.
+
 ### Transaction pages
 
 Pass `onResponse({ status, headers })` in a request's options for metadata from a successful read. Existing methods still return the decoded body. The optional iterator reads a page at a time for the global, pool, user, claim and signer transaction routes.

@@ -1,3 +1,4 @@
+import { parseExactJson } from './src/parse-json.js'
 export { transactionPages } from './src/transaction-pages.js'
 
 export const SYNATRA_API_URL = 'https://api.synatra.xyz'
@@ -217,6 +218,13 @@ function encodeSegment(value, label) {
  * Types are generated deterministically from synatraxyz/api openapi.json (`types/api.d.ts`).
  */
 export class SynatraApiClient {
+  /** Opt into decimal strings for integer literals outside the safe number range. */
+  static exact(options) {
+    const client = new SynatraApiClient(options)
+    client._exactIntegers = true
+    return client
+  }
+
   /**
    * @param {string | { baseUrl?: string, fetch?: typeof globalThis.fetch, headers?: Record<string, string>, timeoutMs?: number }} [options]
    */
@@ -325,7 +333,7 @@ export class SynatraApiClient {
     }
     let data
     try {
-      data = await response.json()
+      data = this._exactIntegers === true ? parseExactJson(await response.text()) : await response.json()
     } catch (cause) {
       throw new Error(
         `Synatra API GET ${routePath} returned invalid JSON: ${cause?.message ?? cause}`,

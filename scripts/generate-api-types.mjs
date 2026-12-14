@@ -422,10 +422,11 @@ function buildQueryInterfaceBlocks(spec, ctx) {
   return blocks.join('\n\n')
 }
 
-function buildMethodDeclarations(spec, ctx) {
+function buildMethodDeclarations(spec, ctx, exact = false) {
   const decls = []
   for (const endpoint of API_ENDPOINTS) {
-    const returnTs = resolveRouteResponseTs(spec, endpoint.route, ctx)
+    const result = resolveRouteResponseTs(spec, endpoint.route, ctx)
+    const returnTs = exact ? `ExactJson<${result}>` : result
     const pathArgs = (endpoint.pathParams || []).map(([name, ts]) => `${name}: ${ts}`)
     if (endpoint.optionsOverload && endpoint.queryType) {
       decls.push(
@@ -510,7 +511,17 @@ ${buildQueryInterfaceBlocks(spec, ctx)}
 
 export declare const SYNATRA_API_URL: string;
 
+export type ExactJson<T> = T extends number ? number | string :
+  T extends object ? { [K in keyof T]: ExactJson<T[K]> } : T;
+
+export interface ExactSynatraApiClient {
+  readonly baseUrl: string;
+
+${buildMethodDeclarations(spec, ctx, true)}
+}
+
 export declare class SynatraApiClient {
+  static exact(options?: string | SynatraApiClientOptions): ExactSynatraApiClient;
   readonly baseUrl: string;
   constructor(options?: string | SynatraApiClientOptions);
 
