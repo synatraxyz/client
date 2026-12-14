@@ -116,6 +116,17 @@ async function checkConsumer(
   const asPublicClient: SynatraClient = admin;
   void asPublicClient;
 
+  const stakeOnly = { stakeToken: pk };
+  const claimRecord = { claimer: pk };
+  await admin.buildFulfillInstruction(0, 1, { signer: pk, pool: stakeOnly, claimRecord });
+  await admin.buildFulfillTokenInstruction(0, 1, { signer: pk, pool: { stakeToken: pk.toBase58() }, claimRecord });
+  await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: stakeOnly });
+  await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: partialPool });
+  // @ts-expect-error A supplied pool must identify its stake token.
+  await admin.buildFulfillInstruction(0, 1, { pool: { receiptToken: pk }, claimRecord });
+  // @ts-expect-error Public stake still needs the receipt token.
+  await client.buildStakeInstruction(0, 1n, { pool: stakeOnly });
+
   const bal: U64 = await admin.getPoolBalance('0');
   const sol: U64 = await admin.getWithdrawableSol(0n);
   await admin.withdraw(0n, bal, pk);

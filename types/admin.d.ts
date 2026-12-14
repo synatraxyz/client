@@ -63,6 +63,10 @@ export interface AdminSignerOptions {
   payer?: PublicKey | string;
 }
 
+// These builders select the instruction by stake mint alone. Other pool fields
+// remain accepted, including the receipt mint when a full pool is available.
+type AdminPoolInput = Omit<PoolLike, 'receiptToken'> & { receiptToken?: PoolLike['receiptToken'] };
+
 export interface CreatePoolParams {
   poolId?: U64Input;
   manager: PublicKey | string;
@@ -131,14 +135,14 @@ export declare class SynatraAdminClient extends SynatraClient {
   buildFulfillTokenInstruction(
     poolId: U64Input,
     nonce: U64Input,
-    opts?: AdminSignerOptions & { pool?: PoolLike; claimRecord?: ClaimRecordLike }
+    opts?: AdminSignerOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
   fulfillToken(poolId: U64Input, nonce: U64Input): Promise<string>;
 
   buildFulfillInstruction(
     poolId: U64Input,
     nonce: U64Input,
-    opts?: AdminSignerOptions & { pool?: PoolLike; claimRecord?: ClaimRecordLike }
+    opts?: AdminSignerOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
   fulfill(poolId: U64Input, nonce: U64Input): Promise<string>;
 
@@ -168,7 +172,7 @@ export declare class SynatraAdminClient extends SynatraClient {
     poolId: U64Input,
     amount: U64Input,
     destination: PublicKey | string,
-    opts?: AdminSignerOptions & { pool?: PoolLike }
+    opts?: AdminSignerOptions & { pool?: AdminPoolInput }
   ): Promise<TransactionInstruction>;
   withdraw(poolId: U64Input, amount: U64Input, destination: PublicKey | string): Promise<string>;
 

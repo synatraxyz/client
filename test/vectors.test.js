@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Keypair, PublicKey } from '@solana/web3.js'
 import { SynatraClient, getAta, previewStake, previewUnstake, toExactU64 } from '../SynatraClient.js'
-import { SynatraAdminClient } from '../admin.js'
+import { SOLANA_TOKEN_ADDRESS, SynatraAdminClient } from '../admin.js'
 import { syncIdls } from '../scripts/sync-idls.mjs'
 import { buildVectors } from './vectors.js'
 
@@ -175,6 +175,29 @@ describe('cross-language vectors', () => {
         expect(normalizeKeys(ix)).toEqual(v.keys)
         expect(Buffer.from(ix.data).toString('hex')).toBe(v.data)
       }
+    }
+  })
+
+  test('minimal and complete pools produce identical unsigned fulfill and withdrawal instructions', async () => {
+    const { user, manager, payer, receiptMints, atas } = read('./vectors.json')
+    const admin = new SynatraAdminClient('https://offline.invalid')
+    for (const stakeToken of [SOLANA_TOKEN_ADDRESS, atas[1].mint]) {
+      const minimal = { stakeToken }
+      const full = { ...minimal, receiptToken: receiptMints[0] }
+      const build = async pool => {
+        const opts = { signer: manager, pool, claimRecord: { claimer: user } }
+        const instructions = [
+          await admin.buildFulfillInstruction(1, 7, opts),
+          await admin.buildWithdrawInstruction(1, '9007199254740993', payer, { manager, pool }),
+        ]
+        if (stakeToken !== SOLANA_TOKEN_ADDRESS) {
+          instructions.push(await admin.buildFulfillTokenInstruction(1, 7, opts))
+        }
+        return instructions.map(ix => ({
+          program: ix.programId.toBase58(), keys: normalizeKeys(ix), data: ix.data.toString('hex'),
+        }))
+      }
+      expect(await build(minimal)).toEqual(await build(full))
     }
   })
 

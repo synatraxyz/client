@@ -66,6 +66,8 @@ const ix = await admin.buildSetRatesInstruction(0, 105_000, 104_500, {
 })
 ```
 
+When supplying a pool to `buildFulfillInstruction`, `buildFulfillTokenInstruction` or `buildWithdrawInstruction`, the only required pool field is `stakeToken`. Full pool objects remain valid.
+
 ### Signed Operations (Tests / Scripts)
 
 ```javascript
