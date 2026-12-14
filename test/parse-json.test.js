@@ -56,17 +56,17 @@ describe('parseExactJson', () => {
 
 describe('SynatraApiClient.exact()', () => {
   test('keeps ordinary clients unchanged and reads exact amounts once with response metadata', async () => {
-    const { SynatraApiClient, transactionPages } = await import('synatra-client/api')
+    const { SynatraApiClient } = await import('synatra-client/api')
     const body = '[{"signature":"tx","index":0,"amount":18446744073709551615}]'
     const fetch = async () => new Response(body, { headers: { 'X-Total-Count': '1' } })
     const normal = new SynatraApiClient({ fetch })
     const exact = SynatraApiClient.exact({ fetch })
-    const pages = transactionPages((q, o) => exact.getTransactions(q, o), { limit: 1, maxPages: 1 })
-    const { value } = await pages.next()
-    expect(value.totalCount).toBe(1)
-    expect(value.rows[0]).toEqual({ signature: 'tx', index: 0, amount: u64 })
+    const onResponse = jest.fn()
+    const rows = await exact.getTransactions({ limit: 1 }, { onResponse })
+    expect(onResponse).toHaveBeenCalledTimes(1)
+    expect(onResponse.mock.calls[0][0].headers.get('X-Total-Count')).toBe('1')
+    expect(rows[0]).toEqual({ signature: 'tx', index: 0, amount: u64 })
     expect((await normal.getTransactions())[0].amount).toBe(JSON.parse(body)[0].amount)
-    expect(await pages.next()).toHaveProperty('done', true)
   })
 
   test('retains route validation and HTTP errors and rejects malformed JSON', async () => {

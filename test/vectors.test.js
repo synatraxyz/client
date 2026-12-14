@@ -317,7 +317,7 @@ describe('cross-language vectors', () => {
       expect(files).toContain('admin.js')
       expect(files).toContain('api.js')
       expect(files).toEqual(expect.arrayContaining([
-        'ws.js', 'types/ws.d.ts', 'src/parse-json.js', 'src/transaction-pages.js', 'types/transaction-pages.d.ts',
+        'ws.js', 'types/ws.d.ts', 'src/parse-json.js',
       ]))
     } finally {
       rmSync(cacheDir, { recursive: true, force: true })

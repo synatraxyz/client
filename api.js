@@ -1,5 +1,4 @@
 import { parseExactJson } from './src/parse-json.js'
-export { transactionPages } from './src/transaction-pages.js'
 
 export const SYNATRA_API_URL = 'https://api.synatra.xyz'
 

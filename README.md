@@ -92,24 +92,21 @@ TypeScript declarations (`types/api.d.ts`) are generated deterministically from 
 
 Use `SynatraApiClient.exact(options)` with the same options and methods to preserve unquoted integer literals outside the JavaScript safe range as decimal strings. Safe integers remain numbers. Check the type before arithmetic or convert an integer amount with `BigInt(value)`. Fractions and exponent notation keep standard JSON number semantics. Exact reads require a Fetch response with `text()`. The normal constructor still uses `response.json()`.
 
-### Transaction pages
+### Response metadata
 
-Pass `onResponse({ status, headers })` in a request's options for metadata from a successful read. Existing methods still return the decoded body. The optional iterator reads a page at a time for the global, pool, user, claim and signer transaction routes.
+Pass `onResponse` to inspect the status and headers of a successful request. The method still returns the decoded body. Each transaction query makes one request. Your application chooses the filters, page size, offset and refresh schedule.
 
 ```javascript
-import { SynatraApiClient, transactionPages } from 'synatra-client/api'
+import { SynatraApiClient } from 'synatra-client/api'
 
 const api = new SynatraApiClient()
-const pages = transactionPages(
-  (page, options) => api.getTransactions({ ...page, poolId: 0 }, options),
-  { limit: 100, maxPages: 20 }
+const rows = await api.getTransactions(
+  { poolId: 0, limit: 50, offset: 100 },
+  { onResponse: ({ headers }) => console.log(headers.get('X-Total-Count')) }
 )
-for await (const { rows, offset, totalCount } of pages) {
-  console.log(offset, rows.length, totalCount)
-}
 ```
 
-Forward the options to carry cancellation and read `X-Total-Count`. When the header is unavailable, a full page needs another request to establish the end. `maxPages` bounds all requests including that probe. Breaking the loop stops it immediately. Changed totals, repeated page boundaries, incomplete pages and budget exhaustion reject the iterator. Use a fixed time range for a stable view. The holders endpoint supports `pool` and `limit` only for ranking, with no offset pagination.
+The holders endpoint supports `pool` and `limit` for ranking and has no offset pagination.
 
 ## Public live feed (`synatra-client/api/ws`)
 
