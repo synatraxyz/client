@@ -369,6 +369,7 @@ export type PoolHistories = Record<string, PoolHistory>;
 export type PoolHistory = {
   apy?: ApyHistory;
   currentSupply: Array<[number, number]>;
+  holderCount?: Array<[number, number]>;
   maxSupply: Array<[number, number]>;
   stakeRate: Array<[number, number]>;
   unstakeRate: Array<[number, number]>;
@@ -564,6 +565,7 @@ export interface SynatraApiClientOptions {
 }
 
 export interface ApiRequestOptions<Q = never> {
+  onResponse?: (response: { status: number; headers: Headers }) => void;
   signal?: AbortSignal;
   headers?: Record<string, string>;
   timeoutMs?: number;
@@ -603,11 +605,9 @@ export interface ClaimsQuery {
 
 export interface HoldersQuery {
   users?: string;
-  /** @deprecated Not in OpenAPI spec; use `users` instead. */
   pool?: number | string;
-  /** @deprecated Not in OpenAPI spec; use `users` instead. */
   limit?: number;
-  /** @deprecated Not in OpenAPI spec; use `users` instead. */
+  /** @deprecated The holders endpoint does not support offsets. */
   offset?: number;
 }
 
@@ -671,7 +671,65 @@ export interface StrategyConfigQuery {
 
 export declare const SYNATRA_API_URL: string;
 
+export type ExactJson<T> = T extends number ? number | string :
+  T extends object ? { [K in keyof T]: ExactJson<T[K]> } : T;
+
+export interface ExactSynatraApiClient {
+  readonly baseUrl: string;
+
+  getPools(options?: ApiRequestOptions): Promise<ExactJson<Pool[]>>;
+  getPool(pool: number | string, options?: ApiRequestOptions): Promise<ExactJson<null | Pool>>;
+  getPoolApy(pool: number | string, options?: ApiRequestOptions<ApyQuery>): Promise<ExactJson<CurrentApy>>;
+  getPoolApy(pool: number | string, query?: ApyQuery, options?: ApiRequestOptions): Promise<ExactJson<CurrentApy>>;
+  getPoolHistory(pool: number | string, query?: PoolHistoryQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolHistoryOf>>;
+  getPoolsHistory(query?: PoolHistoryQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolHistories>>;
+  getApys(options?: ApiRequestOptions<ApyQuery>): Promise<ExactJson<Apys>>;
+  getApys(query?: ApyQuery, options?: ApiRequestOptions): Promise<ExactJson<Apys>>;
+  getStatsPools(options?: ApiRequestOptions<PoolStatsQuery>): Promise<ExactJson<PoolStatsBody[]>>;
+  getStatsPools(query?: PoolStatsQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolStatsBody[]>>;
+  getPoolStats(pool: number | string, options?: ApiRequestOptions<PoolStatsQuery>): Promise<ExactJson<PoolStatsByIdBody>>;
+  getPoolStats(pool: number | string, query?: PoolStatsQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolStatsByIdBody>>;
+  getPrices(options?: ApiRequestOptions): Promise<ExactJson<Price[]>>;
+  getPoolFloorHistory(options?: ApiRequestOptions<TimeRangeQuery>): Promise<ExactJson<PriceHistory>>;
+  getPoolFloorHistory(query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<ExactJson<PriceHistory>>;
+  getClaim(address: string, options?: ApiRequestOptions): Promise<ExactJson<null | Claim>>;
+  getClaims(query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  getPoolClaims(pool: number | string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  getUserClaims(address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  getPoolUserClaims(pool: number | string, address: string, query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  getRecentClaims(options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  /** @deprecated GET /claims/recent takes no query parameters in OpenAPI; pass request options directly. */
+  getRecentClaims(query?: ClaimsQuery, options?: ApiRequestOptions): Promise<ExactJson<Claim[]>>;
+  getHolders(query?: HoldersQuery, options?: ApiRequestOptions): Promise<ExactJson<Holders>>;
+  getHoldersSummary(options?: ApiRequestOptions): Promise<ExactJson<HoldersSummary>>;
+  getPortfolio(address: string, options?: ApiRequestOptions<PortfolioQuery>): Promise<ExactJson<Portfolio>>;
+  getPortfolio(address: string, query?: PortfolioQuery, options?: ApiRequestOptions): Promise<ExactJson<Portfolio>>;
+  getUser(address: string, options?: ApiRequestOptions<TimeRangeQuery>): Promise<ExactJson<User>>;
+  getUser(address: string, query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<ExactJson<User>>;
+  getTransactions(query?: TransactionsQuery, options?: ApiRequestOptions): Promise<ExactJson<ParsedTx[]>>;
+  getUserTransactions(address: string, query?: ScopedTransactionsQuery, options?: ApiRequestOptions): Promise<ExactJson<ParsedTx[]>>;
+  getPoolTransactions(poolId: number | string, query?: PoolTransactionsQuery, options?: ApiRequestOptions): Promise<ExactJson<ParsedTx[]>>;
+  getClaimTransactions(address: string, query?: ScopedTransactionsQuery, options?: ApiRequestOptions): Promise<ExactJson<ParsedTx[]>>;
+  getSignerTransactions(address: string, query?: ScopedTransactionsQuery, options?: ApiRequestOptions): Promise<ExactJson<ParsedTx[]>>;
+  getTransaction(signature: string, options?: ApiRequestOptions): Promise<ExactJson<ParsedTx[]>>;
+  getStakingTransactions(options?: ApiRequestOptions): Promise<ExactJson<MethodCounts>>;
+  getStakingTransactionsByMethod(method: string, query?: StakingTransactionsQuery, options?: ApiRequestOptions): Promise<ExactJson<MethodPageBody>>;
+  getTokenTransfers(tokenAddress: string, query?: TimeRangeQuery, options?: ApiRequestOptions): Promise<ExactJson<Transfer[]>>;
+  getUserTransfers(address: string, query?: UserTransfersQuery, options?: ApiRequestOptions): Promise<ExactJson<Transfer[]>>;
+  getReportPeriods(options?: ApiRequestOptions): Promise<ExactJson<Periods>>;
+  getPoolReports(options?: ApiRequestOptions<PoolReportsQuery>): Promise<ExactJson<PoolReports>>;
+  getPoolReports(query?: PoolReportsQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolReports>>;
+  getPoolReport(poolId: number | string, options?: ApiRequestOptions<PoolReportQuery>): Promise<ExactJson<PoolDetail>>;
+  getPoolReport(poolId: number | string, query?: PoolReportQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolDetail>>;
+  getPartners(options?: ApiRequestOptions): Promise<ExactJson<PartnerView[]>>;
+  getPartner(slug: string, options?: ApiRequestOptions): Promise<ExactJson<PartnerView>>;
+  getStrategyConfig(name: string, options?: ApiRequestOptions<StrategyConfigQuery>): Promise<ExactJson<ConfigView>>;
+  getStrategyConfig(name: string, query?: StrategyConfigQuery, options?: ApiRequestOptions): Promise<ExactJson<ConfigView>>;
+  getStrategyHealth(name: string, options?: ApiRequestOptions): Promise<ExactJson<HealthView>>;
+}
+
 export declare class SynatraApiClient {
+  static exact(options?: string | SynatraApiClientOptions): ExactSynatraApiClient;
   readonly baseUrl: string;
   constructor(options?: string | SynatraApiClientOptions);
 

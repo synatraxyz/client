@@ -31,6 +31,7 @@ export function runTypecheck() {
     'types/index.d.ts',
     'types/admin.d.ts',
     'types/api.d.ts',
+    'types/ws.d.ts',
   ])
 
   // 2. Consumer compile checks across nodenext, bundler, and legacy node module resolution
@@ -61,12 +62,14 @@ import {
   type PartnerView,
   type Pool,
   type PoolDetail,
+  type PoolHistory,
   type PoolStatsBody,
   type Price,
   type PriceHistory,
   type ParsedTx,
   type Transfer,
 } from 'synatra-client/api';
+import { SynatraWsClient, type WsMessage, type WsStatus } from 'synatra-client/api/ws';
 
 async function checkConsumer(
   anchorWallet: Wallet,
@@ -121,9 +124,40 @@ async function checkConsumer(
   await admin.withdraw(0n, bal, pk);
   void sol;
 
+  const feed = new SynatraWsClient({
+    onMessage(message: WsMessage) {
+      if (message.type === 'snapshot' || message.type === 'update') {
+        const amount: number | string | undefined = message.data.claims?.[0]?.receiptAmount;
+      }
+    },
+    onStatus(state: WsStatus) {},
+    onError(error: Error) {},
+    createSocket: url => new WebSocket(url),
+  });
+  feed.connect([{ channels: ['staking', 'prices'] }, { channels: ['positions'], user: pk.toBase58() }]);
+  // @ts-expect-error Prices are a public channel only.
+  feed.connect([{ channels: ['prices'], user: pk.toBase58() }]);
+  const healthy: boolean = feed.isHealthy();
+  feed.resync();
+  feed.close();
+  const exact = SynatraApiClient.exact();
+  const raw: string | number = (await exact.getClaims())[0].receiptAmount;
+  await exact.getApys({ signal: controller.signal });
+  await exact.getApys({ timeframes: '7d' }, { signal: controller.signal });
+  // @ts-expect-error Exact responses must be narrowed before numeric operations.
+  const rounded: number = raw;
   const api = new SynatraApiClient({ baseUrl: '' });
+  const legacy: PoolHistory = { stakeRate: [], unstakeRate: [], maxSupply: [], currentSupply: [] };
+  const daily: Array<[number, number]> | undefined = (await api.getPoolHistory(0, { apy: false })).holderCount;
+  const count: number | undefined = (await api.getPoolsHistory())['0'].holderCount?.[0]?.[1];
+  await api.getHolders({ pool: '0', limit: 10, offset: 0 });
+  await api.getHolders({ pool: 0, limit: 0 });
   const pools: Pool[] = await api.getPools();
-  const onePool: null | Pool = await api.getPool(0);
+  const onePool: null | Pool = await api.getPool(0, { onResponse: ({ headers }) => headers.get('etag') });
+  const transactions: ParsedTx[] = await api.getTransactions(
+    { poolId: 0, limit: 50, offset: 100 },
+    { signal: controller.signal, onResponse: ({ headers }) => headers.get('X-Total-Count') }
+  );
   const oneClaim: null | Claim = await api.getClaim(pk.toBase58());
   const stats: PoolStatsBody[] = await api.getStatsPools({ raw: '1' });
   await api.getStatsPools({ signal: controller.signal });
@@ -142,6 +176,7 @@ async function checkConsumer(
   void [
     pools,
     onePool,
+    transactions,
     oneClaim,
     stats,
     prices,

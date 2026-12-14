@@ -11,6 +11,9 @@
       ],
       "api": [
         "types/api.d.ts"
+      ],
+      "api/ws": [
+        "types/ws.d.ts"
       ]
     }
   },
@@ -31,6 +34,10 @@
     "./api": {
       "types": "./types/api.d.ts",
       "default": "./api.js"
+    },
+    "./api/ws": {
+      "types": "./types/ws.d.ts",
+      "default": "./ws.js"
     },
     "./synatra-idl.json": "./synatra-idl.json",
     "./idl/deployed": "./idl/deployed.json",
@@ -63,6 +70,7 @@
     "SynatraClient.js",
     "admin.js",
     "api.js",
+    "ws.js",
     "src/",
     "types/",
     "idl/",

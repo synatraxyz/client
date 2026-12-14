@@ -55,6 +55,44 @@ describe('SynatraApiClient & OpenAPI types', () => {
     }
   })
 
+  test.each([
+    ['getTransactions', [], '/transactions'],
+    ['getPoolTransactions', [0], '/transactions/pools/0'],
+    ['getUserTransactions', ['user'], '/transactions/users/user'],
+    ['getClaimTransactions', ['claim'], '/transactions/claims/claim'],
+    ['getSignerTransactions', ['signer'], '/transactions/signers/signer'],
+  ])('%s fetches only the requested page even when more rows exist', async (method, args, path) => {
+    const rows = [{ signature: 'tx', index: 0 }]
+    const fetch = jest.fn(async () => Response.json(rows, { headers: { 'X-Total-Count': '9' } }))
+    const api = new SynatraApiClient({ fetch, timeoutMs: 0 })
+    const { signal } = new AbortController()
+    const onResponse = jest.fn()
+    const result = await api[method](...args, { from: 0, limit: 1, offset: 2 }, { signal, onResponse })
+    expect(result).toEqual(rows)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe(`${SYNATRA_API_URL}${path}?from=0&limit=1&offset=2`)
+    expect(init.signal).toBe(signal)
+    expect(onResponse).toHaveBeenCalledTimes(1)
+    expect(onResponse.mock.calls[0][0].headers.get('X-Total-Count')).toBe('9')
+  })
+
+  test('response observers are per-request and never consume error bodies or hide callback errors', async () => {
+    const onResponse = jest.fn()
+    const api = new SynatraApiClient({
+      fetch: async url => new URL(url).pathname === '/pools'
+        ? new Response('unavailable', { status: 503 })
+        : Response.json([], { headers: { ETag: 'page' } }),
+    })
+    await expect(api.getApys({ onResponse })).resolves.toEqual([])
+    expect(onResponse.mock.calls[0][0].status).toBe(200)
+    expect(onResponse.mock.calls[0][0].headers.get('etag')).toBe('page')
+    await api.getApys()
+    await expect(api.getPools({ onResponse })).rejects.toMatchObject({ status: 503, body: 'unavailable' })
+    expect(onResponse).toHaveBeenCalledTimes(1)
+    await expect(api.getPrices({ onResponse() { throw new Error('consumer') } })).rejects.toThrow(/^consumer$/)
+  })
+
   test('fails closed on non-OK HTTP responses and blocks /admin routes', async () => {
     const api = new SynatraApiClient({
       fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),

@@ -2,11 +2,12 @@
 
 JavaScript SDK for interacting with the Synatra staking protocol on Solana.
 
-It provides three typed entrypoints built on a single shared core, cluster-agnostic IDL pipeline (`synatraxyz/solana#243`), and OpenAPI schema (`synatraxyz/api#106`):
+The package exposes four typed entry points.
 
 - **`synatra-client`** — Public customer/dapp client (`SynatraClient`) using the reduced public IDL (`stake_sol`, `stake_token`, `unstake`, reads, Jupiter `zap`, and Synatra REST API reads).
 - **`synatra-client/admin`** — Full-featured admin/manager/oracle client (`SynatraAdminClient`) using the full IDL (`initialize`, `createPool`, `setRates`, `updateLimit`, `fulfill*`, `withdraw*`, and `latest`-only `updateConfig` / `updatePoolRoles`) with both **unsigned instruction builders** (for multisig / Observatory proposals) and **signer `.rpc()` helpers**.
 - **`synatra-client/api`** — Lightweight, zero-dependency read-only REST client (`SynatraApiClient`) with TypeScript definitions generated deterministically from `synatraxyz/api/openapi.json`.
+- **`synatra-client/api/ws`** — Optional public WebSocket feed (`SynatraWsClient`) with shared subscriptions and automatic recovery.
 
 ## Installation
 
@@ -86,6 +87,64 @@ const claims = await api.getPoolClaims(0, { fulfilled: false })
 ```
 
 TypeScript declarations (`types/api.d.ts`) are generated deterministically from `openapi/synatra-api.json` (`npm run api:types && npm run api:types:check`).
+
+### Exact integer reads
+
+Use `SynatraApiClient.exact(options)` with the same options and methods to preserve unquoted integer literals outside the JavaScript safe range as decimal strings. Safe integers remain numbers. Check the type before arithmetic or convert an integer amount with `BigInt(value)`. Fractions and exponent notation keep standard JSON number semantics. Exact reads require a Fetch response with `text()`. The normal constructor still uses `response.json()`.
+
+### Response metadata
+
+Pass `onResponse` to inspect the status and headers of a successful request. The method still returns the decoded body. Each transaction query makes one request. Your application chooses the filters, page size, offset and refresh schedule.
+
+```javascript
+import { SynatraApiClient } from 'synatra-client/api'
+
+const api = new SynatraApiClient()
+const rows = await api.getTransactions(
+  { poolId: 0, limit: 50, offset: 100 },
+  { onResponse: ({ headers }) => console.log(headers.get('X-Total-Count')) }
+)
+```
+
+The holders endpoint supports `pool` and `limit` for ranking and has no offset pagination.
+
+## Public live feed (`synatra-client/api/ws`)
+
+```javascript
+import { SynatraWsClient } from 'synatra-client/api/ws'
+
+const feed = new SynatraWsClient({
+  onMessage(message) {
+    if (message.type === 'snapshot' || message.type === 'update') {
+      console.log(message.channel, Object.keys(message.data))
+    }
+  },
+  onStatus: state => console.log(state),
+  onError: error => console.warn(error.message),
+})
+
+const publicFeed = { channels: ['staking', 'prices'] }
+feed.connect([publicFeed])
+
+// Call on wallet change. Passing null returns to the public channels.
+function setWallet(user) {
+  feed.connect(user
+    ? [publicFeed, { user, channels: ['staking', 'transfers', 'positions'] }]
+    : [publicFeed])
+}
+
+// Call feed.close() when the owner is disposed.
+```
+
+Import and construction are inert. Each instance owns one connection to `/ws`. Pass an HTTP(S) `baseUrl` to select the API. Runtimes without a global WebSocket can inject `createSocket: url => new WebSocketImpl(url)`. No Solana provider, signing key or token is involved.
+
+- `connect(groups)` replaces the desired subscriptions. Repeated groups are combined. A connection supports 32 channel and wallet pairs. Prices are public only. Pass `[]` or call `close()` to stop all work.
+- `isHealthy()` requires all requested subscriptions to be acknowledged and traffic within the last 60 seconds. Status moves from `connecting` through `syncing` to `live`. Connection failures use `retrying` with jittered backoff capped at 30 seconds. Policy rejection or a permanent command error enters `paused` until another explicit `connect`. Shutdown enters `closed`.
+- `onMessage` receives typed feed messages. Snapshots are released just before their matching acknowledgement. Reconnects and `lagged` request fresh snapshots automatically. `resync()` requests them manually. Both use the server's per-snapshot budget. Command errors carry a code in the message. Transport failures are reported through `onError`.
+- Public snapshots contain pools and prices. Wallet snapshots contain claims and positions. Acknowledgements do not guarantee full history. Reconcile transfers, transaction history and all-wallet holdings over REST after gaps. Only snapshots name their wallet. Filter updates by row ownership even on wallet subscriptions.
+- As with `SynatraApiClient.exact()`, unsafe integer literals arrive as decimal strings. The caller owns row validation, caches and UI refreshes.
+
+See the [public API contract](https://api.synatra.xyz/docs.json) for the channel and row definitions.
 
 ## Python and Rust
 

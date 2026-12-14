@@ -316,6 +316,9 @@ describe('cross-language vectors', () => {
       expect(files).toContain('SynatraClient.js')
       expect(files).toContain('admin.js')
       expect(files).toContain('api.js')
+      expect(files).toEqual(expect.arrayContaining([
+        'ws.js', 'types/ws.d.ts', 'src/parse-json.js',
+      ]))
     } finally {
       rmSync(cacheDir, { recursive: true, force: true })
     }
