@@ -87,6 +87,25 @@ const claims = await api.getPoolClaims(0, { fulfilled: false })
 
 TypeScript declarations (`types/api.d.ts`) are generated deterministically from `openapi/synatra-api.json` (`npm run api:types && npm run api:types:check`).
 
+### Transaction pages
+
+Pass `onResponse({ status, headers })` in a request's options for metadata from a successful read. Existing methods still return the decoded body. The optional iterator reads a page at a time for the global, pool, user, claim and signer transaction routes.
+
+```javascript
+import { SynatraApiClient, transactionPages } from 'synatra-client/api'
+
+const api = new SynatraApiClient()
+const pages = transactionPages(
+  (page, options) => api.getTransactions({ ...page, poolId: 0 }, options),
+  { limit: 100, maxPages: 20 }
+)
+for await (const { rows, offset, totalCount } of pages) {
+  console.log(offset, rows.length, totalCount)
+}
+```
+
+Forward the options to carry cancellation and read `X-Total-Count`. When the header is unavailable, a full page needs another request to establish the end. `maxPages` bounds all requests including that probe. Breaking the loop stops it immediately. Changed totals, repeated page boundaries, incomplete pages and budget exhaustion reject the iterator. Use a fixed time range for a stable view. The holders endpoint supports `pool` and `limit` only for ranking, with no offset pagination.
+
 ## Python and Rust
 
 Offline Python and Rust clients built on the same canonical cluster-agnostic IDL pipeline live in

@@ -57,6 +57,7 @@ import {
 import { SynatraAdminClient } from 'synatra-client/admin';
 import {
   SynatraApiClient,
+  transactionPages,
   type Claim,
   type PartnerView,
   type Pool,
@@ -129,7 +130,14 @@ async function checkConsumer(
   await api.getHolders({ pool: '0', limit: 10, offset: 0 });
   await api.getHolders({ pool: 0, limit: 0 });
   const pools: Pool[] = await api.getPools();
-  const onePool: null | Pool = await api.getPool(0);
+  const onePool: null | Pool = await api.getPool(0, { onResponse: ({ headers }) => headers.get('etag') });
+  for await (const { rows, totalCount } of transactionPages(
+    (page, options) => api.getTransactions({ ...page, poolId: 0 }, options),
+    { limit: 50, maxPages: 4, signal: controller.signal }
+  )) {
+    const transactions: ParsedTx[] = rows;
+    const total: number | undefined = totalCount;
+  }
   const oneClaim: null | Claim = await api.getClaim(pk.toBase58());
   const stats: PoolStatsBody[] = await api.getStatsPools({ raw: '1' });
   await api.getStatsPools({ signal: controller.signal });

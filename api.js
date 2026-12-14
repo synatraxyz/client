@@ -1,3 +1,5 @@
+export { transactionPages } from './src/transaction-pages.js'
+
 export const SYNATRA_API_URL = 'https://api.synatra.xyz'
 
 const DEFAULT_API_TIMEOUT_MS = 10_000
@@ -9,7 +11,7 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null
 }
 
-const REQUEST_OPTION_KEYS = new Set(['signal', 'headers', 'timeoutMs', 'query'])
+const REQUEST_OPTION_KEYS = new Set(['signal', 'headers', 'timeoutMs', 'query', 'onResponse'])
 
 function splitQueryAndOptions(queryOrOptions, options) {
   if (options !== undefined) {
@@ -321,14 +323,17 @@ export class SynatraApiClient {
       err.body = parsedBody ?? (errorText || null)
       throw err
     }
+    let data
     try {
-      return await response.json()
+      data = await response.json()
     } catch (cause) {
       throw new Error(
         `Synatra API GET ${routePath} returned invalid JSON: ${cause?.message ?? cause}`,
         { cause }
       )
     }
+    options?.onResponse?.({ status: response.status, headers: response.headers })
+    return data
   }
 
   getPools(options) {

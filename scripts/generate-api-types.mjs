@@ -496,7 +496,10 @@ export function generateApiDts(spec) {
   timeoutMs?: number;
 }
 
+export { transactionPages } from './transaction-pages.js';
+
 export interface ApiRequestOptions<Q = never> {
+  onResponse?: (response: { status: number; headers: Headers }) => void;
   signal?: AbortSignal;
   headers?: Record<string, string>;
   timeoutMs?: number;
