@@ -36,7 +36,7 @@ const _: () = {
     assert!(size_of::<Field>() == 40);
     assert!(size_of::<Global>() == 48);
     assert!(size_of::<ClaimRecord>() == 72);
-    assert!(size_of::<Pool>() == 168);
+    assert!(size_of::<Pool>() == 200);
 };
 
 #[allow(dead_code)]
@@ -78,6 +78,7 @@ fn sample_pool(stake_token: Pubkey) -> Pool {
         unstake_rate: 104_500,
         receipt_max_supply: 1_000_000_000,
         nonce: 42,
+        withdrawer: non_default_key(13),
     }
 }
 
@@ -219,7 +220,11 @@ fn static_builders_match_all_canonical_idl_instructions() {
                     &CreatePoolParams {
                         pool_id: 2,
                         manager,
-                        oracle,
+                        oracle: Some(oracle),
+                        withdrawer: match target {
+                            IdlTarget::Deployed => None,
+                            IdlTarget::Latest => Some(destination),
+                        },
                         stake_token: stake_mint,
                         receipt_token: receipt_mint,
                         stake_rate: RATE_SCALE,
@@ -255,18 +260,18 @@ fn static_builders_match_all_canonical_idl_instructions() {
                     &cfg,
                 )
                 .unwrap(),
-                "update_config" => {
-                    admin::update_config_with_config(&signer, Some(admin), Some(false), &cfg)
+                "update_admin" => admin::update_admin_with_config(&signer, &admin, &cfg).unwrap(),
+                "update_manager" => {
+                    admin::update_manager_with_config(&signer, 0, &manager, &cfg).unwrap()
+                }
+                "update_oracle" => {
+                    admin::update_oracle_with_config(&signer, 0, Some(&oracle), &cfg).unwrap()
+                }
+                "update_withdrawer" => {
+                    admin::update_withdrawer_with_config(&signer, 0, Some(&destination), &cfg)
                         .unwrap()
                 }
-                "update_pool_roles" => admin::update_pool_roles_with_config(
-                    &signer,
-                    0,
-                    Some(manager),
-                    Some(oracle),
-                    &cfg,
-                )
-                .unwrap(),
+                "migrate_pool" => admin::migrate_pool_with_config(&signer, 0, &cfg).unwrap(),
                 other => panic!("unexpected instruction {other} in IDL"),
             };
             assert_matches_idl_spec(&ix, spec, custom_program);
@@ -277,16 +282,19 @@ fn static_builders_match_all_canonical_idl_instructions() {
 #[test]
 fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
     let v = vectors();
-    for idx in 0..3 {
-        let raw = b64(&v["accounts"][idx]["data"]);
-        let mut extended = raw.clone();
-        extended.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    for (target, vec_key) in [
+        (IdlTarget::Deployed, "accounts"),
+        (IdlTarget::Latest, "latestAccounts"),
+    ] {
+        for idx in 0..3 {
+            let raw = b64(&v[vec_key][idx]["data"]);
+            let mut extended = raw.clone();
+            extended.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
 
-        for payload in [&raw, &extended] {
-            for target in [IdlTarget::Deployed, IdlTarget::Latest] {
-                match v["accounts"][idx]["name"].as_str().unwrap() {
+            for payload in [&raw, &extended] {
+                match v[vec_key][idx]["name"].as_str().unwrap() {
                     "Pool" => {
-                        let got = Pool::decode(payload).unwrap();
+                        let got = Pool::decode_for(payload, target).unwrap();
                         let map = decode_account_for("Pool", payload, target, IdlSurface::Public)
                             .unwrap();
                         assert_eq!(Field::U64(got.id), map["id"]);
@@ -301,6 +309,9 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                             map["receipt_max_supply"]
                         );
                         assert_eq!(Field::U64(got.nonce), map["nonce"]);
+                        if target == IdlTarget::Latest {
+                            assert_eq!(Field::Pubkey(got.withdrawer), map["withdrawer"]);
+                        }
                     }
                     "ClaimRecord" => {
                         let got = ClaimRecord::decode(payload).unwrap();
@@ -315,20 +326,44 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                         assert_eq!(Field::Bool(got.fulfilled), map["fulfilled"]);
                     }
                     "Global" => {
-                        let got = Global::decode(payload).unwrap();
+                        let got = Global::decode_for(payload, target).unwrap();
                         let map = decode_account_for("Global", payload, target, IdlSurface::Admin)
                             .unwrap();
                         assert_eq!(Field::Pubkey(got.admin), map["admin"]);
                         assert_eq!(Field::U64(got.count), map["count"]);
-                        assert_eq!(
-                            Field::Bool(got.allow_public_pool_creation),
-                            map["allow_public_pool_creation"]
-                        );
+                        if target == IdlTarget::Deployed {
+                            assert_eq!(
+                                Field::Bool(got.allow_public_pool_creation),
+                                map["allow_public_pool_creation"]
+                            );
+                        } else {
+                            assert!(!got.allow_public_pool_creation);
+                        }
                     }
                     other => panic!("unexpected account {other}"),
                 }
             }
         }
+    }
+
+    // Legacy 176-byte Pool decodes on Latest with withdrawer = system_program_id(),
+    // while partial-extension lengths 177..=207 fail closed with Error::TooShort.
+    let legacy_pool = b64(&v["accounts"][0]["data"]);
+    assert_eq!(legacy_pool.len(), 176);
+    let legacy_decoded = Pool::decode(&legacy_pool).unwrap();
+    assert_eq!(legacy_decoded.withdrawer, system_program_id());
+    let legacy_map =
+        decode_account_for("Pool", &legacy_pool, IdlTarget::Latest, IdlSurface::Public).unwrap();
+    assert_eq!(legacy_map["withdrawer"], Field::Pubkey(system_program_id()));
+    for bad_len in [175usize, 177, 190, 207] {
+        let mut buf = vec![0u8; bad_len];
+        let copy_len = bad_len.min(legacy_pool.len());
+        buf[..copy_len].copy_from_slice(&legacy_pool[..copy_len]);
+        assert!(matches!(Pool::decode(&buf), Err(Error::TooShort(_))));
+        assert!(matches!(
+            decode_account_for("Pool", &buf, IdlTarget::Latest, IdlSurface::Public),
+            Err(Error::TooShort(_))
+        ));
     }
 }
 
@@ -365,6 +400,7 @@ fn public_and_admin_wrappers_and_config_builders() {
         unstake_rate: RATE_SCALE,
         receipt_max_supply: 1_000_000,
         nonce: 0,
+        withdrawer: destination,
     };
     let spl_pool = sample_pool(spl_mint);
     assert_eq!(
@@ -398,7 +434,8 @@ fn public_and_admin_wrappers_and_config_builders() {
     let params = CreatePoolParams {
         pool_id: 0,
         manager,
-        oracle,
+        oracle: Some(oracle),
+        withdrawer: None,
         stake_token: sol_mint,
         receipt_token: receipt_mint,
         stake_rate: RATE_SCALE,
@@ -453,25 +490,31 @@ fn public_and_admin_wrappers_and_config_builders() {
         .unwrap()
     );
     assert_eq!(
-        admin::update_config(&signer, Some(admin_pk), Some(true)).unwrap(),
-        admin::update_config_with_config(
+        admin::update_admin(&signer, &admin_pk).unwrap(),
+        admin::update_admin_with_config(&signer, &admin_pk, &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::update_manager(&signer, 0, &manager).unwrap(),
+        admin::update_manager_with_config(&signer, 0, &manager, &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::update_oracle(&signer, 0, Some(&oracle)).unwrap(),
+        admin::update_oracle_with_config(&signer, 0, Some(&oracle), &ClientConfig::latest())
+            .unwrap()
+    );
+    assert_eq!(
+        admin::update_withdrawer(&signer, 0, Some(&destination)).unwrap(),
+        admin::update_withdrawer_with_config(
             &signer,
-            Some(admin_pk),
-            Some(true),
+            0,
+            Some(&destination),
             &ClientConfig::latest()
         )
         .unwrap()
     );
     assert_eq!(
-        admin::update_pool_roles(&signer, 0, None, Some(oracle)).unwrap(),
-        admin::update_pool_roles_with_config(
-            &signer,
-            0,
-            None,
-            Some(oracle),
-            &ClientConfig::latest()
-        )
-        .unwrap()
+        admin::migrate_pool(&signer, 0).unwrap(),
+        admin::migrate_pool_with_config(&signer, 0, &ClientConfig::latest()).unwrap()
     );
 
     // fulfill / fulfill_with_config & withdraw / withdraw_with_config (SOL + SPL)
@@ -757,25 +800,18 @@ fn admin_and_public_safety_guards() {
         })
     );
 
-    // update_pool_roles & update_config guards
+    // update_admin / update_manager / update_oracle / update_withdrawer / migrate_pool guards
     assert_eq!(
-        admin::update_pool_roles(&signer, 0, None, None),
-        Err(Error::NoRoleChange)
-    );
-    assert_eq!(
-        admin::update_pool_roles(&signer, 0, Some(default), None),
-        Err(Error::DefaultPubkey("new_manager"))
-    );
-    assert_eq!(
-        admin::update_pool_roles(&signer, 0, None, Some(default)),
-        Err(Error::DefaultPubkey("new_oracle"))
-    );
-    assert_eq!(
-        admin::update_config(&signer, Some(default), None),
+        admin::update_admin(&signer, &default),
         Err(Error::DefaultPubkey("new_admin"))
     );
-    assert!(admin::update_config(&signer, None, Some(true)).is_ok());
-    assert!(admin::update_config(&signer, None, None).is_ok());
+    assert_eq!(
+        admin::update_manager(&signer, 0, &default),
+        Err(Error::DefaultPubkey("new_manager"))
+    );
+    assert!(admin::update_oracle(&signer, 0, None).is_ok());
+    assert!(admin::update_withdrawer(&signer, 0, None).is_ok());
+    assert!(admin::migrate_pool(&signer, 0).is_ok());
 
     // Default burn address rejection across admin & public builders
     assert_eq!(
@@ -785,7 +821,8 @@ fn admin_and_public_safety_guards() {
     let base_pool = CreatePoolParams {
         pool_id: 0,
         manager: valid,
-        oracle: valid,
+        oracle: Some(valid),
+        withdrawer: None,
         stake_token: sol_mint, // NATIVE_SOL_MINT must be allowed in create_pool!
         receipt_token: valid,
         stake_rate: RATE_SCALE,
@@ -808,11 +845,66 @@ fn admin_and_public_safety_guards() {
         admin::create_pool(
             &signer,
             &CreatePoolParams {
-                oracle: default,
+                oracle: Some(default),
                 ..base_pool
             }
         ),
         Err(Error::DefaultPubkey("oracle"))
+    );
+    assert_eq!(
+        admin::create_pool(
+            &signer,
+            &CreatePoolParams {
+                oracle: None,
+                ..base_pool
+            }
+        ),
+        Err(Error::DefaultPubkey("oracle"))
+    );
+    assert_eq!(
+        admin::create_pool_with_config(
+            &signer,
+            &CreatePoolParams {
+                oracle: Some(default),
+                ..base_pool
+            },
+            &ClientConfig::latest(),
+        ),
+        Err(Error::DefaultPubkey("oracle"))
+    );
+    assert_eq!(
+        admin::create_pool_with_config(
+            &signer,
+            &CreatePoolParams {
+                withdrawer: Some(default),
+                ..base_pool
+            },
+            &ClientConfig::latest(),
+        ),
+        Err(Error::DefaultPubkey("withdrawer"))
+    );
+    assert_eq!(
+        admin::create_pool_with_config(
+            &signer,
+            &CreatePoolParams {
+                stake_token: valid,
+                receipt_token: valid,
+                ..base_pool
+            },
+            &ClientConfig::latest(),
+        ),
+        Err(Error::InvalidStakeToken)
+    );
+    assert_eq!(
+        admin::create_pool_with_config(
+            &signer,
+            &CreatePoolParams {
+                nonce: u64::MAX,
+                ..base_pool
+            },
+            &ClientConfig::latest(),
+        ),
+        Err(Error::ClaimCounterExhausted)
     );
     assert_eq!(
         admin::create_pool(
@@ -908,7 +1000,7 @@ fn admin_and_public_safety_guards() {
 #[test]
 fn error_display_messages_are_accurate() {
     let deployed_err = Error::UnsupportedInstruction {
-        name: "update_config".to_owned(),
+        name: "update_admin".to_owned(),
         target: IdlTarget::Deployed,
     };
     assert!(deployed_err.to_string().contains("use IdlTarget::Latest"));
@@ -940,7 +1032,8 @@ fn error_display_messages_are_accurate() {
             pool_id: 1,
             claim_pool_id: 2,
         },
-        Error::NoRoleChange,
+        Error::InvalidStakeToken,
+        Error::ClaimCounterExhausted,
         Error::DefaultPubkey("admin"),
         Error::PoolTypeMismatch("stake_mint"),
     ];

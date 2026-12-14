@@ -6,7 +6,8 @@ Public surface (top-level `synatra_client`): derives program addresses, builds p
 
 Admin surface (`synatra_client.admin`): full-IDL offline/unsigned admin instruction builders
 (`initialize`, `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, and
-`latest`-only `update_config` / `update_pool_roles`).
+`latest`-only `update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`,
+`migrate_pool`).
 
 Offline and dependency-free: it does not talk to an RPC node or sign. All amounts are integers in
 base units.

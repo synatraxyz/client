@@ -273,7 +273,8 @@ fn admin_instructions() {
                 &admin::CreatePoolParams {
                     pool_id: p["pool_id"].as_u64().unwrap(),
                     manager: key(&p["manager"]),
-                    oracle: key(&p["oracle"]),
+                    oracle: opt_key(&p["oracle"]),
+                    withdrawer: opt_key(&p["withdrawer"]),
                     stake_token: key(&p["stake_token"]),
                     receipt_token: key(&p["receipt_token"]),
                     stake_rate: p["stake_rate"].as_str().unwrap().parse().unwrap(),
@@ -284,21 +285,46 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
-            "set_rates" => admin::set_rates_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["stake_rate"].as_str().unwrap().parse().unwrap(),
-                p["unstake_rate"].as_str().unwrap().parse().unwrap(),
-                &cfg,
-            )
-            .unwrap(),
-            "update_limit" => admin::update_limit_with_config(
-                &key(&p["manager"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["new_limit"].as_str().unwrap().parse().unwrap(),
-                &cfg,
-            )
-            .unwrap(),
+            "set_rates" => {
+                if p["include_global"].as_bool().unwrap_or(false) {
+                    admin::set_rates_as_admin_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["stake_rate"].as_str().unwrap().parse().unwrap(),
+                        p["unstake_rate"].as_str().unwrap().parse().unwrap(),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::set_rates_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["stake_rate"].as_str().unwrap().parse().unwrap(),
+                        p["unstake_rate"].as_str().unwrap().parse().unwrap(),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
+            "update_limit" => {
+                if p["include_global"].as_bool().unwrap_or(false) {
+                    admin::update_limit_as_admin_with_config(
+                        &key(&p["manager"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["new_limit"].as_str().unwrap().parse().unwrap(),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::update_limit_with_config(
+                        &key(&p["manager"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["new_limit"].as_str().unwrap().parse().unwrap(),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
             "fulfill_sol" => admin::fulfill_sol_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
@@ -316,35 +342,78 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
-            "withdraw_sol" => admin::withdraw_sol_with_config(
-                &key(&p["manager"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["amount"].as_str().unwrap().parse().unwrap(),
-                &key(&p["destination"]),
-                &cfg,
-            )
-            .unwrap(),
-            "withdraw_token" => admin::withdraw_token_with_config(
-                &key(&p["manager"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["amount"].as_str().unwrap().parse().unwrap(),
-                &key(&p["token_mint"]),
-                &key(&p["destination"]),
-                &cfg,
-            )
-            .unwrap(),
-            "update_config" => admin::update_config_with_config(
+            "withdraw_sol" => {
+                if p["include_global"].as_bool().unwrap_or(false) {
+                    admin::withdraw_sol_as_admin_with_config(
+                        &key(&p["manager"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["amount"].as_str().unwrap().parse().unwrap(),
+                        &key(&p["destination"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::withdraw_sol_with_config(
+                        &key(&p["manager"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["amount"].as_str().unwrap().parse().unwrap(),
+                        &key(&p["destination"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
+            "withdraw_token" => {
+                if p["include_global"].as_bool().unwrap_or(false) {
+                    admin::withdraw_token_as_admin_with_config(
+                        &key(&p["manager"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["amount"].as_str().unwrap().parse().unwrap(),
+                        &key(&p["token_mint"]),
+                        &key(&p["destination"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::withdraw_token_with_config(
+                        &key(&p["manager"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["amount"].as_str().unwrap().parse().unwrap(),
+                        &key(&p["token_mint"]),
+                        &key(&p["destination"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
+            "update_admin" => {
+                admin::update_admin_with_config(&key(&p["signer"]), &key(&p["new_admin"]), &cfg)
+                    .unwrap()
+            }
+            "update_manager" => admin::update_manager_with_config(
                 &key(&p["signer"]),
-                opt_key(&p["new_admin"]),
-                p["allow_public_pool_creation"].as_bool(),
+                p["pool_id"].as_u64().unwrap(),
+                &key(&p["new_manager"]),
                 &cfg,
             )
             .unwrap(),
-            "update_pool_roles" => admin::update_pool_roles_with_config(
+            "update_oracle" => admin::update_oracle_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
-                opt_key(&p["new_manager"]),
-                opt_key(&p["new_oracle"]),
+                opt_key(&p["new_oracle"]).as_ref(),
+                &cfg,
+            )
+            .unwrap(),
+            "update_withdrawer" => admin::update_withdrawer_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64().unwrap(),
+                opt_key(&p["new_withdrawer"]).as_ref(),
+                &cfg,
+            )
+            .unwrap(),
+            "migrate_pool" => admin::migrate_pool_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64().unwrap(),
                 &cfg,
             )
             .unwrap(),
@@ -355,14 +424,35 @@ fn admin_instructions() {
 
     let user = key(&v["user"]);
     assert!(matches!(
-        admin::update_config_with_config(&user, Some(user), Some(true), &ClientConfig::deployed()),
+        admin::update_admin_with_config(&user, &user, &ClientConfig::deployed()),
         Err(Error::UnsupportedInstruction {
             target: IdlTarget::Deployed,
             ..
         })
     ));
     assert!(matches!(
-        admin::update_pool_roles_with_config(&user, 0, Some(user), None, &ClientConfig::deployed()),
+        admin::update_manager_with_config(&user, 0, &user, &ClientConfig::deployed()),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        admin::update_oracle_with_config(&user, 0, Some(&user), &ClientConfig::deployed()),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        admin::update_withdrawer_with_config(&user, 0, Some(&user), &ClientConfig::deployed()),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        admin::migrate_pool_with_config(&user, 0, &ClientConfig::deployed()),
         Err(Error::UnsupportedInstruction {
             target: IdlTarget::Deployed,
             ..
@@ -372,7 +462,8 @@ fn admin_instructions() {
     let pool_params = admin::CreatePoolParams {
         pool_id: 0,
         manager: user,
-        oracle: user,
+        oracle: Some(user),
+        withdrawer: None,
         stake_token: user,
         receipt_token: user,
         stake_rate: 0,
@@ -420,6 +511,31 @@ fn accounts_and_math() {
     }
     let pool = Pool::decode(&data(&v["accounts"][0]["data"])).unwrap();
     assert_eq!(pool.receipt_max_supply, u64::MAX);
+    assert_eq!(pool.withdrawer, system_program_id());
+    let latest_pool = Pool::decode(&data(&v["latestAccounts"][0]["data"])).unwrap();
+    assert_eq!(latest_pool.withdrawer, key(&v["payer"]));
+    for a in v["latestAccounts"].as_array().unwrap() {
+        let name = a["name"].as_str().unwrap();
+        let decoded = decode_account_for(
+            name,
+            &data(&a["data"]),
+            IdlTarget::Latest,
+            IdlSurface::Admin,
+        )
+        .unwrap();
+        let fields = a["fields"].as_object().unwrap();
+        assert_eq!(decoded.len(), fields.len(), "latest:{name}");
+        for (k, want) in fields {
+            let got = &decoded[k];
+            let expected = match want {
+                Value::Bool(b) => Field::Bool(*b),
+                Value::String(s) if s.len() < 32 => Field::U64(s.parse().unwrap()),
+                Value::String(s) => Field::Pubkey(s.parse().unwrap()),
+                _ => unreachable!(),
+            };
+            assert_eq!(got, &expected, "latest:{name}.{k}");
+        }
+    }
     let claim = ClaimRecord::decode(&data(&v["accounts"][1]["data"])).unwrap();
     assert!(claim.fulfilled);
     assert_eq!(claim.receipt_amount, 2_500_000);

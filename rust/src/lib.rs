@@ -6,7 +6,7 @@
 //!
 //! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders (`initialize`,
 //! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, and `latest`-only
-//! `update_config` / `update_pool_roles`).
+//! `update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
 //!
 //! Everything comes from the canonical cluster-agnostic IDL pipeline
 //! (`idl/{deployed,deployed-public,latest,latest-public}.json`): discriminators, account order
@@ -176,7 +176,8 @@ pub enum Error {
     InvalidAccountData(String),
     ClaimAlreadyFulfilled,
     ClaimPoolMismatch { pool_id: u64, claim_pool_id: u64 },
-    NoRoleChange,
+    InvalidStakeToken,
+    ClaimCounterExhausted,
     DefaultPubkey(&'static str),
     PoolTypeMismatch(&'static str),
 }
@@ -214,8 +215,11 @@ impl fmt::Display for Error {
                 f,
                 "claim record belongs to pool {claim_pool_id}, not pool {pool_id}"
             ),
-            Self::NoRoleChange => {
-                f.write_str("update_pool_roles requires at least one of new_manager or new_oracle")
+            Self::InvalidStakeToken => {
+                f.write_str("stake_token cannot equal receipt_token")
+            }
+            Self::ClaimCounterExhausted => {
+                f.write_str("claim counter is exhausted (nonce cannot be u64::MAX)")
             }
             Self::DefaultPubkey(field) => write!(
                 f,
@@ -785,29 +789,18 @@ pub fn unstake_with_config(
     let pool = pool_address_for(&config.program_id, pool_id);
     let user_receipt_ata = associated_token_address(user, receipt_mint);
     let claim_record = claim_address_for(&config.program_id, pool_id, nonce);
-    let accounts = match config.idl_target {
-        IdlTarget::Deployed => vec![
-            meta(*user, true, true),
-            meta(fee_payer, true, true),
-            meta(pool, false, true),
-            meta(*receipt_mint, false, true),
-            meta(user_receipt_ata, false, true),
-            meta(claim_record, false, true),
-            meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
-            meta(TOKEN_PROGRAM_ID, false, false),
-            meta(SYSTEM_PROGRAM_ID, false, false),
-        ],
-        IdlTarget::Latest => vec![
-            meta(*user, true, false),
-            meta(fee_payer, true, true),
-            meta(pool, false, true),
-            meta(*receipt_mint, false, true),
-            meta(user_receipt_ata, false, true),
-            meta(claim_record, false, true),
-            meta(TOKEN_PROGRAM_ID, false, false),
-            meta(SYSTEM_PROGRAM_ID, false, false),
-        ],
-    };
+    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
+    let accounts = vec![
+        meta(*user, true, deployed),
+        meta(fee_payer, true, true),
+        meta(pool, false, true),
+        meta(*receipt_mint, false, true),
+        meta(user_receipt_ata, false, true),
+        meta(claim_record, false, true),
+        meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
     let mut data = Vec::with_capacity(16);
     data.extend_from_slice(&UNSTAKE_DISC);
     data.extend_from_slice(&receipt_amount.to_le_bytes());
@@ -1002,6 +995,14 @@ pub fn decode_account_for(
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing field name")))?;
+        if name == "Pool"
+            && target == IdlTarget::Latest
+            && field_name == "withdrawer"
+            && data.len() == 176
+        {
+            out.insert(field_name.to_owned(), Field::Pubkey(SYSTEM_PROGRAM_ID));
+            continue;
+        }
         let kind = field.get("type").and_then(Value::as_str).ok_or_else(|| {
             Error::InvalidAccountData(format!("{name}.{field_name}: missing field type"))
         })?;
@@ -1038,6 +1039,9 @@ pub struct Global {
 }
 
 /// A Synatra pool account. Rates are integers scaled by 100000 (`RATE_SCALE`).
+///
+/// Legacy un-migrated `176`-byte pools decode with `withdrawer` set to the default pubkey
+/// (`11111111111111111111111111111111`), matching on-chain semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pool {
     pub id: u64,
@@ -1049,6 +1053,7 @@ pub struct Pool {
     pub unstake_rate: u64,
     pub receipt_max_supply: u64,
     pub nonce: u64,
+    pub withdrawer: Pubkey,
 }
 
 /// A claim opened by an unstake; `fulfilled` means it has been paid.
@@ -1063,12 +1068,13 @@ pub struct ClaimRecord {
 }
 
 impl Global {
-    /// Decode a [`Global`] account directly from raw Borsh account bytes without heap allocation.
+    /// Decode a [`Global`] account directly from raw Borsh account bytes for a specific
+    /// [`IdlTarget`] without heap allocation.
     ///
     /// # Errors
     ///
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
-    pub fn decode(data: &[u8]) -> Result<Self, Error> {
+    pub fn decode_for(data: &[u8], target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         };
@@ -1076,21 +1082,44 @@ impl Global {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         }
         let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let admin = cursor.read_pubkey("Global")?;
+        let count = cursor.read_u64("Global")?;
+        let allow_public_pool_creation = match target {
+            IdlTarget::Deployed => cursor.read_bool("Global")?,
+            IdlTarget::Latest => false,
+        };
         Ok(Self {
-            admin: cursor.read_pubkey("Global")?,
-            count: cursor.read_u64("Global")?,
-            allow_public_pool_creation: cursor.read_bool("Global")?,
+            admin,
+            count,
+            allow_public_pool_creation,
         })
+    }
+
+    /// Decode a [`Global`] account directly from raw Borsh account bytes without heap allocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
+    pub fn decode(data: &[u8]) -> Result<Self, Error> {
+        Self::decode_for(data, IdlTarget::Deployed)
     }
 }
 
 impl Pool {
-    /// Decode a [`Pool`] account directly from raw Borsh account bytes without heap allocation.
+    /// Decode a [`Pool`] account directly from raw Borsh account bytes for a specific
+    /// [`IdlTarget`] without heap allocation.
+    ///
+    /// - [`IdlTarget::Deployed`]: requires `>= 176` bytes, sets `withdrawer` to the default pubkey,
+    ///   and ignores trailing bytes.
+    /// - [`IdlTarget::Latest`]: accepts `176`-byte legacy pools (`withdrawer` defaults to
+    ///   `11111111111111111111111111111111`) and `>= 208`-byte migrated/new pools (ignoring trailing
+    ///   internal rolling-window bytes), while rejecting truncated `< 176` or partial `177..=207`
+    ///   buffers.
     ///
     /// # Errors
     ///
     /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
-    pub fn decode(data: &[u8]) -> Result<Self, Error> {
+    pub fn decode_for(data: &[u8], target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         };
@@ -1098,17 +1127,48 @@ impl Pool {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         }
         let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let id = cursor.read_u64("Pool")?;
+        let manager = cursor.read_pubkey("Pool")?;
+        let oracle = cursor.read_pubkey("Pool")?;
+        let stake_token = cursor.read_pubkey("Pool")?;
+        let receipt_token = cursor.read_pubkey("Pool")?;
+        let stake_rate = cursor.read_u64("Pool")?;
+        let unstake_rate = cursor.read_u64("Pool")?;
+        let receipt_max_supply = cursor.read_u64("Pool")?;
+        let nonce = cursor.read_u64("Pool")?;
+        let withdrawer = match target {
+            IdlTarget::Deployed => SYSTEM_PROGRAM_ID,
+            IdlTarget::Latest => {
+                if cursor.bytes.is_empty() {
+                    SYSTEM_PROGRAM_ID
+                } else {
+                    cursor.read_pubkey("Pool")?
+                }
+            }
+        };
         Ok(Self {
-            id: cursor.read_u64("Pool")?,
-            manager: cursor.read_pubkey("Pool")?,
-            oracle: cursor.read_pubkey("Pool")?,
-            stake_token: cursor.read_pubkey("Pool")?,
-            receipt_token: cursor.read_pubkey("Pool")?,
-            stake_rate: cursor.read_u64("Pool")?,
-            unstake_rate: cursor.read_u64("Pool")?,
-            receipt_max_supply: cursor.read_u64("Pool")?,
-            nonce: cursor.read_u64("Pool")?,
+            id,
+            manager,
+            oracle,
+            stake_token,
+            receipt_token,
+            stake_rate,
+            unstake_rate,
+            receipt_max_supply,
+            nonce,
+            withdrawer,
         })
+    }
+
+    /// Decode a [`Pool`] account directly from raw Borsh account bytes without heap allocation
+    /// using [`IdlTarget::Latest`] rules (accepts `176`-byte legacy and `>= 208`-byte migrated
+    /// pools, rejects partial `177..=207` buffers).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
+    pub fn decode(data: &[u8]) -> Result<Self, Error> {
+        Self::decode_for(data, IdlTarget::Latest)
     }
 }
 

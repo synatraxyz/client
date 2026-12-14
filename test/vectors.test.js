@@ -112,6 +112,7 @@ describe('cross-language vectors', () => {
                 poolId: p.pool_id,
                 manager: p.manager,
                 oracle: p.oracle,
+                withdrawer: p.withdrawer,
                 stakeToken: p.stake_token,
                 receiptToken: p.receipt_token,
                 stakeRate: p.stake_rate,
@@ -125,11 +126,13 @@ describe('cross-language vectors', () => {
           case 'set_rates':
             ix = await admin.buildSetRatesInstruction(p.pool_id, p.stake_rate, p.unstake_rate, {
               signer: p.signer,
+              includeGlobal: p.include_global,
             })
             break
           case 'update_limit':
             ix = await admin.buildUpdateLimitInstruction(p.pool_id, p.new_limit, {
               manager: p.manager,
+              includeGlobal: p.include_global,
             })
             break
           case 'fulfill_sol':
@@ -148,6 +151,7 @@ describe('cross-language vectors', () => {
           case 'withdraw_sol':
             ix = await admin.buildWithdrawSolInstruction(p.pool_id, p.amount, p.destination, {
               manager: p.manager,
+              includeGlobal: p.include_global,
             })
             break
           case 'withdraw_token':
@@ -156,16 +160,31 @@ describe('cross-language vectors', () => {
               p.amount,
               p.token_mint,
               p.destination,
-              { manager: p.manager }
+              { manager: p.manager, includeGlobal: p.include_global }
             )
             break
-          case 'update_config':
-            ix = await admin.buildUpdateConfigInstruction(p.new_admin, p.allow_public_pool_creation, {
+          case 'update_admin':
+            ix = await admin.buildUpdateAdminInstruction(p.new_admin, {
               signer: p.signer,
             })
             break
-          case 'update_pool_roles':
-            ix = await admin.buildUpdatePoolRolesInstruction(p.pool_id, p.new_manager, p.new_oracle, {
+          case 'update_manager':
+            ix = await admin.buildUpdateManagerInstruction(p.pool_id, p.new_manager, {
+              signer: p.signer,
+            })
+            break
+          case 'update_oracle':
+            ix = await admin.buildUpdateOracleInstruction(p.pool_id, p.new_oracle, {
+              signer: p.signer,
+            })
+            break
+          case 'update_withdrawer':
+            ix = await admin.buildUpdateWithdrawerInstruction(p.pool_id, p.new_withdrawer, {
+              signer: p.signer,
+            })
+            break
+          case 'migrate_pool':
+            ix = await admin.buildMigratePoolInstruction(p.pool_id, {
               signer: p.signer,
             })
             break
@@ -211,10 +230,14 @@ describe('cross-language vectors', () => {
     }
   })
 
-  test.each(['deployed', 'latest'])('decodes shared account vectors exactly on %s', idlTarget => {
-    const { accounts } = read('./vectors.json')
+  test.each([
+    ['deployed', 'accounts'],
+    ['latest', 'latestAccounts'],
+  ])('decodes canonical account vectors exactly on %s', (idlTarget, vectorKey) => {
+    const vectors = read('./vectors.json')
+    const accountVectors = vectors[vectorKey]
     const admin = new SynatraAdminClient('https://offline.invalid', null, undefined, 0, false, { idlTarget })
-    expect(accounts).toHaveLength(3)
+    expect(accountVectors).toHaveLength(3)
 
     const fieldMap = {
       Pool: {
@@ -227,6 +250,7 @@ describe('cross-language vectors', () => {
         unstake_rate: 'unstakeRate',
         receipt_max_supply: 'receiptMaxSupply',
         nonce: 'nonce',
+        ...(idlTarget === 'latest' ? { withdrawer: 'withdrawer' } : {}),
       },
       ClaimRecord: {
         pool_id: 'poolId',
@@ -239,11 +263,13 @@ describe('cross-language vectors', () => {
       Global: {
         admin: 'admin',
         count: 'count',
-        allow_public_pool_creation: 'allowPublicPoolCreation',
+        ...(idlTarget === 'deployed'
+          ? { allow_public_pool_creation: 'allowPublicPoolCreation' }
+          : {}),
       },
     }
 
-    for (const { name, data, fields } of accounts) {
+    for (const { name, data, fields } of accountVectors) {
       const decode = bytes => admin[`decode${name}Account`](bytes)
       const bytes = Buffer.from(data, 'base64')
       const decoded = decode(bytes)
@@ -263,14 +289,40 @@ describe('cross-language vectors', () => {
       const padded = new Uint8Array(bytes.length + 10).fill(255)
       padded.set(bytes, 3)
       expect(decode(padded.subarray(3))).toEqual(decoded)
-      expect(() => decode(padded.subarray(3, 3 + bytes.length - 1))).toThrow(/at least/)
+      expect(() => decode(padded.subarray(3, 3 + bytes.length - 1))).toThrow(/at least|requires/)
       const wrongType = Buffer.from(bytes)
       wrongType[0] ^= 1
       expect(() => decode(wrongType)).toThrow(/discriminator/i)
-      if (name !== 'Pool') {
+      if (name === 'ClaimRecord' || (name === 'Global' && idlTarget === 'deployed')) {
         bytes[bytes.length - 1] = 2
         expect(() => decode(bytes)).toThrow(/bool/i)
       }
+    }
+
+    // Legacy 176-byte Pool decodes on `latest` with withdrawer = PublicKey.default, while
+    // 177..207 partial-extension lengths fail closed and 336-byte migrated pools ignore 208..336.
+    if (idlTarget === 'latest') {
+      const legacyBytes = Buffer.from(
+        vectors.accounts.find(a => a.name === 'Pool').data,
+        'base64'
+      )
+      expect(legacyBytes.length).toBe(176)
+      const decodedLegacy = admin.decodePoolAccount(legacyBytes)
+      expect(decodedLegacy.withdrawer.equals(PublicKey.default)).toBe(true)
+
+      for (const badLen of [175, 177, 190, 207]) {
+        const buf = new Uint8Array(badLen)
+        buf.set(legacyBytes.subarray(0, Math.min(badLen, legacyBytes.length)), 0)
+        expect(() => admin.decodePoolAccount(buf)).toThrow(RangeError)
+      }
+
+      const latestBytes = Buffer.from(
+        vectors.latestAccounts.find(a => a.name === 'Pool').data,
+        'base64'
+      )
+      const migrated336 = new Uint8Array(336).fill(0xa5)
+      migrated336.set(latestBytes, 0)
+      expect(admin.decodePoolAccount(migrated336)).toEqual(admin.decodePoolAccount(latestBytes))
     }
   })
 

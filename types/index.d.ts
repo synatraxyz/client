@@ -44,6 +44,7 @@ export interface PoolLike {
   id?: U64Input;
   manager?: PublicKey | string;
   oracle?: PublicKey | string;
+  withdrawer?: PublicKey | string;
   stakeToken: PublicKey | string;
   receiptToken: PublicKey | string;
   stakeRate?: U64Input;
@@ -81,6 +82,7 @@ export interface PoolAccount {
   unstakeRate: U64;
   receiptMaxSupply: U64;
   nonce: U64;
+  withdrawer?: PublicKey;
 }
 
 export interface ClaimRecordAccount {

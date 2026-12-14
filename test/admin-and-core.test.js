@@ -41,8 +41,11 @@ describe('Public vs Admin Surface Separation', () => {
     expect(client.updateLimit).toBeUndefined()
     expect(client.fulfill).toBeUndefined()
     expect(client.withdraw).toBeUndefined()
-    expect(client.updateConfig).toBeUndefined()
-    expect(client.updatePoolRoles).toBeUndefined()
+    expect(client.updateAdmin).toBeUndefined()
+    expect(client.updateManager).toBeUndefined()
+    expect(client.updateOracle).toBeUndefined()
+    expect(client.updateWithdrawer).toBeUndefined()
+    expect(client.migratePool).toBeUndefined()
     expect(RATE_SCALE).toBe(100_000)
   })
 
@@ -65,19 +68,31 @@ describe('Public vs Admin Surface Separation', () => {
     expect(admin.idl.instructions.length).toBe(11)
 
     const signer = Keypair.generate().publicKey
-    await expect(admin.buildUpdateConfigInstruction(signer, true, { signer })).rejects.toThrow(
+    await expect(admin.buildUpdateAdminInstruction(signer, { signer })).rejects.toThrow(
       'idlTarget: "latest"'
     )
-    await expect(admin.buildUpdatePoolRolesInstruction(0, signer, null, { signer })).rejects.toThrow(
+    await expect(admin.buildUpdateManagerInstruction(0, signer, { signer })).rejects.toThrow(
       'idlTarget: "latest"'
     )
+    await expect(admin.buildUpdateOracleInstruction(0, signer, { signer })).rejects.toThrow(
+      'idlTarget: "latest"'
+    )
+    await expect(admin.buildUpdateWithdrawerInstruction(0, signer, { signer })).rejects.toThrow(
+      'idlTarget: "latest"'
+    )
+    await expect(admin.buildMigratePoolInstruction(0, { signer })).rejects.toThrow(
+      'idlTarget: "latest"'
+    )
+    await expect(
+      admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer, includeGlobal: true })
+    ).rejects.toThrow('idlTarget: "latest"')
   })
 
   test('SynatraAdminClient builds unsigned instructions for all admin methods with zero private keys', async () => {
     const admin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
       idlTarget: 'latest',
     })
-    expect(admin.idl.instructions.length).toBe(13)
+    expect(admin.idl.instructions.length).toBe(16)
 
     const signer = Keypair.generate().publicKey
     const manager = Keypair.generate().publicKey
@@ -140,11 +155,20 @@ describe('Public vs Admin Surface Separation', () => {
     })
     expect(withdrawTokIx.keys.some((k) => k.pubkey.equals(destination))).toBe(true)
 
-    const cfgIx = await admin.buildUpdateConfigInstruction(signer, true, { signer })
-    expect(cfgIx.programId.equals(admin.programPublicKey)).toBe(true)
+    const updateAdminIx = await admin.buildUpdateAdminInstruction(signer, { signer })
+    expect(updateAdminIx.programId.equals(admin.programPublicKey)).toBe(true)
 
-    const rolesIx = await admin.buildUpdatePoolRolesInstruction(0, manager, oracle, { signer })
-    expect(rolesIx.programId.equals(admin.programPublicKey)).toBe(true)
+    const updateManagerIx = await admin.buildUpdateManagerInstruction(0, manager, { signer })
+    expect(updateManagerIx.programId.equals(admin.programPublicKey)).toBe(true)
+
+    const updateOracleIx = await admin.buildUpdateOracleInstruction(0, oracle, { signer })
+    expect(updateOracleIx.programId.equals(admin.programPublicKey)).toBe(true)
+
+    const updateWithdrawerIx = await admin.buildUpdateWithdrawerInstruction(0, destination, { signer })
+    expect(updateWithdrawerIx.programId.equals(admin.programPublicKey)).toBe(true)
+
+    const migratePoolIx = await admin.buildMigratePoolInstruction(0, { signer })
+    expect(migratePoolIx.programId.equals(admin.programPublicKey)).toBe(true)
   })
 
   test('public client builds unsigned stake/unstake instructions and composes Jupiter compute budget', async () => {
@@ -826,17 +850,41 @@ describe('Public vs Admin Surface Separation', () => {
       })
     ).rejects.toThrow(/Pool type mismatch/)
 
-    await expect(admin.buildUpdateConfigInstruction(PublicKey.default, null, { signer })).rejects.toThrow(
+    await expect(admin.buildUpdateAdminInstruction(PublicKey.default, { signer })).rejects.toThrow(
       /default public key/
     )
-    await expect(admin.buildUpdatePoolRolesInstruction(0, null, null, { signer })).rejects.toThrow(
-      /at least one/
-    )
     await expect(
-      admin.buildUpdatePoolRolesInstruction(0, PublicKey.default, null, { signer })
+      admin.buildUpdateManagerInstruction(0, PublicKey.default, { signer })
     ).rejects.toThrow(/default public key/)
     await expect(
-      admin.buildUpdatePoolRolesInstruction(0, null, PublicKey.default, { signer })
+      admin.buildCreatePoolInstruction(
+        {
+          poolId: 0,
+          manager: signer,
+          oracle: PublicKey.default,
+          stakeToken: usdc,
+          receiptToken: yusd,
+          stakeRate: 100_000,
+          unstakeRate: 100_000,
+          receiptMaxSupply: 1_000,
+        },
+        { signer }
+      )
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildCreatePoolInstruction(
+        {
+          poolId: 0,
+          manager: signer,
+          withdrawer: PublicKey.default,
+          stakeToken: usdc,
+          receiptToken: yusd,
+          stakeRate: 100_000,
+          unstakeRate: 100_000,
+          receiptMaxSupply: 1_000,
+        },
+        { signer }
+      )
     ).rejects.toThrow(/default public key/)
   })
 
@@ -1333,7 +1381,7 @@ describe('Public vs Admin Surface Separation', () => {
 
     const pubClient = new SynatraClient(RPC_URL)
     const pubNames = pubClient.idl.instructions.map((ix) => ix.name)
-    expect(pubNames).not.toContain('update_config')
+    expect(pubNames).not.toContain('update_admin')
     expect(pubNames).not.toContain('withdraw_sol')
     expect(pubNames).not.toContain('create_pool')
     expect(pubNames).not.toContain('set_rates')
@@ -1419,10 +1467,13 @@ describe('Public vs Admin Surface Separation', () => {
     expect(await admin.withdrawToken(1, 1_000, stakeToken, destination)).toBe('sig-admin-10')
     expect(await admin.withdraw(0, 1_000, destination)).toBe('sig-admin-11')
     expect(await admin.withdraw(1, 1_000, destination)).toBe('sig-admin-12')
-    expect(await admin.updateConfig(manager, true)).toBe('sig-admin-13')
-    expect(await admin.updatePoolRoles(0, manager, oracle)).toBe('sig-admin-14')
+    expect(await admin.updateAdmin(manager)).toBe('sig-admin-13')
+    expect(await admin.updateManager(0, manager)).toBe('sig-admin-14')
+    expect(await admin.updateOracle(0, oracle)).toBe('sig-admin-15')
+    expect(await admin.updateWithdrawer(0, destination)).toBe('sig-admin-16')
+    expect(await admin.migratePool(0)).toBe('sig-admin-17')
 
-    expect(sentPayloads).toHaveLength(14)
+    expect(sentPayloads).toHaveLength(17)
     for (const tx of sentPayloads) {
       // Every signed admin tx includes priority fee + instruction and valid signature
       expect(tx.message.compiledInstructions.length).toBe(2)
