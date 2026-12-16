@@ -32,14 +32,6 @@ export type Category = {
 
 export type CategoryFunction = "identity" | "abs" | "floor" | "ceil" | "round" | "sqrt" | "log" | "log2" | "log10" | "sign";
 
-export type Challenge = {
-  challenge: string;
-  expiresAt: number;
-  message: string;
-  nonce: string;
-  recipient: string;
-};
-
 export type Channel = "staking" | "transfers" | "prices" | "positions";
 
 export type Charts = {
@@ -166,13 +158,6 @@ export type LiveMessage = {
   id?: LiveCommandId;
   message: string;
   type: "error";
-};
-
-export type LoginBody = {
-  accountId: string;
-  challenge: string;
-  publicKey: string;
-  signature: string;
 };
 
 export type MethodCount = {
@@ -453,46 +438,9 @@ export type Quantiles = {
   within5m: number;
 };
 
-export type RpcErrorObject = {
-  code: number;
-  data?: unknown;
-  message: string;
-};
-
-export type RpcFailure = {
-  error: RpcErrorObject;
-  id: unknown;
-  jsonrpc: string;
-};
-
-export type RpcMethod = "getBalance" | "getAccountInfo" | "getMultipleAccounts" | "getTokenAccountsByOwner" | "getTokenAccountBalance" | "getLatestBlockhash" | "getMinimumBalanceForRentExemption" | "getSignatureStatuses" | "getRecentPrioritizationFees" | "getBlockHeight" | "sendTransaction" | "simulateTransaction";
-
-export type RpcRequest = {
-  id: unknown;
-  jsonrpc: string;
-  method: RpcMethod;
-  params?: unknown[] | null;
-};
-
-export type RpcResponse = RpcResult | RpcFailure;
-
-export type RpcResult = {
-  id: unknown;
-  jsonrpc: string;
-  result: unknown;
-};
-
 export type Seen = {
   firstSeenAt: number;
   lastSeenAt: number;
-};
-
-export type Session = {
-  accountId: string;
-  admin: boolean;
-  expiresAt?: number | null;
-  publicKey: string;
-  token?: string | null;
 };
 
 export type Stats = {

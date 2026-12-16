@@ -108,139 +108,6 @@
         }
       }
     },
-    "/auth/challenge": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Get a NEP-413 challenge to sign",
-        "description": "Starts a sign-in with a NEAR wallet using NEP-413 off-chain message signing. Decode `nonce` from base64 to a 32-byte array, sign `{ message, recipient, nonce }` with the wallet's `signMessage`, and send the result with `challenge` to `POST /auth/login` within five minutes. The message signs no transaction.",
-        "operationId": "challenge",
-        "responses": {
-          "200": {
-            "description": "NEP-413 signing inputs and challenge token",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Challenge"
-                },
-                "example": {
-                  "challenge": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhY2Nlc3MiOiJjaGFsbGVuZ2UifQ.c2lnbmF0dXJl",
-                  "expiresAt": 1796328300000,
-                  "message": "Sign in to Synatra Explorer (api.synatra.xyz, mainnet).\nThis signs no transaction and costs nothing.\n\nIssued At: 2026-12-03T20:00:00Z\nExpiration Time: 2026-12-03T20:05:00Z",
-                  "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                  "recipient": "api.synatra.xyz"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Sign-in is not configured",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "sign-in is not set up"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/auth/login": {
-      "post": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "Verify a NEP-413 signed challenge",
-        "description": "Verifies a NEAR wallet's NEP-413 signature over a single-use challenge from `GET /auth/challenge`. If the signing key is a multisig Pool 0 admin, answers `admin: true` with an 8-hour bearer token for `/admin/*` and `/explorer/admin-*`. Any other valid NEAR wallet receives `admin: false` with no token. Pool 0 membership is re-verified on every admin request.",
-        "operationId": "login",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LoginBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Verified NEAR signature (`admin: true` includes a bearer token; `admin: false` omits it)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Session"
-                },
-                "example": {
-                  "accountId": "alice.near",
-                  "admin": true,
-                  "expiresAt": 1796331600000,
-                  "publicKey": "ed25519:9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
-                  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhY2Nlc3MiOiJ3YWxsZXQifQ.c2lnbmF0dXJl"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Malformed NEAR account ID",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "invalid NEAR account id"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Bad, expired, or reused challenge, or an invalid NEP-413 signature",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "the signature is not this key's"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many attempts from this address",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "too many tries; wait"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Sign-in or Pool 0 lookup unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "service unavailable"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/claims": {
       "get": {
         "tags": [
@@ -738,9 +605,9 @@
                 },
                 "example": {
                   "prices": {
-                    "sol-usdc": 175.0,
+                    "sol-usdc": 175,
                     "ysol-sol": 1.8,
-                    "ysol-usdc": 315.0,
+                    "ysol-usdc": 315,
                     "yusd-usdc": 1.5
                   },
                   "users": [
@@ -762,8 +629,8 @@
                           "lastSeenAt": 1770000000,
                           "poolId": 1,
                           "profitUsd": 0,
-                          "tokenBalance": 456.0,
-                          "valueUsd": 684.0
+                          "tokenBalance": 456,
+                          "valueUsd": 684
                         }
                       ],
                       "totalProfitUsd": 20.04,
@@ -1045,7 +912,7 @@
                     "currentSupply": [
                       [
                         1772264714000,
-                        12500000000000.0
+                        12500000000000
                       ]
                     ],
                     "deposits": [
@@ -1063,19 +930,19 @@
                     "maxSupply": [
                       [
                         1760818596000,
-                        20000000000000.0
+                        20000000000000
                       ]
                     ],
                     "stakeRate": [
                       [
                         1772264714000,
-                        184047.0
+                        184047
                       ]
                     ],
                     "unstakeRate": [
                       [
                         1772264714000,
-                        184033.0
+                        184033
                       ]
                     ],
                     "withdrawals": [
@@ -1315,7 +1182,7 @@
                   "currentSupply": [
                     [
                       1772264714000,
-                      12500000000000.0
+                      12500000000000
                     ]
                   ],
                   "deposits": [
@@ -1333,28 +1200,28 @@
                   "maxSupply": [
                     [
                       1760818596000,
-                      20000000000000.0
+                      20000000000000
                     ]
                   ],
                   "pool_id": 0,
                   "stakeRate": [
                     [
                       1772236800000,
-                      184012.0
+                      184012
                     ],
                     [
                       1772264714000,
-                      184047.0
+                      184047
                     ]
                   ],
                   "unstakeRate": [
                     [
                       1772236800000,
-                      183998.0
+                      183998
                     ],
                     [
                       1772264714000,
-                      184033.0
+                      184033
                     ]
                   ],
                   "withdrawals": [
@@ -1596,13 +1463,13 @@
                       "pools": [
                         {
                           "apy": 0.0595,
-                          "cap": 20000.0,
-                          "days": 31.0,
+                          "cap": 20000,
+                          "days": 31,
                           "end": 1793491200000,
                           "flows": {
-                            "burned": 17.0,
+                            "burned": 17,
                             "inTok": 2280.7,
-                            "minted": 1217.0,
+                            "minted": 1217,
                             "nIn": 19,
                             "nOut": 7,
                             "outTok": 31.9,
@@ -1616,8 +1483,8 @@
                           "receipt": "ySOL",
                           "ret": 0.004922,
                           "running": false,
-                          "s0": 11300.0,
-                          "s1": 12500.0,
+                          "s0": 11300,
+                          "s1": 12500,
                           "stake": "SOL",
                           "tvl0": 21120.83,
                           "tvl1": 23478.75,
@@ -1643,13 +1510,13 @@
                           "pools": [
                             {
                               "apy": 0.0595,
-                              "cap": 20000.0,
-                              "days": 31.0,
+                              "cap": 20000,
+                              "days": 31,
                               "end": 1793491200000,
                               "flows": {
-                                "burned": 17.0,
+                                "burned": 17,
                                 "inTok": 2280.7,
-                                "minted": 1217.0,
+                                "minted": 1217,
                                 "nIn": 19,
                                 "nOut": 7,
                                 "outTok": 31.9,
@@ -1663,8 +1530,8 @@
                               "receipt": "ySOL",
                               "ret": 0.004922,
                               "running": false,
-                              "s0": 11300.0,
-                              "s1": 12500.0,
+                              "s0": 11300,
+                              "s1": 12500,
                               "stake": "SOL",
                               "tvl0": 21120.83,
                               "tvl1": 23478.75,
@@ -1839,127 +1706,6 @@
         }
       }
     },
-    "/rpc": {
-      "get": {
-        "tags": [
-          "RPC"
-        ],
-        "summary": "Solana RPC WebSocket proxy",
-        "description": "WebSocket proxy for Solana subscription methods. Connect via `wss://api.synatra.xyz/rpc`. Origin must contain synatra.xyz. Only `signatureSubscribe` and `signatureUnsubscribe` methods are allowed, and only for signatures of transactions sent through `POST /rpc` in the last hour; any other signature gets a JSON-RPC error. A subscribe passes on `commitment` and `enableReceivedNotification`; an unsubscribe names a subscription this socket holds. web3.js's `ping` heartbeat is accepted and needs no reply. Up to 32 signatures can be waited on over one socket, each independently. A message is at most 4 KiB. One address may hold 16 of these sockets and the server 512 in all; past either, the handshake is refused.",
-        "operationId": "ws_handler",
-        "responses": {
-          "101": {
-            "description": "WebSocket upgrade — send JSON-RPC subscription messages"
-          },
-          "403": {
-            "description": "Invalid origin — handshake refused before WebSocket upgrade"
-          },
-          "429": {
-            "description": "This address holds as many of these sockets as it may"
-          },
-          "503": {
-            "description": "The server holds as many of these sockets as it may; try again shortly"
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "RPC"
-        ],
-        "summary": "Solana RPC proxy",
-        "description": "Proxies JSON-RPC requests to Helius for Synatra's own pages; other callers are not supported. Rate limited to 33 req/min per IP. Supported methods: getBalance, getAccountInfo, getMultipleAccounts, getTokenAccountsByOwner, getTokenAccountBalance, getLatestBlockhash, getMinimumBalanceForRentExemption, getSignatureStatuses, getRecentPrioritizationFees, getBlockHeight, sendTransaction, simulateTransaction.\n\nEach method is limited to what Synatra's pages send: getMultipleAccounts takes at most 16 keys; getTokenAccountsByOwner only a `{programId}` filter for the Token or Token-2022 program; getTokenAccountBalance one token account and at most a `{commitment}`; getRecentPrioritizationFees 1–32 accounts, each a Synatra pool or a pool's receipt mint; getSignatureStatuses only signatures of transactions sent through this proxy in the last hour; getMinimumBalanceForRentExemption is answered here from the Rent sysvar. sendTransaction and simulateTransaction only take transactions that invoke the Synatra program, base64-encoded. A refused request gets 403 with the reason.\n\nRequests and responses are Solana's JSON-RPC, relayed unchanged: each method's `params` and `result` are documented at https://solana.com/docs/rpc.",
-        "operationId": "handle_rpc",
-        "requestBody": {
-          "description": "JSON-RPC request",
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RpcRequest"
-              },
-              "example": {
-                "id": 1,
-                "jsonrpc": "2.0",
-                "method": "getBalance",
-                "params": [
-                  "BwbPiQFwQHLovzd5DjmAxWs1WBAmY1pym46LnGqpeEf4"
-                ]
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "JSON-RPC response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RpcResponse"
-                },
-                "example": {
-                  "id": 1,
-                  "jsonrpc": "2.0",
-                  "result": {
-                    "context": {
-                      "apiVersion": "2.2.7",
-                      "slot": 380112457
-                    },
-                    "value": 1500000000
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Method not allowed"
-          },
-          "403": {
-            "description": "Forbidden program, or params outside what Synatra's pages send"
-          },
-          "429": {
-            "description": "Rate limit exceeded"
-          }
-        }
-      }
-    },
-    "/staking-webhook": {
-      "post": {
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Staking event webhook",
-        "description": "Processes staking events. Requires worker-level JWT bearer token.",
-        "operationId": "staking_webhook",
-        "requestBody": {
-          "description": "Array of transaction objects",
-          "content": {
-            "application/json": {
-              "schema": {}
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Processed"
-          },
-          "401": {
-            "description": "Missing token"
-          },
-          "403": {
-            "description": "Invalid token or wrong access level"
-          },
-          "503": {
-            "description": "Webhook secret not configured"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/staking/transactions": {
       "get": {
         "tags": [
@@ -2102,7 +1848,7 @@
                         "prices": {
                           "sol": 128.1
                         },
-                        "supply": 12500.0,
+                        "supply": 12500,
                         "timestamp": 1772265900000
                       }
                     ]
@@ -2130,7 +1876,7 @@
                             "ticker": "sol",
                             "type": "*",
                             "wallet": "*",
-                            "weight": 1.0
+                            "weight": 1
                           }
                         ],
                         "date": 1772265900000,
@@ -2139,7 +1885,7 @@
                           {
                             "address": "So11111111111111111111111111111111111111112",
                             "amount": 18829.6,
-                            "apr": 0.0,
+                            "apr": 0,
                             "class": "token",
                             "decimals": 9,
                             "price": 128.1,
@@ -2151,9 +1897,9 @@
                         ],
                         "prices": {
                           "sol": 128.1,
-                          "usdc": 1.0
+                          "usdc": 1
                         },
-                        "supply": 12500.0,
+                        "supply": 12500,
                         "wallets": [
                           "DvR5w3upTVS3HmaHRNJTjruyfCgxHPuPhnreALa8w9CQ"
                         ]
@@ -2217,7 +1963,7 @@
                       "prices": {
                         "sol": 128.1
                       },
-                      "supply": 12500.0,
+                      "supply": 12500,
                       "timestamp": 1772265900000
                     }
                   },
@@ -2243,7 +1989,7 @@
                           "ticker": "sol",
                           "type": "*",
                           "wallet": "*",
-                          "weight": 1.0
+                          "weight": 1
                         }
                       ],
                       "date": 1772265900000,
@@ -2252,7 +1998,7 @@
                         {
                           "address": "So11111111111111111111111111111111111111112",
                           "amount": 18829.6,
-                          "apr": 0.0,
+                          "apr": 0,
                           "class": "token",
                           "decimals": 9,
                           "price": 128.1,
@@ -2264,9 +2010,9 @@
                       ],
                       "prices": {
                         "sol": 128.1,
-                        "usdc": 1.0
+                        "usdc": 1
                       },
-                      "supply": 12500.0,
+                      "supply": 12500,
                       "wallets": [
                         "DvR5w3upTVS3HmaHRNJTjruyfCgxHPuPhnreALa8w9CQ"
                       ]
@@ -2853,50 +2599,6 @@
         }
       }
     },
-    "/transfers-webhook": {
-      "post": {
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Receipt-token transfer webhook",
-        "description": "Accepts raw transactions that name a receipt mint, as Helius posts them, and records their transfers at once. Requires worker JWT. Scans and backfills remain the recovery path.",
-        "operationId": "transfers_webhook",
-        "requestBody": {
-          "description": "Raw transaction or array",
-          "content": {
-            "application/json": {
-              "schema": {}
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Recorded"
-          },
-          "400": {
-            "description": "Invalid transaction"
-          },
-          "401": {
-            "description": "Missing token"
-          },
-          "403": {
-            "description": "Invalid worker token"
-          },
-          "500": {
-            "description": "Store failed; the sender should retry"
-          },
-          "503": {
-            "description": "Webhook secret not configured"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/transfers/tokens/{tokenAddress}": {
       "get": {
         "tags": [
@@ -3318,40 +3020,6 @@
           "log10",
           "sign"
         ]
-      },
-      "Challenge": {
-        "type": "object",
-        "description": "NEP-413 challenge parameters and signed challenge token to send back with\nthe wallet's signature.",
-        "required": [
-          "message",
-          "recipient",
-          "nonce",
-          "challenge",
-          "expiresAt"
-        ],
-        "properties": {
-          "challenge": {
-            "type": "string",
-            "description": "Send back unchanged to `POST /auth/login`."
-          },
-          "expiresAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When the challenge expires, unix ms."
-          },
-          "message": {
-            "type": "string",
-            "description": "Human-readable message to pass to NEP-413 `signMessage`."
-          },
-          "nonce": {
-            "type": "string",
-            "description": "32-byte random nonce encoded as base64 (decode to `Uint8Array(32)` for NEP-413 `signMessage`)."
-          },
-          "recipient": {
-            "type": "string",
-            "description": "Canonical recipient domain to pass to NEP-413 `signMessage`."
-          }
-        }
       },
       "Channel": {
         "type": "string",
@@ -4019,33 +3687,6 @@
           }
         ],
         "description": "Every message the server sends on `/ws`, told apart by `type`. A client\nignores any `type`, channel, action, collection or field it doesn't\nknow: the protocol only grows."
-      },
-      "LoginBody": {
-        "type": "object",
-        "required": [
-          "challenge",
-          "accountId",
-          "publicKey",
-          "signature"
-        ],
-        "properties": {
-          "accountId": {
-            "type": "string",
-            "description": "NEAR account ID returned by the wallet (named account or 64-hex implicit account)."
-          },
-          "challenge": {
-            "type": "string",
-            "description": "From `GET /auth/challenge`, unchanged."
-          },
-          "publicKey": {
-            "type": "string",
-            "description": "Signing NEAR Ed25519 public key (`ed25519:<base58>`)."
-          },
-          "signature": {
-            "type": "string",
-            "description": "NEP-413 Ed25519 signature (base64 or `ed25519:<base58>`)."
-          }
-        }
       },
       "MethodCount": {
         "type": "object",
@@ -5494,121 +5135,6 @@
           }
         }
       },
-      "RpcErrorObject": {
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "properties": {
-          "code": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "data": {
-            "description": "Detail some errors carry, as Solana's RPC documents it."
-          },
-          "message": {
-            "type": "string"
-          }
-        }
-      },
-      "RpcFailure": {
-        "type": "object",
-        "required": [
-          "jsonrpc",
-          "id",
-          "error"
-        ],
-        "properties": {
-          "error": {
-            "$ref": "#/components/schemas/RpcErrorObject"
-          },
-          "id": {
-            "description": "The request's `id`."
-          },
-          "jsonrpc": {
-            "type": "string"
-          }
-        }
-      },
-      "RpcMethod": {
-        "type": "string",
-        "description": "The methods the proxy forwards; any other is refused with 400.",
-        "enum": [
-          "getBalance",
-          "getAccountInfo",
-          "getMultipleAccounts",
-          "getTokenAccountsByOwner",
-          "getTokenAccountBalance",
-          "getLatestBlockhash",
-          "getMinimumBalanceForRentExemption",
-          "getSignatureStatuses",
-          "getRecentPrioritizationFees",
-          "getBlockHeight",
-          "sendTransaction",
-          "simulateTransaction"
-        ]
-      },
-      "RpcRequest": {
-        "type": "object",
-        "description": "One JSON-RPC 2.0 request; a batch (an array) is refused.",
-        "required": [
-          "jsonrpc",
-          "id",
-          "method"
-        ],
-        "properties": {
-          "id": {
-            "description": "Echoed in the response."
-          },
-          "jsonrpc": {
-            "type": "string",
-            "description": "`2.0`."
-          },
-          "method": {
-            "$ref": "#/components/schemas/RpcMethod"
-          },
-          "params": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {},
-            "description": "The method's parameters, as Solana's RPC documents them."
-          }
-        }
-      },
-      "RpcResponse": {
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/RpcResult"
-          },
-          {
-            "$ref": "#/components/schemas/RpcFailure"
-          }
-        ],
-        "description": "Solana's answer, relayed as it came: a `result`, or an `error`."
-      },
-      "RpcResult": {
-        "type": "object",
-        "required": [
-          "jsonrpc",
-          "id",
-          "result"
-        ],
-        "properties": {
-          "id": {
-            "description": "The request's `id`."
-          },
-          "jsonrpc": {
-            "type": "string"
-          },
-          "result": {
-            "description": "The method's result, as Solana's RPC documents it."
-          }
-        }
-      },
       "Seen": {
         "type": "object",
         "description": "Lifetime bounds of receipt-token movements, including closed positions.",
@@ -5626,44 +5152,6 @@
             "type": "integer",
             "format": "int64",
             "description": "Last receipt-token movement, in Unix seconds."
-          }
-        }
-      },
-      "Session": {
-        "type": "object",
-        "description": "Outcome of a verified NEAR wallet sign-in.",
-        "required": [
-          "admin",
-          "accountId",
-          "publicKey"
-        ],
-        "properties": {
-          "accountId": {
-            "type": "string",
-            "description": "Account label presented by the wallet. Only the signing key is verified."
-          },
-          "admin": {
-            "type": "boolean",
-            "description": "True when the signing key is an admin on multisig Pool 0."
-          },
-          "expiresAt": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "When `token` expires, unix ms (8 hours). Present only when `admin` is true."
-          },
-          "publicKey": {
-            "type": "string",
-            "description": "Canonical signing NEAR Ed25519 public key (`ed25519:<base58>`)."
-          },
-          "token": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Send as `Authorization: Bearer <token>`. Present only when `admin` is true."
           }
         }
       },
@@ -5956,13 +5444,6 @@
           }
         }
       }
-    },
-    "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "bearerFormat": "JWT"
-      }
     }
   },
   "tags": [
@@ -6015,14 +5496,6 @@
       "description": "Receipt token transfer ledger"
     },
     {
-      "name": "RPC",
-      "description": "Solana RPC proxy (origin-restricted)"
-    },
-    {
-      "name": "Webhooks",
-      "description": "Event webhooks (worker auth required)"
-    },
-    {
       "name": "WebSocket",
       "description": "Real-time event streaming"
     },
@@ -6033,10 +5506,6 @@
     {
       "name": "Reports",
       "description": "Period reports: each pool over a month, a quarter or a year, and its card"
-    },
-    {
-      "name": "Auth",
-      "description": "Sign in with an admin's ed25519 wallet key"
     }
   ]
 }

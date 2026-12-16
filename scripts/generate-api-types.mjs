@@ -174,16 +174,76 @@ export function schemaToTs(schema, indent = 0, ctx = {}) {
 }
 
 export const EXCLUDED_GET_ROUTES = new Set([
-  '/auth/challenge',
   '/apy/ysol',
   '/apy/yusd',
   '/supply/ysol',
   '/supply/yusd',
   '/partners/{slug}/logo',
   '/reports/pools/{id}/card.png',
-  '/rpc',
+  '/reports/pools/{id}/sheet.png',
   '/ws',
 ])
+
+export const PUBLIC_API_ROUTE_PREFIXES = Object.freeze([
+  '/pools',
+  '/apys',
+  '/stats',
+  '/prices',
+  '/history',
+  '/claims',
+  '/holders',
+  '/portfolio',
+  '/users',
+  '/transactions',
+  '/staking',
+  '/transfers',
+  '/reports',
+  '/partners',
+])
+
+const NON_GET_HTTP_METHODS = ['put', 'post', 'delete', 'options', 'head', 'patch', 'trace']
+
+function hasPublicRoutePrefix(route) {
+  return PUBLIC_API_ROUTE_PREFIXES.some(
+    (prefix) => route === prefix || route.startsWith(`${prefix}/`)
+  )
+}
+
+export function assertPublicOpenApiSpec(spec) {
+  const securitySchemes = spec?.components?.securitySchemes
+  if (securitySchemes && typeof securitySchemes === 'object' && Object.keys(securitySchemes).length > 0) {
+    throw new Error('Public OpenAPI spec must not declare components.securitySchemes')
+  }
+  const paths = spec?.paths
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths) || Object.keys(paths).length === 0) {
+    throw new Error('OpenAPI spec is missing paths')
+  }
+  const endpointRoutes = new Set(API_ENDPOINTS.map((endpoint) => endpoint.route))
+  for (const endpoint of API_ENDPOINTS) {
+    if (!hasPublicRoutePrefix(endpoint.route)) {
+      throw new Error(`Endpoint "${endpoint.method}" targets non-public route: ${endpoint.route}`)
+    }
+  }
+  for (const [route, pathItem] of Object.entries(paths)) {
+    if (!endpointRoutes.has(route) && !EXCLUDED_GET_ROUTES.has(route)) {
+      throw new Error(`OpenAPI spec includes unlisted non-public route: ${route}`)
+    }
+    if (!pathItem || typeof pathItem !== 'object') {
+      throw new Error(`Invalid OpenAPI path item for "${route}"`)
+    }
+    for (const method of NON_GET_HTTP_METHODS) {
+      if (pathItem[method] !== undefined) {
+        throw new Error(`Public OpenAPI route "${route}" must not expose ${method.toUpperCase()}`)
+      }
+    }
+    if (!pathItem.get) {
+      throw new Error(`Public OpenAPI route "${route}" is missing GET operation`)
+    }
+    if (Array.isArray(pathItem.get.security) && pathItem.get.security.length > 0) {
+      throw new Error(`Public OpenAPI route GET "${route}" must not require security`)
+    }
+  }
+}
 
 export const API_ENDPOINTS = [
   { method: 'getPools', route: '/pools' },
@@ -488,6 +548,7 @@ export function generateApiDts(spec) {
   for (const name of names) {
     validateTypeName(name, 'OpenAPI schema name')
   }
+  assertPublicOpenApiSpec(spec)
   const ctx = {
     knownSchemas: new Set(names),
     depth: 0,

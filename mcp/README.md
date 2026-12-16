@@ -10,8 +10,7 @@ the published npm tarball).
   `get_user_position`, `get_pending_claims`, `get_pool_config`) are exposed unless `--enable-build`
   (or `SYNATRA_MCP_ENABLE_BUILD=1`) is explicitly set.
 - **Unsigned transactions only.** With `--enable-build`, `build_stake_tx`, `build_unstake_tx`, and
-  `simulate_tx` return/inspect unsigned base64 transactions for handoff to a wallet or
-  `synatraxyz/multisig`.
+  `simulate_tx` return/inspect unsigned base64 transactions for handoff to a wallet or multisig signer.
 - **Dynamic pools.** Discovers all pools dynamically from the Synatra REST API or on-chain
   `Global.count` without hardcoding pool IDs or symbols.
 

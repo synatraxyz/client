@@ -5,7 +5,7 @@ JavaScript SDK for interacting with the Synatra staking protocol on Solana.
 The package exposes four typed entry points.
 
 - **`synatra-client`** — Public customer/dapp client (`SynatraClient`) using the reduced public IDL (`stake_sol`, `stake_token`, `unstake`, reads, Jupiter `zap`, and Synatra REST API reads).
-- **`synatra-client/admin`** — Full-featured admin/manager/oracle/withdrawer client (`SynatraAdminClient`) using the full IDL (`initialize`, `createPool`, `setRates`, `updateLimit`, `fulfill*`, `withdraw*`, and `latest`-only `updateAdmin`, `updateManager`, `updateOracle`, `updateWithdrawer`, and `migratePool`) with both **unsigned instruction builders** (for multisig / Observatory proposals) and **signer `.rpc()` helpers**.
+- **`synatra-client/admin`** — Full-featured admin/manager/oracle/withdrawer client (`SynatraAdminClient`) using the full IDL (`initialize`, `createPool`, `setRates`, `updateLimit`, `fulfill*`, `withdraw*`, and `latest`-only `updateAdmin`, `updateManager`, `updateOracle`, `updateWithdrawer`, and `migratePool`) with both **unsigned instruction builders** (for multisig / external signer proposals) and **signer `.rpc()` helpers**.
 - **`synatra-client/api`** — Lightweight, zero-dependency read-only REST client (`SynatraApiClient`) with TypeScript definitions generated deterministically from `synatraxyz/api/openapi.json`.
 - **`synatra-client/api/ws`** — Optional public WebSocket feed (`SynatraWsClient`) with shared subscriptions and automatic recovery.
 
@@ -52,7 +52,7 @@ const client = new SynatraClient(rpcUrl, null, apiUrl, 0, false, {
 
 ## Admin Client (`synatra-client/admin`)
 
-### Unsigned Instruction Building (Zero Private Keys — Observatory / Multisig)
+### Unsigned Instruction Building (Zero Private Keys — Multisig)
 
 ```javascript
 import { SynatraAdminClient } from 'synatra-client/admin'

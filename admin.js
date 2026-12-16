@@ -66,7 +66,7 @@ function normalizeGlobalAccount(global) {
 
 /**
  * Full-featured Synatra admin/manager/oracle client (uses full IDL; supports both
- * unsigned instruction building for multisig/Observatory proposals and direct RPC signing).
+ * unsigned instruction building for multisig proposals and direct RPC signing).
  */
 export class SynatraAdminClient extends SynatraCore {
   /**

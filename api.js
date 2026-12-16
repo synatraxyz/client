@@ -34,6 +34,23 @@ function validateTimeoutMs(value, label = 'timeoutMs') {
   return value
 }
 
+const ALLOWED_PUBLIC_ROUTE_PREFIXES = Object.freeze([
+  '/pools',
+  '/apys',
+  '/stats',
+  '/prices',
+  '/history',
+  '/claims',
+  '/holders',
+  '/portfolio',
+  '/users',
+  '/transactions',
+  '/staking',
+  '/transfers',
+  '/reports',
+  '/partners',
+])
+
 function hasRestrictedAdminSegment(pathname, basePath = '') {
   const check = (candidate) => {
     const normalized = candidate.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
@@ -51,8 +68,26 @@ function hasRestrictedAdminSegment(pathname, basePath = '') {
   return false
 }
 
-function isRestrictedAdminPath(pathname, basePath = '') {
-  if (hasRestrictedAdminSegment(pathname, basePath)) return true
+function matchesAllowedPublicPrefix(candidate, basePath = '') {
+  const normalized = candidate.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
+  let rel = normalized
+  if (basePath) {
+    const normBase = basePath.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
+    if (normalized === normBase) {
+      rel = '/'
+    } else if (normalized.startsWith(`${normBase}/`)) {
+      rel = normalized.slice(normBase.length) || '/'
+    } else {
+      return false
+    }
+  }
+  return ALLOWED_PUBLIC_ROUTE_PREFIXES.some(
+    (prefix) => rel === prefix || rel.startsWith(`${prefix}/`)
+  )
+}
+
+function walkDecodedPaths(pathname, visitor) {
+  if (visitor(pathname)) return true
   let current = pathname
   for (let i = 0; i < 3; i++) {
     let decoded
@@ -69,11 +104,22 @@ function isRestrictedAdminPath(pathname, basePath = '') {
       slashed.startsWith('/') ? slashed : `/${slashed}`,
       'https://placeholder.invalid'
     ).pathname
-    if (hasRestrictedAdminSegment(resolved, basePath)) return true
+    if (visitor(resolved)) return true
     if (decoded === current || !/%[0-9a-fA-F]{2}/.test(decoded)) break
     current = decoded
   }
   return false
+}
+
+function isRestrictedAdminPath(pathname, basePath = '') {
+  return walkDecodedPaths(pathname, (candidate) => hasRestrictedAdminSegment(candidate, basePath))
+}
+
+function isAllowedPublicApiPath(pathname, basePath = '') {
+  return !walkDecodedPaths(
+    pathname,
+    (candidate) => !matchesAllowedPublicPrefix(candidate, basePath)
+  )
 }
 
 function normalizeBaseUrl(raw) {
@@ -268,6 +314,9 @@ export class SynatraApiClient {
     }
     if (isRestrictedAdminPath(target.pathname, this._basePath)) {
       throw new Error(`Refusing to call restricted admin path: ${routePath}`)
+    }
+    if (!isAllowedPublicApiPath(target.pathname, this._basePath)) {
+      throw new Error(`Refusing to call non-public route path: ${routePath}`)
     }
     const fetchFn = this._fetch
     if (typeof fetchFn !== 'function') {
