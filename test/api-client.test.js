@@ -397,6 +397,16 @@ describe('SynatraApiClient & OpenAPI types', () => {
     })
     await expect(proxied._get('/../escape')).rejects.toThrow(/escaping/)
     await expect(proxied._get('/pools/../admin/secret')).rejects.toThrow(/restricted admin/)
+    // Non-allowlisted routes fail closed before issuing a request
+    for (const nonPublic of [
+      '/unknown/route',
+      '/private/data',
+      '/pools/../private/data',
+      '/%70rivate/data',
+    ]) {
+      await expect(api._get(nonPublic)).rejects.toThrow(/non-public route path/)
+    }
+    await expect(proxied._get('/private/data')).rejects.toThrow(/non-public route path/)
     // Literal % in segment encodes safely without tripping double-decode checks
     await expect(proxied.getPartner('100%')).resolves.toEqual({})
   })
@@ -572,10 +582,17 @@ describe('SynatraApiClient & OpenAPI types', () => {
     )
     const dts = fs.readFileSync(path.join(ROOT, 'types', 'api.d.ts'), 'utf8')
 
-    // Removed /strategies/* routes stay absent from spec, client prototype, and generated types (#16)
-    expect(Object.keys(spec.paths).filter((p) => p.startsWith('/strategies'))).toEqual([])
-    expect(SynatraApiClient.prototype.getStrategyConfig).toBeUndefined()
-    expect(SynatraApiClient.prototype.getStrategyHealth).toBeUndefined()
+    // Every route in openapi/synatra-api.json is explicitly allowlisted, read-only GET, and security-free
+    expect(spec.components?.securitySchemes).toBeUndefined()
+    for (const [route, ops] of Object.entries(spec.paths)) {
+      expect(Object.keys(ops)).toEqual(['get'])
+      expect(ops.get.security).toBeUndefined()
+      expect(API_ENDPOINTS.some((e) => e.route === route) || EXCLUDED_GET_ROUTES.has(route)).toBe(true)
+    }
+    const protoMethods = Object.getOwnPropertyNames(SynatraApiClient.prototype)
+      .filter((m) => m !== 'constructor' && !m.startsWith('_'))
+      .sort()
+    expect(protoMethods).toEqual(API_ENDPOINTS.map((e) => e.method).sort())
 
     // Every public application/json GET route in openapi/synatra-api.json is covered
     const uncovered = []
