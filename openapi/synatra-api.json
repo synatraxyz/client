@@ -113,23 +113,12 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Get a message to sign",
-        "description": "Starts a sign-in with an ed25519 key: an admin's wallet, or a strategy's multisig key (its driver). Sign `message`'s UTF-8 bytes with the key and send the signature with `challenge` to `POST /auth/login` within five minutes. The message signs no transaction.",
+        "summary": "Get a NEP-413 challenge to sign",
+        "description": "Starts a sign-in with a NEAR wallet using NEP-413 off-chain message signing. Decode `nonce` from base64 to a 32-byte array, sign `{ message, recipient, nonce }` with the wallet's `signMessage`, and send the result with `challenge` to `POST /auth/login` within five minutes. The message signs no transaction.",
         "operationId": "challenge",
-        "parameters": [
-          {
-            "name": "address",
-            "in": "query",
-            "description": "The key's base58 address",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "responses": {
           "200": {
-            "description": "The message and its challenge",
+            "description": "NEP-413 signing inputs and challenge token",
             "content": {
               "application/json": {
                 "schema": {
@@ -138,20 +127,22 @@
                 "example": {
                   "challenge": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhY2Nlc3MiOiJjaGFsbGVuZ2UifQ.c2lnbmF0dXJl",
                   "expiresAt": 1796328300000,
-                  "message": "api.synatra.xyz wants you to sign in with your Solana account:\n9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\n\nSign in to the Synatra API. This signs no transaction and costs nothing.\n\nURI: https://api.synatra.xyz\nVersion: 1\nChain ID: mainnet\nNonce: 3f2a9c0d4b1e8f7a6c5d4e3f2a1b0c9d\nIssued At: 2026-12-03T20:00:00Z\nExpiration Time: 2026-12-03T20:05:00Z"
+                  "message": "Sign in to Synatra Explorer (api.synatra.xyz, mainnet).\nThis signs no transaction and costs nothing.\n\nIssued At: 2026-12-03T20:00:00Z\nExpiration Time: 2026-12-03T20:05:00Z",
+                  "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                  "recipient": "api.synatra.xyz"
                 }
               }
             }
           },
-          "400": {
-            "description": "Not a base58 ed25519 address",
+          "503": {
+            "description": "Sign-in is not configured",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
                 },
                 "example": {
-                  "error": "not a base58 ed25519 address"
+                  "error": "sign-in is not set up"
                 }
               }
             }
@@ -164,8 +155,8 @@
         "tags": [
           "Auth"
         ],
-        "summary": "Sign in with a signed challenge",
-        "description": "Checks the signature over the challenge's message and answers a token holding the key's address. What the key may do is looked up on every request, so a change counts at once: an admin opens the admin pages and reads every strategy's data; a multisig Pool's driver writes the data of the strategies bound to its Pool and the Pool's admins read it. A strategy bot sends its multisig `pool`: when its key isn't on that Pool's roster as last read, the Pool is read from the multisig now and followed from then on if the key sits on it. A challenge works once.",
+        "summary": "Verify a NEP-413 signed challenge",
+        "description": "Verifies a NEAR wallet's NEP-413 signature over a single-use challenge from `GET /auth/challenge`. If the signing key is a multisig Pool 0 admin, answers `admin: true` with an 8-hour bearer token for `/admin/*` and `/explorer/admin-*`. Any other valid NEAR wallet receives `admin: false` with no token. Pool 0 membership is re-verified on every admin request.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -179,36 +170,37 @@
         },
         "responses": {
           "200": {
-            "description": "Signed in",
+            "description": "Verified NEAR signature (`admin: true` includes a bearer token; `admin: false` omits it)",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Session"
                 },
                 "example": {
-                  "address": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
-                  "admin": false,
+                  "accountId": "alice.near",
+                  "admin": true,
                   "expiresAt": 1796331600000,
-                  "name": "Pool 4 driver",
-                  "pools": [
-                    {
-                      "pool": 4,
-                      "role": "driver"
-                    }
-                  ],
-                  "strategies": [
-                    {
-                      "role": "driver",
-                      "strategy": "strategy-ysol"
-                    }
-                  ],
+                  "publicKey": "ed25519:9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
                   "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJhY2Nlc3MiOiJ3YWxsZXQifQ.c2lnbmF0dXJl"
                 }
               }
             }
           },
+          "400": {
+            "description": "Malformed NEAR account ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                },
+                "example": {
+                  "error": "invalid NEAR account id"
+                }
+              }
+            }
+          },
           "401": {
-            "description": "Bad or expired challenge, used challenge, or a signature that isn't the key's",
+            "description": "Bad, expired, or reused challenge, or an invalid NEP-413 signature",
             "content": {
               "application/json": {
                 "schema": {
@@ -220,21 +212,8 @@
               }
             }
           },
-          "403": {
-            "description": "The key is on no admin list and no followed Pool's roster, nor on the `pool` it named",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "this key may not sign in"
-                }
-              }
-            }
-          },
           "429": {
-            "description": "Too many refused sign-ins from this address",
+            "description": "Too many attempts from this address",
             "content": {
               "application/json": {
                 "schema": {
@@ -247,7 +226,7 @@
             }
           },
           "503": {
-            "description": "The named `pool` couldn't be read from the multisig now: try again",
+            "description": "Sign-in or Pool 0 lookup unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -530,7 +509,7 @@
         "operationId": "get_recent_claims",
         "responses": {
           "200": {
-            "description": "10 most recent claims (highest nonce across all pools)",
+            "description": "Up to 10 claims across all pools, newest unstakeDate first. Ties use ascending poolId, then descending nonce. Query parameters are ignored.",
             "content": {
               "application/json": {
                 "schema": {
@@ -767,14 +746,20 @@
                   "users": [
                     {
                       "address": "FrpGWB3qtPW89n5WrTHKGDLQUeGg93tydwAp9qJCrNwH",
+                      "firstSeenAt": 1700000000,
+                      "lastSeenAt": 1770000000,
                       "pools": [
                         {
+                          "firstSeenAt": 1700000000,
+                          "lastSeenAt": 1710000000,
                           "poolId": 0,
                           "profitUsd": 20.04,
                           "tokenBalance": 1.5,
                           "valueUsd": 472.5
                         },
                         {
+                          "firstSeenAt": 1720000000,
+                          "lastSeenAt": 1770000000,
                           "poolId": 1,
                           "profitUsd": 0,
                           "tokenBalance": 456.0,
@@ -801,7 +786,7 @@
           "Holders"
         ],
         "summary": "Holder count, value and profit, in all and per pool",
-        "description": "Totals over the same holdings /holders lists. `holders` counts accounts holding more than $0.01 in all; a pool's `holders` counts accounts with any of its receipt token.",
+        "description": "Counts each wallet once if its receipt balance is positive in any pool. Per-pool counts include every positive balance, regardless of USD value.",
         "operationId": "get_holders_summary",
         "responses": {
           "200": {
@@ -966,7 +951,8 @@
                     "stakeToken": "SOL",
                     "stakeTokenMint": "So11111111111111111111111111111111111111112",
                     "treasury": 23004125000000,
-                    "unstakeRate": 184033
+                    "unstakeRate": 184033,
+                    "withdrawer": "11111111111111111111111111111111"
                   }
                 ]
               }
@@ -1174,7 +1160,8 @@
                   "stakeToken": "SOL",
                   "stakeTokenMint": "So11111111111111111111111111111111111111112",
                   "treasury": 23004125000000,
-                  "unstakeRate": 184033
+                  "unstakeRate": 184033,
+                  "withdrawer": "11111111111111111111111111111111"
                 }
               }
             }
@@ -1241,7 +1228,7 @@
           "Pools"
         ],
         "summary": "Get pool history including daily deposits and withdrawals",
-        "description": "Daily [timestamp_ms, value] pairs. Rates, supply and holderCount use the last update of each active UTC day. Each wallet counts once above 0.00001 receipt tokens. The deposits and withdrawals series sum stakes and amounts owed at unstake request time in underlying token base units. Both use the day's last stake or unstake timestamp, with zero for an inactive direction. Days with neither are omitted. Full days are summed before filtering by timestamp. Only rolling APY is omitted with apy=false.",
+        "description": "Daily [timestamp_ms, value] pairs. Rates, supply and holderCount use the last update of each active UTC day. Each wallet with a positive receipt-token balance counts once. The deposits and withdrawals series sum stakes and amounts owed at unstake request time in underlying token base units. Both use the day's last stake or unstake timestamp, with zero for an inactive direction. Days with neither are omitted. Full days are summed before filtering by timestamp. Only rolling APY is omitted with apy=false.",
         "operationId": "get_pool_history",
         "parameters": [
           {
@@ -1389,7 +1376,7 @@
           "Portfolio"
         ],
         "summary": "Get portfolio P&L",
-        "description": "Daily portfolio values plus lifetime firstSeenAt and lastSeenAt in Unix seconds, with activityByPool keyed by pool ID. poolId scopes the dates to one pool. Time filters (`from`/`to`) only affect daily records and do not limit lifetime dates.",
+        "description": "Daily portfolio values use the latest rates and prices available by each UTC day end. pnlTokens accrues on the receipt balance held immediately before each pool rate change. pnlUsd values each change at the latest underlying USD quote at or before that event. Lifetime firstSeenAt and lastSeenAt are Unix seconds, with activityByPool keyed by pool ID. poolId scopes the dates to one pool. Date windows only affect daily records.",
         "operationId": "get_portfolio",
         "parameters": [
           {
@@ -1441,7 +1428,15 @@
                   "$ref": "#/components/schemas/Portfolio"
                 },
                 "example": {
+                  "activityByPool": {
+                    "0": {
+                      "firstSeenAt": 1772150400,
+                      "lastSeenAt": 1772150400
+                    }
+                  },
                   "address": "BwbPiQFwQHLovzd5DjmAxWs1WBAmY1pym46LnGqpeEf4",
+                  "firstSeenAt": 1772150400,
+                  "lastSeenAt": 1772150400,
                   "ysol": {
                     "2026-02-27": {
                       "balance": 10.5,
@@ -1478,7 +1473,7 @@
           "Prices"
         ],
         "summary": "The newest mark of every price series",
-        "description": "One row per pair the price job keeps, by pair: our receipt-token rates (`ysol-sol`, `yusd-usdc`), the underlying prices (`sol-usdc`) and the benchmarks (`jitosol-sol`, …). `unix` is the second the mark is for. The `prices` channel on `/ws` streams these rows as the job writes them. The full history by day is `/history/floors/pools`.",
+        "description": "One row per pair the price job keeps, by pair: our receipt-token rates (`ysol-sol`, `yusd-usdc`), the underlying prices (`sol-usdc`) and the benchmarks (`jitosol-sol`, …). `unix` is the second the mark is for. Receipt rates update when pool rates change. Market prices and benchmarks update every four hours. The `prices` channel on `/ws` streams the latest marks. `/history/floors/pools` keeps the first price of each UTC day.",
         "operationId": "get_prices",
         "responses": {
           "200": {
@@ -1557,7 +1552,7 @@
         ],
         "summary": "Every pool's performance over a period",
         "description": "Each pool that held supply in the period: unstake rate at open and close, the move and its annualized APY, supply, backed value in stake tokens (and the stake token's USD price at each end when a series has it), yield to holders, the cap, and the period's flows (stakes and unstakes with their token amounts and distinct wallets). `?p=` names one period (`2026-10`, `2026-Q3`, `2026`; the last closed month when absent); `?y=2026` returns the whole year's grid, its twelve months, four quarters and the year, from one read. Rates interpolate geometrically between writes; supply and prices hold their last value; yield values each rate step at the supply it landed on.",
-        "operationId": "get_pools",
+        "operationId": "get_pool_reports",
         "parameters": [
           {
             "name": "p",
@@ -1703,7 +1698,7 @@
         ],
         "summary": "One pool's full report for a period",
         "description": "The pool's figures as in `/reports/pools`, plus the month-by-month rows of a quarter or a year and the unstake-rate and supply points of the window with a value at each end, for the charts.",
-        "operationId": "get_pool",
+        "operationId": "get_pool_report",
         "parameters": [
           {
             "name": "id",
@@ -1796,6 +1791,54 @@
         }
       }
     },
+    "/reports/pools/{id}/sheet.png": {
+      "get": {
+        "tags": [
+          "Reports"
+        ],
+        "summary": "One pool's full period report sheet as a PNG",
+        "description": "The full-page period report sheet: KPI strip, rate-gain curve, month breakdown (for quarters and years), flows, capacity, and current holders. Drawn by the same SVG + resvg renderer as the period cards.",
+        "operationId": "get_pool_sheet",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Pool ID",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "p",
+            "in": "query",
+            "description": "YYYY-MM, YYYY-Qn or YYYY. Default: the last closed month.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "PNG",
+            "content": {
+              "image/png": {}
+            }
+          },
+          "400": {
+            "description": "Not a period"
+          },
+          "404": {
+            "description": "The pool held no supply in the period"
+          },
+          "503": {
+            "description": "Too many heavy requests at once: retry after `Retry-After` seconds"
+          }
+        }
+      }
+    },
     "/rpc": {
       "get": {
         "tags": [
@@ -1808,11 +1851,11 @@
           "101": {
             "description": "WebSocket upgrade — send JSON-RPC subscription messages"
           },
+          "403": {
+            "description": "Invalid origin — handshake refused before WebSocket upgrade"
+          },
           "429": {
             "description": "This address holds as many of these sockets as it may"
-          },
-          "4403": {
-            "description": "Invalid origin — connection closed"
           },
           "503": {
             "description": "The server holds as many of these sockets as it may; try again shortly"
@@ -1923,7 +1966,7 @@
           "Staking"
         ],
         "summary": "List staking method tx counts",
-        "description": "Returns each indexed staking method (stake, unstake, fulfill, claim, withdraw, set-rates, update-limit, create-pool) and the count of transactions for that method.",
+        "description": "Returns each indexed staking method (stake, unstake, fulfill, claim, withdraw, set-rates, update-limit, update-pool-roles, create-pool, migrate-pool, update-admin) and the count of transactions for that method.",
         "operationId": "list_staking_method_counts",
         "responses": {
           "200": {
@@ -1962,7 +2005,7 @@
           {
             "name": "method",
             "in": "path",
-            "description": "Method name: stake, unstake, fulfill, claim, withdraw, set-rates, update-limit, create-pool",
+            "description": "Method name: stake, unstake, fulfill, claim, withdraw, set-rates, update-limit, update-pool-roles, create-pool, migrate-pool, update-admin",
             "required": true,
             "schema": {
               "type": "string"
@@ -2234,467 +2277,6 @@
             }
           }
         }
-      }
-    },
-    "/strategies/{name}/config": {
-      "get": {
-        "tags": [
-          "Strategies"
-        ],
-        "summary": "Read a strategy's config",
-        "description": "For a key on the roster of the multisig Pool the strategy is bound to, or an admin: the newest config, or an earlier `version` among the last 20.",
-        "operationId": "get_config",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The strategy: `strategy-ysol`",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "version",
-            "in": "query",
-            "description": "A version number; the newest without one",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The config",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConfigView"
-                },
-                "example": {
-                  "config": {
-                    "pool": "ysol"
-                  },
-                  "latest": 7,
-                  "receivedMs": 1796330000000,
-                  "sha256": "9f2c1e0a6b3d4c5e8f7a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e",
-                  "strategy": "strategy-ysol",
-                  "version": 7
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Sign in",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "sign in"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not on this strategy's roster",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "not on this strategy's multisig roster"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No config yet, or that version is gone",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "no such config version"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      },
-      "put": {
-        "tags": [
-          "Strategies"
-        ],
-        "summary": "Report a strategy's active config",
-        "description": "For a multisig Pool's driver key, signed in (`POST /auth/login` with its `pool`): the config the strategy runs with, at start and whenever it changes. The first accepted write under a name binds the name to the writer's Pool; a write under a name bound to another Pool is refused until an admin clears the binding. A JSON object up to 256 KB. A field whose name looks like a secret (private key, API key, secret, password, mnemonic), or a value carrying one (a URL's `user:pass@`, a key-like query value; masked `***` is fine), is refused, with its path. Stored as a new version only when it differs from the current one; the last 20 versions are kept.",
-        "operationId": "put_config",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The strategy: `strategy-ysol`",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "pool",
-            "in": "query",
-            "description": "The writer's multisig Pool id: the strategy is bound to it",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            }
-          }
-        ],
-        "requestBody": {
-          "description": "The config: any JSON object",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              },
-              "example": {
-                "allocations": [
-                  {
-                    "venue": "kamino",
-                    "weight": 0.6
-                  }
-                ],
-                "pool": "ysol",
-                "thresholds": {
-                  "rebalance_bps": 50
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Stored, or the same as the current version",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConfigReply"
-                },
-                "example": {
-                  "changed": true,
-                  "sha256": "9f2c1e0a6b3d4c5e8f7a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e",
-                  "strategy": "strategy-ysol",
-                  "version": 7
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Not a JSON object, a field that looks like a secret, no `pool`, or not a strategy's name",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": ".binance.api_key looks like a secret; a config is read by people, keys stay on the bot's box"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Sign in",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "sign in"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not the driver of the `pool` named",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "not multisig Pool 4's driver"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The strategy is bound to another Pool",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "strategy-ysol is bound to multisig Pool 4; an admin clears that on the Access tab"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Under a second since the last upload",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "one upload a second"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      }
-    },
-    "/strategies/{name}/health": {
-      "get": {
-        "tags": [
-          "Strategies"
-        ],
-        "summary": "Read a strategy's health checks",
-        "description": "For a key on the roster of the multisig Pool the strategy is bound to, or an admin: each of its checks and the server's state for it.",
-        "operationId": "get_health",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The strategy: `strategy-ysol`",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Its checks; none before its first report",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HealthView"
-                },
-                "example": {
-                  "checks": [
-                    {
-                      "badMs": 1796330000000,
-                      "badReason": "82% of weight used",
-                      "code": "RATE",
-                      "durationMs": 3,
-                      "fails": 4,
-                      "lateAfterMs": 120000,
-                      "name": "binance-rate",
-                      "okMs": 1796329000000,
-                      "reason": "82% of weight used",
-                      "reportMs": 1796330000000,
-                      "reports": 1200,
-                      "sinceMs": 1796330000000,
-                      "state": "degraded"
-                    }
-                  ],
-                  "strategy": "strategy-ysol"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Sign in",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "sign in"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not on this strategy's roster",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "not on this strategy's multisig roster"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
-      },
-      "post": {
-        "tags": [
-          "Strategies"
-        ],
-        "summary": "Report a strategy's health checks",
-        "description": "For a multisig Pool's driver key, signed in (`POST /auth/login` with its `pool`): the state of each of the strategy's checks now (feeds, venues, rate limits, liveness). The first accepted write under a name binds the name to the writer's Pool; a write under a name bound to another Pool is refused until an admin clears the binding. A check with no report within its `lateAfter` is late. Down and late checks alert; degraded ones only show. One report a second; 1 to 32 checks; 16 KB.",
-        "operationId": "post_health",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "path",
-            "description": "The strategy: `strategy-ysol`",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "pool",
-            "in": "query",
-            "description": "The writer's multisig Pool id: the strategy is bound to it",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HealthBody"
-              },
-              "example": {
-                "checks": [
-                  {
-                    "code": "RATE",
-                    "durationMs": 3,
-                    "lateAfter": 120,
-                    "name": "binance-rate",
-                    "reason": "82% of weight used",
-                    "status": "degraded"
-                  }
-                ]
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Stored",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HealthReply"
-                },
-                "example": {
-                  "changed": 1,
-                  "stored": 1,
-                  "strategy": "strategy-ysol"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Not a health report, no `pool`, or not a strategy's name",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "lateAfter is 10 s to 40 days, in seconds"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, a bad one, or a key that no longer has access: sign in again",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "sign in"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Not the driver of the `pool` named",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "not multisig Pool 4's driver"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "The strategy is bound to another Pool",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "strategy-ysol is bound to multisig Pool 4; an admin clears that on the Access tab"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Under a second since the last report",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                },
-                "example": {
-                  "error": "one report a second"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ]
       }
     },
     "/supply/ysol": {
@@ -3006,7 +2588,7 @@
           {
             "name": "method",
             "in": "query",
-            "description": "Optional CSV of method names to include, e.g. set-rates,update-limit,withdraw,create-pool",
+            "description": "Optional CSV of method names to include, e.g. set-rates,update-limit,update-pool-roles,withdraw,create-pool,migrate-pool",
             "required": false,
             "schema": {
               "type": "string"
@@ -3444,7 +3026,7 @@
           "Users"
         ],
         "summary": "Get user profile",
-        "description": "firstSeenAt and lastSeenAt are lifetime receipt-token movement times in Unix seconds. activityByPool is keyed by pool ID. Date filters (`from`/`to`) affect history only and do not limit lifetime dates. Claims and price updates do not advance these timestamps.",
+        "description": "firstSeenAt and lastSeenAt are lifetime receipt-token movement times in Unix seconds. activityByPool is keyed by pool ID. Date filters affect history only. Claims and price updates do not advance these timestamps.",
         "operationId": "get_user",
         "parameters": [
           {
@@ -3486,8 +3068,11 @@
                   "$ref": "#/components/schemas/User"
                 },
                 "example": {
+                  "activityByPool": {},
                   "address": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
                   "claims": [],
+                  "firstSeenAt": null,
+                  "lastSeenAt": null,
                   "portfolio": {},
                   "transactions": [],
                   "transfers": []
@@ -3520,7 +3105,7 @@
           "WebSocket"
         ],
         "summary": "Live feed: every change the API serves, as it happens",
-        "description": "Everything the API serves that changes, as it changes. Connect to `wss://api.synatra.xyz/ws`, subscribe, and keep one handler: for each collection in a message's `data`, upsert its rows by key. Every message the server sends is a `LiveMessage`, and its `type` is the one switch a client needs.\n\n## Commands\n\nSend JSON. Nothing arrives until a subscription is active.\n\n```json\n{\"subscribe\": [\"staking\", \"prices\"], \"snapshot\": true, \"id\": 1}\n{\"subscribe\": [\"staking\", \"transfers\", \"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"snapshot\": true, \"id\": \"w1\"}\n{\"unsubscribe\": [\"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"id\": 2}\n```\n\n- `subscribe` or `unsubscribe`: a channel name, or a list of them.\n- `user` (optional): narrows `staking`, `transfers` and `positions` to the messages that wallet is party to: the signer or claim owner, the sender or receiver, the position owner. `prices` takes no `user`. Subscribing to a channel both wide and for a wallet delivers each message once.\n\n  An `update` has no `user`: it doesn't say which subscription it matched, and every subscriber gets the same `data` (a batch fulfil carries every wallet's claims). To find a wallet's rows, check each row: `user` on transactions, claims and transfers, `address` on positions.\n- `snapshot` (optional, default `false`): send each channel's current state before `subscribed`.\n- `id` (optional): an integer, or a string of 1 to 64 characters. It is echoed on the snapshots, the reply or the error the command causes.\n\nAn unsubscribe names exactly what was subscribed, including the `user`. A connection holds at most 32 subscriptions and takes at most 10 snapshots a minute. A command is at most 4 KiB.\n\n## Connections\n\n- Subscribe as soon as the socket opens. A connection that holds no subscription for 60 seconds, from when it opens or since its last unsubscribe, is closed with code `4408` and reason `no subscription`.\n- One address may hold 32 connections, and the server 1024 in all. Past either, the handshake is refused before a socket opens: `429` when this address holds its share, `503` when the server is full. A browser reports both as a failed connection (close code `1006`): reconnect with a backoff.\n\n## Messages\n\n| `type` | Sent | Fields |\n|---|---|---|\n| `snapshot` | after a subscribe with `snapshot: true`, one per channel that has state, before `subscribed` | `channel`, `user`, `id`, `data` |\n| `subscribed` | after a subscribe and its snapshots; from here the client is current | `channels`, `user`, `id` |\n| `unsubscribed` | after an unsubscribe | `channels`, `user`, `id` |\n| `update` | something changed | `channel`, `action`, `data` |\n| `heartbeat` | every 30 seconds | `at` (unix milliseconds) |\n| `lagged` | messages were dropped before reaching this client | `dropped` |\n| `error` | a command failed and changed nothing | `code`, `message`, `id` |\n\n`data` is keyed by REST collection, and a key is present only when there are rows for it. The rows are exactly what the route serves: `transactions` as `/transactions`, `claims` as `/claims`, `pools` as `/pools`, `transfers` as `/transfers/users/{address}`, `positions` as one entry of `/holders`, `prices` as `/prices`.\n\n```json\n{\"type\": \"update\", \"channel\": \"staking\", \"action\": \"unstake\", \"data\": {\"transactions\": [], \"claims\": [], \"pools\": []}}\n```\n\n## Channels\n\n| Channel | Actions | Data | Published when | Snapshot |\n|---|---|---|---|---|\n| `staking` | `stake` `unstake` `fulfill` `claim` `withdraw` `set-rates` `update-limit` `create-pool` | `transactions` `claims` `pools` | A program transaction is applied, by the webhook or the 15-minute catch-up. One message per method the transaction carried: a batch fulfil is one message with every claim. | Wide: every pool. With `user`: that wallet's claims. |\n| `transfers` | `transfer` | `transfers` `positions` | A receipt-token transfer lands: its ledger rows, and the holdings of the wallets it moved. | None. The ledger is history: read `/transfers/users/{address}`. |\n| `prices` | `mark` | `prices` | The price job writes new marks, every four hours. | The newest mark of every pair. |\n| `positions` | `repair` | `positions` | Positions were rebuilt after a late rate or price. One message per wallet. | With `user`: that wallet's holdings. Wide: none, read `/holders`. |\n\nResyncs and backfills publish nothing.\n\n## Order and staying current\n\nFor one subscribe the server sends its snapshots, then `subscribed`, then updates. Updates that happen while a snapshot is read follow it, so a client that upserts by key always ends on current state.\n\n- Treat 60 seconds without any message as a dead socket. Reconnect and subscribe again with `snapshot: true`.\n- On `lagged`, subscribe again with `snapshot: true`. Subscribing to a channel you already hold re-sends its snapshot and changes nothing else.\n- History stays on REST: transaction pages, the transfer ledger, price history, the portfolio series and every holder's positions. Frames are not compressed, and REST responses are compressed and cached.\n\n## Rules\n\nThese hold for every future version of this feed.\n\n1. Ignore anything you don't know: a `type`, `channel`, `action`, collection or field. The feed only grows.\n2. A breaking change gets a new path, `/ws/v2`. This one never changes incompatibly.\n3. Rows are upserted by key: transactions `signature` + `index`, claims `address`, pools `id`, transfers `key`, positions `address`, prices `pair`.\n4. Rows are never deleted. A change is a new version of the row, so an upsert is always right, snapshots included.\n5. `channel` and `action` are for notices, such as a toast on `fulfill`. State comes only from `data`.\n\n## Errors\n\n`code` is one of `invalid_json`, `unknown_command`, `invalid_id`, `invalid_channels`, `unknown_channel`, `invalid_user`, `invalid_snapshot`, `user_not_allowed`, `too_many_subscriptions`, `rate_limited` and `snapshot_failed`. `message` says what went wrong in words.\n\n## Example (JavaScript)\n\n```javascript\nconst keyOf = {\n  transactions: (r) => `${r.signature}:${r.index}`,\n  claims: (r) => r.address,\n  pools: (r) => r.id,\n  transfers: (r) => r.key,\n  positions: (r) => r.address,\n  prices: (r) => r.pair,\n};\nconst store = Object.fromEntries(Object.keys(keyOf).map((k) => [k, new Map()]));\n\nfunction connect(wallet) {\n  const ws = new WebSocket(\"wss://api.synatra.xyz/ws\");\n  let heard = Date.now();\n  const watchdog = setInterval(() => {\n    if (Date.now() - heard > 60000) ws.close();\n  }, 15000);\n  const subscribe = () => {\n    ws.send(JSON.stringify({ subscribe: [\"staking\", \"prices\"], snapshot: true, id: \"wide\" }));\n    if (wallet) {\n      ws.send(JSON.stringify({ subscribe: [\"staking\", \"transfers\", \"positions\"], user: wallet, snapshot: true, id: \"wallet\" }));\n    }\n  };\n  ws.onopen = subscribe;\n  ws.onmessage = (e) => {\n    heard = Date.now();\n    const msg = JSON.parse(e.data);\n    switch (msg.type) {\n      case \"snapshot\":\n      case \"update\":\n        for (const [collection, rows] of Object.entries(msg.data)) {\n          if (!keyOf[collection]) continue; // a collection added later\n          for (const row of rows) store[collection].set(keyOf[collection](row), row);\n        }\n        if (msg.type === \"update\" && msg.action === \"fulfill\" && msg.data.claims?.some((c) => c.user === wallet)) {\n          toast(\"Withdrawal fulfilled\");\n        }\n        break;\n      case \"lagged\":\n        subscribe();\n        break;\n      case \"error\":\n        console.warn(msg.code, msg.message, msg.id);\n        break;\n      // subscribed, unsubscribed, heartbeat, and any type added later: nothing to do\n    }\n  };\n  ws.onclose = () => {\n    clearInterval(watchdog);\n    setTimeout(() => connect(wallet), 3000);\n  };\n}\n```\n",
+        "description": "Everything the API serves that changes, as it changes. Connect to `wss://api.synatra.xyz/ws`, subscribe, and keep one handler: for each collection in a message's `data`, upsert its rows by key. Every message the server sends is a `LiveMessage`, and its `type` is the one switch a client needs.\n\n## Commands\n\nSend JSON. Nothing arrives until a subscription is active.\n\n```json\n{\"subscribe\": [\"staking\", \"prices\"], \"snapshot\": true, \"id\": 1}\n{\"subscribe\": [\"staking\", \"transfers\", \"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"snapshot\": true, \"id\": \"w1\"}\n{\"unsubscribe\": [\"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"id\": 2}\n```\n\n- `subscribe` or `unsubscribe`: a channel name, or a list of them.\n- `user` (optional): narrows `staking`, `transfers` and `positions` to the messages that wallet is party to: the signer or claim owner, the sender or receiver, the position owner. `prices` takes no `user`. Subscribing to a channel both wide and for a wallet delivers each message once.\n\n  An `update` has no `user`: it doesn't say which subscription it matched, and every subscriber gets the same `data` (a batch fulfil carries every wallet's claims). To find a wallet's rows, check each row: `user` on transactions, claims and transfers, `address` on positions.\n- `snapshot` (optional, default `false`): send each channel's current state before `subscribed`.\n- `id` (optional): an integer, or a string of 1 to 64 characters. It is echoed on the snapshots, the reply or the error the command causes.\n\nAn unsubscribe names exactly what was subscribed, including the `user`. A connection holds at most 32 subscriptions and takes at most 10 snapshots a minute. A command is at most 4 KiB.\n\n## Connections\n\n- Subscribe as soon as the socket opens. A connection that holds no subscription for 60 seconds, from when it opens or since its last unsubscribe, is closed with code `4408` and reason `no subscription`.\n- One address may hold 32 connections, and the server 1024 in all. Past either, the handshake is refused before a socket opens: `429` when this address holds its share, `503` when the server is full. A browser reports both as a failed connection (close code `1006`): reconnect with a backoff.\n\n## Messages\n\n| `type` | Sent | Fields |\n|---|---|---|\n| `snapshot` | after a subscribe with `snapshot: true`, one per channel that has state, before `subscribed` | `channel`, `user`, `id`, `data` |\n| `subscribed` | after a subscribe and its snapshots; from here the client is current | `channels`, `user`, `id` |\n| `unsubscribed` | after an unsubscribe | `channels`, `user`, `id` |\n| `update` | something changed | `channel`, `action`, `data` |\n| `heartbeat` | every 30 seconds | `at` (unix milliseconds) |\n| `lagged` | messages were dropped before reaching this client | `dropped` |\n| `error` | a command failed and changed nothing | `code`, `message`, `id` |\n\n`data` is keyed by REST collection, and a key is present only when there are rows for it. The rows are exactly what the route serves: `transactions` as `/transactions`, `claims` as `/claims`, `pools` as `/pools`, `transfers` as `/transfers/users/{address}`, `positions` as one entry of `/holders`, `prices` as `/prices`.\n\n```json\n{\"type\": \"update\", \"channel\": \"staking\", \"action\": \"unstake\", \"data\": {\"transactions\": [], \"claims\": [], \"pools\": []}}\n```\n\n## Channels\n\n| Channel | Actions | Data | Published when | Snapshot |\n|---|---|---|---|---|\n| `staking` | `stake` `unstake` `fulfill` `claim` `withdraw` `set-rates` `update-limit` `update-pool-roles` `create-pool` `migrate-pool` `update-admin` | `transactions` `claims` `pools` | A program transaction is applied, by the webhook or the 15-minute catch-up. One message per method the transaction carried: a batch fulfil is one message with every claim. | Wide: every pool. With `user`: that wallet's claims. |\n| `transfers` | `transfer` | `transfers` `positions` | A receipt-token transfer lands: its ledger rows, and the holdings of the wallets it moved. | None. The ledger is history: read `/transfers/users/{address}`. |\n| `prices` | `mark` | `prices` | A pool rate changes or the four-hour price job writes marks. | The newest mark of every pair. |\n| `positions` | `repair` | `positions` | A rate change or historical correction rebuilds positions. One message per wallet. | With `user`: that wallet's holdings. Wide: none, read `/holders`. |\n\nEach `positions` row matches `/holders`. The wallet and every pool position include `firstSeenAt` and `lastSeenAt` in Unix seconds. Only receipt-token movements set these dates. Claims and price repairs do not advance them.\n\nResyncs and backfills publish nothing.\n\n## Order and staying current\n\nFor one subscribe the server sends its snapshots, then `subscribed`, then updates. Updates that happen while a snapshot is read follow it, so a client that upserts by key always ends on current state.\n\n- Treat 60 seconds without any message as a dead socket. Reconnect and subscribe again with `snapshot: true`.\n- On `lagged`, subscribe again with `snapshot: true`. Subscribing to a channel you already hold re-sends its snapshot and changes nothing else.\n- History stays on REST: transaction pages, the transfer ledger, price history, the portfolio series and every holder's positions. Frames are not compressed, and REST responses are compressed and cached.\n\n## Rules\n\nThese hold for every future version of this feed.\n\n1. Ignore anything you don't know: a `type`, `channel`, `action`, collection or field. The feed only grows.\n2. A breaking change gets a new path, `/ws/v2`. This one never changes incompatibly.\n3. Rows are upserted by key: transactions `signature` + `index`, claims `address`, pools `id`, transfers `key`, positions `address`, prices `pair`.\n4. Rows are never deleted. A change is a new version of the row, so an upsert is always right, snapshots included.\n5. `channel` and `action` are for notices, such as a toast on `fulfill`. State comes only from `data`.\n\n## Errors\n\n`code` is one of `invalid_json`, `unknown_command`, `invalid_id`, `invalid_channels`, `unknown_channel`, `invalid_user`, `invalid_snapshot`, `user_not_allowed`, `too_many_subscriptions`, `rate_limited` and `snapshot_failed`. `message` says what went wrong in words.\n\n## Example (JavaScript)\n\n```javascript\nconst keyOf = {\n  transactions: (r) => `${r.signature}:${r.index}`,\n  claims: (r) => r.address,\n  pools: (r) => r.id,\n  transfers: (r) => r.key,\n  positions: (r) => r.address,\n  prices: (r) => r.pair,\n};\nconst store = Object.fromEntries(Object.keys(keyOf).map((k) => [k, new Map()]));\n\nfunction connect(wallet) {\n  const ws = new WebSocket(\"wss://api.synatra.xyz/ws\");\n  let heard = Date.now();\n  const watchdog = setInterval(() => {\n    if (Date.now() - heard > 60000) ws.close();\n  }, 15000);\n  const subscribe = () => {\n    ws.send(JSON.stringify({ subscribe: [\"staking\", \"prices\"], snapshot: true, id: \"wide\" }));\n    if (wallet) {\n      ws.send(JSON.stringify({ subscribe: [\"staking\", \"transfers\", \"positions\"], user: wallet, snapshot: true, id: \"wallet\" }));\n    }\n  };\n  ws.onopen = subscribe;\n  ws.onmessage = (e) => {\n    heard = Date.now();\n    const msg = JSON.parse(e.data);\n    switch (msg.type) {\n      case \"snapshot\":\n      case \"update\":\n        for (const [collection, rows] of Object.entries(msg.data)) {\n          if (!keyOf[collection]) continue; // a collection added later\n          for (const row of rows) store[collection].set(keyOf[collection](row), row);\n        }\n        if (msg.type === \"update\" && msg.action === \"fulfill\" && msg.data.claims?.some((c) => c.user === wallet)) {\n          toast(\"Withdrawal fulfilled\");\n        }\n        break;\n      case \"lagged\":\n        subscribe();\n        break;\n      case \"error\":\n        console.warn(msg.code, msg.message, msg.id);\n        break;\n      // subscribed, unsubscribed, heartbeat, and any type added later: nothing to do\n    }\n  };\n  ws.onclose = () => {\n    clearInterval(watchdog);\n    setTimeout(() => connect(wallet), 3000);\n  };\n}\n```\n",
         "operationId": "ws_events",
         "responses": {
           "101": {
@@ -3686,11 +3271,15 @@
             "type": "string"
           },
           "func": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A function applied before the weight: `abs`, `floor`, `ceil`,\n`round`, `sqrt`, `log`, `log2`, `log10` or `sign`."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CategoryFunction",
+                "description": "A function applied before the weight: `abs`, `floor`, `ceil`,\n`round`, `sqrt`, `log`, `log2`, `log10` or `sign`."
+              }
+            ]
           },
           "label": {
             "type": "string",
@@ -3715,18 +3304,35 @@
           }
         }
       },
+      "CategoryFunction": {
+        "type": "string",
+        "enum": [
+          "identity",
+          "abs",
+          "floor",
+          "ceil",
+          "round",
+          "sqrt",
+          "log",
+          "log2",
+          "log10",
+          "sign"
+        ]
+      },
       "Challenge": {
         "type": "object",
-        "description": "What to sign, and the challenge to send back with the signature.",
+        "description": "NEP-413 challenge parameters and signed challenge token to send back with\nthe wallet's signature.",
         "required": [
           "message",
+          "recipient",
+          "nonce",
           "challenge",
           "expiresAt"
         ],
         "properties": {
           "challenge": {
             "type": "string",
-            "description": "Send back unchanged with the signature."
+            "description": "Send back unchanged to `POST /auth/login`."
           },
           "expiresAt": {
             "type": "integer",
@@ -3735,7 +3341,15 @@
           },
           "message": {
             "type": "string",
-            "description": "The exact text to sign, as UTF-8 bytes."
+            "description": "Human-readable message to pass to NEP-413 `signMessage`."
+          },
+          "nonce": {
+            "type": "string",
+            "description": "32-byte random nonce encoded as base64 (decode to `Uint8Array(32)` for NEP-413 `signMessage`)."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Canonical recipient domain to pass to NEP-413 `signMessage`."
           }
         }
       },
@@ -3776,135 +3390,6 @@
                 "format": "double"
               }
             }
-          }
-        }
-      },
-      "CheckBody": {
-        "type": "object",
-        "description": "One check.",
-        "required": [
-          "name",
-          "status",
-          "lateAfter"
-        ],
-        "properties": {
-          "code": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A machine-readable code for the reason."
-          },
-          "durationMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "How long the check took, in ms."
-          },
-          "lateAfter": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Seconds of silence after which the server calls the check late (10 s to 40 days)."
-          },
-          "name": {
-            "type": "string",
-            "description": "Letters, digits, `-`, `_` and `.`, up to 64: `price-feed`, `binance.perps`, `binance-rate`."
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it isn't ok, in a few words (`82% of weight used`); shown on the admin page and in alerts. Cut at 300 characters. Never a secret."
-          },
-          "status": {
-            "$ref": "#/components/schemas/Status"
-          }
-        },
-        "additionalProperties": false
-      },
-      "CheckView": {
-        "type": "object",
-        "description": "One check as the server keeps it.",
-        "required": [
-          "name",
-          "state",
-          "reason",
-          "code",
-          "lateAfterMs",
-          "badReason",
-          "reports",
-          "fails"
-        ],
-        "properties": {
-          "badMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "The last report that didn't, and its reason."
-          },
-          "badReason": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string"
-          },
-          "durationMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          },
-          "fails": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "lateAfterMs": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "name": {
-            "type": "string"
-          },
-          "okMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "The last report that said ok, unix ms."
-          },
-          "reason": {
-            "type": "string"
-          },
-          "reportMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "The last report, unix ms."
-          },
-          "reports": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "sinceMs": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "When the status last changed, unix ms."
-          },
-          "state": {
-            "type": "string",
-            "description": "`ok`, `degraded`, `down`, or `late`: nothing within `lateAfterMs`."
           }
         }
       },
@@ -4025,70 +3510,6 @@
           }
         }
       },
-      "ConfigReply": {
-        "type": "object",
-        "description": "What a config upload did.",
-        "required": [
-          "strategy",
-          "version",
-          "changed",
-          "sha256"
-        ],
-        "properties": {
-          "changed": {
-            "type": "boolean",
-            "description": "Whether this upload made a new version (false: the same as the current one)."
-          },
-          "sha256": {
-            "type": "string"
-          },
-          "strategy": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The version now current."
-          }
-        }
-      },
-      "ConfigView": {
-        "type": "object",
-        "description": "One stored version, as kept in the versions hash.",
-        "required": [
-          "strategy",
-          "version",
-          "sha256",
-          "receivedMs",
-          "config"
-        ],
-        "properties": {
-          "config": {
-            "type": "object",
-            "description": "The config as the strategy sent it, keys sorted."
-          },
-          "latest": {
-            "type": "integer",
-            "format": "int64",
-            "description": "The newest version."
-          },
-          "receivedMs": {
-            "type": "integer",
-            "format": "int64",
-            "description": "When this version arrived, unix ms."
-          },
-          "sha256": {
-            "type": "string"
-          },
-          "strategy": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
       "CurrentApy": {
         "type": "object",
         "description": "The current rolling APY per window, a decimal fraction (0.0742 = 7.42%). Every window is present: `null` when the pool lacks the history to compute it, or when `?timeframes=` left it out; 0 when the latest rate update is older than the window.",
@@ -4133,7 +3554,8 @@
       },
       "EmptyObject": {
         "type": "object",
-        "description": "Empty `{}` response when no stats exist for a pool id."
+        "description": "Empty `{}` response when no stats exist for a pool id.",
+        "additionalProperties": false
       },
       "ErrorBody": {
         "type": "object",
@@ -4260,81 +3682,6 @@
             ],
             "format": "int64",
             "description": "When the hourly job last refreshed the positions, ms."
-          }
-        }
-      },
-      "Grant": {
-        "type": "object",
-        "description": "A strategy a key acts for through its seat on the strategy's Pool.",
-        "required": [
-          "strategy",
-          "role"
-        ],
-        "properties": {
-          "role": {
-            "$ref": "#/components/schemas/Role"
-          },
-          "strategy": {
-            "type": "string"
-          }
-        }
-      },
-      "HealthBody": {
-        "type": "object",
-        "description": "A health report: the strategy's checks as they are now.",
-        "required": [
-          "checks"
-        ],
-        "properties": {
-          "checks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CheckBody"
-            },
-            "description": "1 to 32 checks, each named once."
-          }
-        },
-        "additionalProperties": false
-      },
-      "HealthReply": {
-        "type": "object",
-        "description": "What a health report stored.",
-        "required": [
-          "strategy",
-          "stored",
-          "changed"
-        ],
-        "properties": {
-          "changed": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Checks whose status changed with this report (a first report counts)."
-          },
-          "stored": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "strategy": {
-            "type": "string"
-          }
-        }
-      },
-      "HealthView": {
-        "type": "object",
-        "description": "A strategy's checks.",
-        "required": [
-          "strategy",
-          "checks"
-        ],
-        "properties": {
-          "checks": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CheckView"
-            }
-          },
-          "strategy": {
-            "type": "string"
           }
         }
       },
@@ -4677,25 +4024,26 @@
         "type": "object",
         "required": [
           "challenge",
+          "accountId",
+          "publicKey",
           "signature"
         ],
         "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "NEAR account ID returned by the wallet (named account or 64-hex implicit account)."
+          },
           "challenge": {
             "type": "string",
             "description": "From `GET /auth/challenge`, unchanged."
           },
-          "pool": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "description": "A strategy bot's multisig Pool id. When the key isn't on that Pool's roster as last read, the Pool is read from the multisig now and followed from then on if the key sits on it.",
-            "minimum": 0
+          "publicKey": {
+            "type": "string",
+            "description": "Signing NEAR Ed25519 public key (`ed25519:<base58>`)."
           },
           "signature": {
             "type": "string",
-            "description": "The key's signature over the message, base58."
+            "description": "NEP-413 Ed25519 signature (base64 or `ed25519:<base58>`)."
           }
         }
       },
@@ -4898,7 +4246,8 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "nonce": {
             "type": [
@@ -4938,7 +4287,8 @@
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "minimum": 0
           },
           "receiptToken": {
             "type": [
@@ -4984,6 +4334,12 @@
               "string",
               "null"
             ]
+          },
+          "withdrawer": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -4997,7 +4353,10 @@
           "withdraw",
           "set-rates",
           "update-limit",
-          "create-pool"
+          "update-pool-roles",
+          "create-pool",
+          "migrate-pool",
+          "update-admin"
         ]
       },
       "Partner": {
@@ -5364,6 +4723,12 @@
           "unstakeRate": {
             "type": "integer",
             "format": "int64"
+          },
+          "withdrawer": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -5479,7 +4844,7 @@
                 }
               ]
             },
-            "description": "Distinct wallets with strictly more than 0.00001 receipt tokens in this pool."
+            "description": "Distinct wallets with a positive receipt-token balance in this pool."
           },
           "maxSupply": {
             "type": "array",
@@ -5577,42 +4942,39 @@
         "description": "One pool's series, with its id."
       },
       "PoolHolding": {
-        "type": "object",
-        "description": "One wallet's holding in one pool.",
-        "required": [
-          "poolId",
-          "tokenBalance",
-          "valueUsd",
-          "profitUsd"
-        ],
-        "properties": {
-          "firstSeenAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "First receipt-token movement in this pool, in Unix seconds."
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Seen"
           },
-          "lastSeenAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Last receipt-token movement in this pool, in Unix seconds."
-          },
-          "poolId": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "profitUsd": {
-            "type": "number",
-            "format": "double"
-          },
-          "tokenBalance": {
-            "type": "number",
-            "format": "double"
-          },
-          "valueUsd": {
-            "type": "number",
-            "format": "double"
+          {
+            "type": "object",
+            "required": [
+              "poolId",
+              "tokenBalance",
+              "valueUsd",
+              "profitUsd"
+            ],
+            "properties": {
+              "poolId": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "profitUsd": {
+                "type": "number",
+                "format": "double"
+              },
+              "tokenBalance": {
+                "type": "number",
+                "format": "double"
+              },
+              "valueUsd": {
+                "type": "number",
+                "format": "double"
+              }
+            }
           }
-        }
+        ],
+        "description": "One wallet's holding in one pool."
       },
       "PoolLatency": {
         "type": "object",
@@ -5836,14 +5198,17 @@
       },
       "Portfolio": {
         "type": "object",
-        "description": "`address`, lifetime movement dates, and one key per pool the wallet has held.",
+        "description": "`address`, then one key per pool the wallet has held.",
         "required": [
-          "address"
+          "address",
+          "firstSeenAt",
+          "lastSeenAt",
+          "activityByPool"
         ],
         "properties": {
           "activityByPool": {
             "type": "object",
-            "description": "Lifetime transfer dates keyed by pool ID. Not limited by `from`/`to` time filters.",
+            "description": "Lifetime transfer dates keyed by pool ID.",
             "additionalProperties": {
               "$ref": "#/components/schemas/Seen"
             },
@@ -5860,7 +5225,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "First receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
+            "description": "First receipt-token movement in Unix seconds, or null without history."
           },
           "lastSeenAt": {
             "type": [
@@ -5868,7 +5233,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Last receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
+            "description": "Last receipt-token movement in Unix seconds, or null without history."
           }
         },
         "additionalProperties": {
@@ -5939,14 +5304,29 @@
         }
       },
       "PortfolioDays": {
-        "type": "object",
-        "description": "Keys are UTC dates `YYYY-MM-DD`, such as `2026-02-28`, from the wallet's\nfirst day in the pool.",
-        "additionalProperties": {
-          "$ref": "#/components/schemas/PortfolioDayEntry"
-        },
-        "propertyNames": {
-          "type": "string"
-        }
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PortfolioDayEntry"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "error"
+            ],
+            "properties": {
+              "error": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "Keys are UTC dates `YYYY-MM-DD` from the wallet's first day in the\npool. The legacy `unknown` key carries an error for an unconfigured pool."
       },
       "Position": {
         "type": "object",
@@ -6114,14 +5494,6 @@
           }
         }
       },
-      "Role": {
-        "type": "string",
-        "description": "What a roster seat lets a key do for its Pool's strategies.",
-        "enum": [
-          "driver",
-          "admin"
-        ]
-      },
       "RpcErrorObject": {
         "type": "object",
         "required": [
@@ -6237,24 +5609,6 @@
           }
         }
       },
-      "Seat": {
-        "type": "object",
-        "description": "A seat a key holds on a followed Pool's roster.",
-        "required": [
-          "pool",
-          "role"
-        ],
-        "properties": {
-          "pool": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "role": {
-            "$ref": "#/components/schemas/Role"
-          }
-        }
-      },
       "Seen": {
         "type": "object",
         "description": "Lifetime bounds of receipt-token movements, including closed positions.",
@@ -6277,49 +5631,39 @@
       },
       "Session": {
         "type": "object",
-        "description": "A signed-in session.",
+        "description": "Outcome of a verified NEAR wallet sign-in.",
         "required": [
-          "token",
-          "expiresAt",
-          "address",
-          "name",
           "admin",
-          "pools",
-          "strategies"
+          "accountId",
+          "publicKey"
         ],
         "properties": {
-          "address": {
-            "type": "string"
+          "accountId": {
+            "type": "string",
+            "description": "Account label presented by the wallet. Only the signing key is verified."
           },
           "admin": {
             "type": "boolean",
-            "description": "On the admin list: every admin page, and every strategy's data to read."
+            "description": "True when the signing key is an admin on multisig Pool 0."
           },
           "expiresAt": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "When it expires, unix ms: 8 hours for an admin, 1 hour for a strategy key."
+            "description": "When `token` expires, unix ms (8 hours). Present only when `admin` is true."
           },
-          "name": {
-            "type": "string"
-          },
-          "pools": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Seat"
-            },
-            "description": "The multisig Pools whose rosters list this key, and as what: a `driver` writes the data of the strategies bound to its Pool, an `admin` reads it."
-          },
-          "strategies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Grant"
-            },
-            "description": "The strategies bound to those Pools, and as what. A driver's first write under a name binds it to its Pool."
+          "publicKey": {
+            "type": "string",
+            "description": "Canonical signing NEAR Ed25519 public key (`ed25519:<base58>`)."
           },
           "token": {
-            "type": "string",
-            "description": "Send as `Authorization: Bearer <token>`."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send as `Authorization: Bearer <token>`. Present only when `admin` is true."
           }
         }
       },
@@ -6399,18 +5743,9 @@
           "yieldTok": {
             "type": "number",
             "format": "double",
-            "description": "Yield to holders: Σ supply(t)·Δrate over every rate write in the\nwindow, in stake tokens."
+            "description": "Yield in stake tokens. Each rate change in the window applies to\nthe supply held immediately before that change."
           }
         }
-      },
-      "Status": {
-        "type": "string",
-        "description": "What a reporter says a check is.",
-        "enum": [
-          "ok",
-          "degraded",
-          "down"
-        ]
       },
       "Transfer": {
         "type": "object",
@@ -6464,10 +5799,20 @@
       },
       "User": {
         "type": "object",
+        "required": [
+          "address",
+          "firstSeenAt",
+          "lastSeenAt",
+          "activityByPool",
+          "claims",
+          "transfers",
+          "transactions",
+          "portfolio"
+        ],
         "properties": {
           "activityByPool": {
             "type": "object",
-            "description": "Lifetime transfer dates keyed by pool ID. Not limited by `from`/`to` time filters.",
+            "description": "Lifetime transfer dates keyed by pool ID.",
             "additionalProperties": {
               "$ref": "#/components/schemas/Seen"
             },
@@ -6476,16 +5821,10 @@
             }
           },
           "address": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "claims": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/Claim"
             }
@@ -6496,7 +5835,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "First receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
+            "description": "First receipt-token movement in Unix seconds, or null without history."
           },
           "lastSeenAt": {
             "type": [
@@ -6504,14 +5843,11 @@
               "null"
             ],
             "format": "int64",
-            "description": "Last receipt-token movement in Unix seconds, or null without history. Not limited by `from`/`to` time filters."
+            "description": "Last receipt-token movement in Unix seconds, or null without history."
           },
           "portfolio": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "description": "What `/portfolio/{address}` serves without its `address`. Keys are\npool names, the receipt token in lower case, such as `ysol` or `yusd`.",
+            "type": "object",
+            "description": "Keys are lowercase receipt tickers, as on /portfolio.",
             "additionalProperties": {
               "$ref": "#/components/schemas/PortfolioDays"
             },
@@ -6520,27 +5856,33 @@
             }
           },
           "transactions": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ParsedTx"
             }
           },
           "transfers": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/Transfer"
             }
           }
         },
+        "additionalProperties": {
+          "type": "string",
+          "description": "Additional stored profile fields are strings. They cannot overwrite\nthe address or activity fields."
+        },
         "example": {
+          "activityByPool": {
+            "0": {
+              "firstSeenAt": 1772236800,
+              "lastSeenAt": 1772236800
+            }
+          },
           "address": "BwbPiQFwQHLovzd5DjmAxWs1WBAmY1pym46LnGqpeEf4",
           "claims": [],
+          "firstSeenAt": 1772236800,
+          "lastSeenAt": 1772236800,
           "portfolio": {
             "ysol": {
               "2026-02-28": {
@@ -6559,43 +5901,40 @@
         }
       },
       "UserHolding": {
-        "type": "object",
-        "description": "One wallet across the pools it holds, as `/holders` lists it.",
-        "required": [
-          "address",
-          "totalValueUsd",
-          "totalProfitUsd",
-          "pools"
-        ],
-        "properties": {
-          "address": {
-            "type": "string"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Seen"
           },
-          "firstSeenAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "First receipt-token movement in Unix seconds, scoped to the selected pool or all pools."
-          },
-          "lastSeenAt": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Last receipt-token movement in Unix seconds, scoped to the selected pool or all pools."
-          },
-          "pools": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PoolHolding"
+          {
+            "type": "object",
+            "required": [
+              "address",
+              "totalValueUsd",
+              "totalProfitUsd",
+              "pools"
+            ],
+            "properties": {
+              "address": {
+                "type": "string"
+              },
+              "pools": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PoolHolding"
+                }
+              },
+              "totalProfitUsd": {
+                "type": "number",
+                "format": "double"
+              },
+              "totalValueUsd": {
+                "type": "number",
+                "format": "double"
+              }
             }
-          },
-          "totalProfitUsd": {
-            "type": "number",
-            "format": "double"
-          },
-          "totalValueUsd": {
-            "type": "number",
-            "format": "double"
           }
-        }
+        ],
+        "description": "One wallet across the pools it holds, as `/holders` lists it."
       },
       "YearReports": {
         "type": "object",
@@ -6697,11 +6036,7 @@
     },
     {
       "name": "Auth",
-      "description": "Sign in with an ed25519 key: an admin's wallet, or a strategy's multisig key"
-    },
-    {
-      "name": "Strategies",
-      "description": "What each strategy reports: its health and its config. A multisig Pool's driver writes, and its first write binds the strategy's name to its Pool; the Pool's admins and the site's admins read"
+      "description": "Sign in with an admin's ed25519 wallet key"
     }
   ]
 }

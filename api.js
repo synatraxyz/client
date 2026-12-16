@@ -500,13 +500,4 @@ export class SynatraApiClient {
   getPartner(slug, options) {
     return this._get(`/partners/${encodeSegment(slug, 'slug')}`, null, options)
   }
-
-  getStrategyConfig(name, queryOrOptions, options) {
-    const { query, options: reqOpts } = splitQueryAndOptions(queryOrOptions, options)
-    return this._get(`/strategies/${encodeSegment(name, 'name')}/config`, query, reqOpts)
-  }
-
-  getStrategyHealth(name, options) {
-    return this._get(`/strategies/${encodeSegment(name, 'name')}/health`, null, options)
-  }
 }
