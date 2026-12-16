@@ -408,19 +408,31 @@ class AdminInstructionTest(unittest.TestCase):
             self.assertEqual(metas(ix), v['keys'], f'{target}:{name} keys')
             self.assertEqual(ix.data.hex(), v['data'], f'{target}:{name} data')
 
-    def test_latest_only_instructions_rejected_on_deployed(self):
-        with self.assertRaises(ValueError):
-            sc_admin.update_admin_instruction(USER, USER, idl_target='deployed')
-        with self.assertRaises(ValueError):
-            sc_admin.update_manager_instruction(USER, 0, USER, idl_target='deployed')
-        with self.assertRaises(ValueError):
-            sc_admin.update_oracle_instruction(USER, 0, USER, idl_target='deployed')
-        with self.assertRaises(ValueError):
-            sc_admin.update_withdrawer_instruction(USER, 0, USER, idl_target='deployed')
-        with self.assertRaises(ValueError):
-            sc_admin.migrate_pool_instruction(USER, 0, idl_target='deployed')
-        with self.assertRaises(ValueError):
-            sc_admin.set_rates_instruction(USER, 0, 100_000, 100_000, include_global=True, idl_target='deployed')
+    def test_promoted_instructions_match_between_deployed_and_latest(self):
+        self.assertEqual(
+            sc_admin.update_admin_instruction(USER, USER, idl_target='deployed'),
+            sc_admin.update_admin_instruction(USER, USER, idl_target='latest'),
+        )
+        self.assertEqual(
+            sc_admin.update_manager_instruction(USER, 0, USER, idl_target='deployed'),
+            sc_admin.update_manager_instruction(USER, 0, USER, idl_target='latest'),
+        )
+        self.assertEqual(
+            sc_admin.update_oracle_instruction(USER, 0, USER, idl_target='deployed'),
+            sc_admin.update_oracle_instruction(USER, 0, USER, idl_target='latest'),
+        )
+        self.assertEqual(
+            sc_admin.update_withdrawer_instruction(USER, 0, USER, idl_target='deployed'),
+            sc_admin.update_withdrawer_instruction(USER, 0, USER, idl_target='latest'),
+        )
+        self.assertEqual(
+            sc_admin.migrate_pool_instruction(USER, 0, idl_target='deployed'),
+            sc_admin.migrate_pool_instruction(USER, 0, idl_target='latest'),
+        )
+        self.assertEqual(
+            sc_admin.set_rates_instruction(USER, 0, 100_000, 100_000, include_global=True, idl_target='deployed'),
+            sc_admin.set_rates_instruction(USER, 0, 100_000, 100_000, include_global=True, idl_target='latest'),
+        )
 
     def test_rejects_zero_rates_replay_mismatches_and_invalid_roles(self):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
@@ -583,19 +595,20 @@ class AccountAndMathTest(unittest.TestCase):
             }
             self.assertEqual(decoded, expected, f'latest:{v["name"]}')
 
-        # 176-byte legacy Pool decodes on `latest` with withdrawer = 11111111..., while 177..207 fails closed
-        legacy_pool_bytes = base64.b64decode(VECTORS['accounts'][0]['data'])
-        self.assertEqual(len(legacy_pool_bytes), 176)
-        legacy_on_latest = sc.decode_account('Pool', legacy_pool_bytes, idl_target='latest')
-        self.assertEqual(legacy_on_latest['withdrawer'], sc.Pubkey(b'\x00' * 32))
-        for bad_len in (175, 177, 195, 207):
-            with self.assertRaises(ValueError):
-                sc.decode_account('Pool', (legacy_pool_bytes + b'\x00' * 40)[:bad_len], idl_target='latest')
-        latest_pool_bytes = base64.b64decode(VECTORS['latestAccounts'][0]['data'])
-        self.assertEqual(
-            sc.decode_account('Pool', latest_pool_bytes + b'\xa5' * (336 - len(latest_pool_bytes)), idl_target='latest'),
-            sc.decode_account('Pool', latest_pool_bytes, idl_target='latest'),
-        )
+        # 176-byte legacy Pool decodes on both `deployed` and `latest` with withdrawer = 11111111..., while 177..207 fails closed
+        full_pool_bytes = base64.b64decode(VECTORS['accounts'][0]['data'])
+        self.assertEqual(len(full_pool_bytes), 208)
+        legacy_pool_bytes = full_pool_bytes[:176]
+        for target in ('deployed', 'latest'):
+            decoded_legacy = sc.decode_account('Pool', legacy_pool_bytes, idl_target=target)
+            self.assertEqual(decoded_legacy['withdrawer'], sc.Pubkey(b'\x00' * 32))
+            for bad_len in (175, 177, 195, 207):
+                with self.assertRaises(ValueError):
+                    sc.decode_account('Pool', (full_pool_bytes + b'\x00' * 40)[:bad_len], idl_target=target)
+            self.assertEqual(
+                sc.decode_account('Pool', full_pool_bytes + b'\xa5' * (336 - len(full_pool_bytes)), idl_target=target),
+                sc.decode_account('Pool', full_pool_bytes, idl_target=target),
+            )
 
     def test_rate_math(self):
         for v in VECTORS['rateMath']:
@@ -643,7 +656,6 @@ class AccountAndMathTest(unittest.TestCase):
 
     def test_decode_rejects_non_canonical_borsh_bools(self):
         claim_bytes = bytearray(base64.b64decode(next(a for a in VECTORS['accounts'] if a['name'] == 'ClaimRecord')['data']))
-        global_bytes = bytearray(base64.b64decode(next(a for a in VECTORS['accounts'] if a['name'] == 'Global')['data']))
 
         claim_false = bytearray(claim_bytes)
         claim_false[72] = 0
@@ -652,25 +664,11 @@ class AccountAndMathTest(unittest.TestCase):
         claim_true[72] = 1
         self.assertIs(sc.decode_account('ClaimRecord', bytes(claim_true))['fulfilled'], True)
 
-        global_false = bytearray(global_bytes)
-        global_false[48] = 0
-        self.assertIs(sc_admin.decode_global(bytes(global_false))['allow_public_pool_creation'], False)
-        global_true = bytearray(global_bytes)
-        global_true[48] = 1
-        self.assertIs(sc_admin.decode_global(bytes(global_true))['allow_public_pool_creation'], True)
-
         for bad_byte in (0x02, 0x7F, 0xFF):
             bad_claim = bytearray(claim_bytes)
             bad_claim[72] = bad_byte
             with self.assertRaisesRegex(ValueError, 'Borsh bool'):
                 sc.decode_account('ClaimRecord', bytes(bad_claim))
-
-            bad_global = bytearray(global_bytes)
-            bad_global[48] = bad_byte
-            with self.assertRaisesRegex(ValueError, 'Borsh bool'):
-                sc.decode_account('Global', bytes(bad_global))
-            with self.assertRaisesRegex(ValueError, 'Borsh bool'):
-                sc_admin.decode_global(bytes(bad_global))
 
     def test_decode_rejects_composite_idl_dict_type(self):
         fake_idl = {

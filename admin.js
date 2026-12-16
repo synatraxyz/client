@@ -225,11 +225,6 @@ export class SynatraAdminClient extends SynatraCore {
     if (opts.includeGlobal !== true) {
       throw new TypeError('opts.includeGlobal must be a boolean')
     }
-    if (this.idlTarget === 'deployed') {
-      throw new Error(
-        'opts.includeGlobal is not supported on IDL target "deployed". Pass { idlTarget: "latest" } to authorize via trailing Global PDA.'
-      )
-    }
     return builder.remainingAccounts([
       { pubkey: this.globalPublicKey, isSigner: false, isWritable: false },
     ])
@@ -256,10 +251,7 @@ export class SynatraAdminClient extends SynatraCore {
     if (typeof resolvedFlag !== 'boolean') {
       throw new Error('allowPublicPoolCreation must be a boolean')
     }
-    const call =
-      this.idlTarget === 'deployed'
-        ? this._requireMethod('initialize')(admin, this._toBn(parsedCount), resolvedFlag)
-        : this._requireMethod('initialize')(admin, this._toBn(parsedCount))
+    const call = this._requireMethod('initialize')(admin, this._toBn(parsedCount))
     return call
       .accounts({
         signer,
@@ -320,58 +312,36 @@ export class SynatraAdminClient extends SynatraCore {
     const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
     const poolPublicKey = this._getPoolPublicKey(resolvedPoolId)
 
-    let builder
-    if (this.idlTarget === 'deployed') {
-      if (withdrawer !== undefined && withdrawer !== null) {
-        throw new Error(
-          'params.withdrawer is not supported on IDL target "deployed". Pass { idlTarget: "latest" }.'
-        )
-      }
-      const oracleKey = asPublicKey(oracle, 'oracle')
-      if (oracleKey.equals(PublicKey.default)) {
-        throw new Error('oracle cannot be the default public key')
-      }
-      builder = this._requireMethod('createPool')(
-        managerKey,
-        oracleKey,
-        stakeTokenKey,
-        this._toBn(parsedStakeRate),
-        this._toBn(parsedUnstakeRate),
-        this._toBn(parsedReceiptMaxSupply),
-        this._toBn(parsedNonce)
-      )
-    } else {
-      if (stakeTokenKey.equals(receiptTokenKey)) {
-        throw new Error('stakeToken cannot equal receiptToken')
-      }
-      if (parsedNonce === U64_MAX) {
-        throw new Error('nonce cannot be u64::MAX (claim counter exhausted)')
-      }
-      const oracleKey =
-        oracle === undefined || oracle === null ? null : asPublicKey(oracle, 'oracle')
-      if (oracleKey && oracleKey.equals(PublicKey.default)) {
-        throw new Error('oracle cannot be the default public key; pass null or omit to leave unset')
-      }
-      const withdrawerKey =
-        withdrawer === undefined || withdrawer === null
-          ? null
-          : asPublicKey(withdrawer, 'withdrawer')
-      if (withdrawerKey && withdrawerKey.equals(PublicKey.default)) {
-        throw new Error(
-          'withdrawer cannot be the default public key; pass null or omit to leave unset'
-        )
-      }
-      builder = this._requireMethod('createPool')(
-        managerKey,
-        stakeTokenKey,
-        this._toBn(parsedStakeRate),
-        this._toBn(parsedUnstakeRate),
-        this._toBn(parsedReceiptMaxSupply),
-        this._toBn(parsedNonce),
-        oracleKey,
-        withdrawerKey
+    if (stakeTokenKey.equals(receiptTokenKey)) {
+      throw new Error('stakeToken cannot equal receiptToken')
+    }
+    if (parsedNonce === U64_MAX) {
+      throw new Error('nonce cannot be u64::MAX (claim counter exhausted)')
+    }
+    const oracleKey =
+      oracle === undefined || oracle === null ? null : asPublicKey(oracle, 'oracle')
+    if (oracleKey && oracleKey.equals(PublicKey.default)) {
+      throw new Error('oracle cannot be the default public key; pass null or omit to leave unset')
+    }
+    const withdrawerKey =
+      withdrawer === undefined || withdrawer === null
+        ? null
+        : asPublicKey(withdrawer, 'withdrawer')
+    if (withdrawerKey && withdrawerKey.equals(PublicKey.default)) {
+      throw new Error(
+        'withdrawer cannot be the default public key; pass null or omit to leave unset'
       )
     }
+    const builder = this._requireMethod('createPool')(
+      managerKey,
+      stakeTokenKey,
+      this._toBn(parsedStakeRate),
+      this._toBn(parsedUnstakeRate),
+      this._toBn(parsedReceiptMaxSupply),
+      this._toBn(parsedNonce),
+      oracleKey,
+      withdrawerKey
+    )
 
     return builder
       .accounts({
@@ -548,19 +518,11 @@ export class SynatraAdminClient extends SynatraCore {
     if (destinationKey.equals(PublicKey.default)) {
       throw new Error('destination cannot be the default public key')
     }
-    const accounts =
-      this.idlTarget === 'deployed'
-        ? {
-            manager,
-            pool: this._getPoolPublicKey(poolId),
-            destination: destinationKey,
-            systemProgram: SystemProgram.programId,
-          }
-        : {
-            manager,
-            pool: this._getPoolPublicKey(poolId),
-            destination: destinationKey,
-          }
+    const accounts = {
+      manager,
+      pool: this._getPoolPublicKey(poolId),
+      destination: destinationKey,
+    }
     const builder = this._requireMethod('withdrawSol')(this._toBn(parsedAmount)).accounts(accounts)
     return this._withOptionalGlobalRemaining(builder, opts).instruction()
   }

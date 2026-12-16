@@ -61,31 +61,40 @@ describe('Public vs Admin Surface Separation', () => {
     expect(client.idl.instructions.map((i) => i.name)).toEqual(['stake_sol', 'stake_token', 'unstake'])
   })
 
-  test('SynatraAdminClient loads full deployed IDL and blocks undeployed main instructions cleanly', async () => {
+  test('SynatraAdminClient loads full promoted deployed IDL and matches latest role builders', async () => {
     const admin = new SynatraAdminClient(RPC_URL)
+    const latestAdmin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
+      idlTarget: 'latest',
+    })
     expect(admin.surface).toBe('admin')
     expect(admin.idlTarget).toBe('deployed')
-    expect(admin.idl.instructions.length).toBe(11)
+    expect(admin.idl.instructions.length).toBe(16)
 
     const signer = Keypair.generate().publicKey
-    await expect(admin.buildUpdateAdminInstruction(signer, { signer })).rejects.toThrow(
-      'idlTarget: "latest"'
+    const target = Keypair.generate().publicKey
+    expect(await admin.buildUpdateAdminInstruction(target, { signer })).toEqual(
+      await latestAdmin.buildUpdateAdminInstruction(target, { signer })
     )
-    await expect(admin.buildUpdateManagerInstruction(0, signer, { signer })).rejects.toThrow(
-      'idlTarget: "latest"'
+    expect(await admin.buildUpdateManagerInstruction(0, target, { signer })).toEqual(
+      await latestAdmin.buildUpdateManagerInstruction(0, target, { signer })
     )
-    await expect(admin.buildUpdateOracleInstruction(0, signer, { signer })).rejects.toThrow(
-      'idlTarget: "latest"'
+    expect(await admin.buildUpdateOracleInstruction(0, target, { signer })).toEqual(
+      await latestAdmin.buildUpdateOracleInstruction(0, target, { signer })
     )
-    await expect(admin.buildUpdateWithdrawerInstruction(0, signer, { signer })).rejects.toThrow(
-      'idlTarget: "latest"'
+    expect(await admin.buildUpdateWithdrawerInstruction(0, target, { signer })).toEqual(
+      await latestAdmin.buildUpdateWithdrawerInstruction(0, target, { signer })
     )
-    await expect(admin.buildMigratePoolInstruction(0, { signer })).rejects.toThrow(
-      'idlTarget: "latest"'
+    expect(await admin.buildMigratePoolInstruction(0, { signer })).toEqual(
+      await latestAdmin.buildMigratePoolInstruction(0, { signer })
     )
-    await expect(
-      admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer, includeGlobal: true })
-    ).rejects.toThrow('idlTarget: "latest"')
+    expect(
+      await admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer, includeGlobal: true })
+    ).toEqual(
+      await latestAdmin.buildSetRatesInstruction(0, 100_000, 100_000, {
+        signer,
+        includeGlobal: true,
+      })
+    )
   })
 
   test('SynatraAdminClient builds unsigned instructions for all admin methods with zero private keys', async () => {
@@ -757,7 +766,7 @@ describe('Public vs Admin Surface Separation', () => {
     expect(splStakeIxs[0].keys).toHaveLength(11) // stake_token
     expect(solFulfillIxs[0].keys).toHaveLength(5) // fulfill_sol
     expect(splFulfillIxs[0].keys).toHaveLength(10) // fulfill_token
-    expect(solWithdrawIxs[0].keys).toHaveLength(4) // withdraw_sol
+    expect(solWithdrawIxs[0].keys).toHaveLength(3) // withdraw_sol
     expect(splWithdrawIxs[0].keys).toHaveLength(9) // withdraw_token
 
     // Ambiguous raw Wrapped SOL mint without native SOL marker is rejected loudly
@@ -1197,14 +1206,14 @@ describe('Public vs Admin Surface Separation', () => {
     })
     await expect(badGlobalClient._fetchPoolCountFromChain()).rejects.toThrow(/owner/)
     badGlobalClient.connection.getAccountInfo = async () => ({
-      data: new Uint8Array(48),
+      data: new Uint8Array(47),
       owner: badGlobalClient.programPublicKey,
       lamports: 1,
       executable: false,
     })
     await expect(badGlobalClient._fetchPoolCountFromChain()).rejects.toThrow(/Truncated/)
     badGlobalClient.connection.getAccountInfo = async () => ({
-      data: new Uint8Array(49),
+      data: new Uint8Array(48),
       owner: badGlobalClient.programPublicKey,
       lamports: 1,
       executable: false,

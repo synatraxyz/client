@@ -221,10 +221,7 @@ fn static_builders_match_all_canonical_idl_instructions() {
                         pool_id: 2,
                         manager,
                         oracle: Some(oracle),
-                        withdrawer: match target {
-                            IdlTarget::Deployed => None,
-                            IdlTarget::Latest => Some(destination),
-                        },
+                        withdrawer: Some(destination),
                         stake_token: stake_mint,
                         receipt_token: receipt_mint,
                         stake_rate: RATE_SCALE,
@@ -331,14 +328,7 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                             .unwrap();
                         assert_eq!(Field::Pubkey(got.admin), map["admin"]);
                         assert_eq!(Field::U64(got.count), map["count"]);
-                        if target == IdlTarget::Deployed {
-                            assert_eq!(
-                                Field::Bool(got.allow_public_pool_creation),
-                                map["allow_public_pool_creation"]
-                            );
-                        } else {
-                            assert!(!got.allow_public_pool_creation);
-                        }
+                        assert!(!got.allow_public_pool_creation);
                     }
                     other => panic!("unexpected account {other}"),
                 }
@@ -346,24 +336,27 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
         }
     }
 
-    // Legacy 176-byte Pool decodes on Latest with withdrawer = system_program_id(),
+    // Legacy 176-byte Pool decodes on both Deployed and Latest with withdrawer = system_program_id(),
     // while partial-extension lengths 177..=207 fail closed with Error::TooShort.
-    let legacy_pool = b64(&v["accounts"][0]["data"]);
-    assert_eq!(legacy_pool.len(), 176);
-    let legacy_decoded = Pool::decode(&legacy_pool).unwrap();
+    let full_pool = b64(&v["accounts"][0]["data"]);
+    assert_eq!(full_pool.len(), 208);
+    let legacy_pool = &full_pool[..176];
+    let legacy_decoded = Pool::decode(legacy_pool).unwrap();
     assert_eq!(legacy_decoded.withdrawer, system_program_id());
-    let legacy_map =
-        decode_account_for("Pool", &legacy_pool, IdlTarget::Latest, IdlSurface::Public).unwrap();
-    assert_eq!(legacy_map["withdrawer"], Field::Pubkey(system_program_id()));
-    for bad_len in [175usize, 177, 190, 207] {
-        let mut buf = vec![0u8; bad_len];
-        let copy_len = bad_len.min(legacy_pool.len());
-        buf[..copy_len].copy_from_slice(&legacy_pool[..copy_len]);
-        assert!(matches!(Pool::decode(&buf), Err(Error::TooShort(_))));
-        assert!(matches!(
-            decode_account_for("Pool", &buf, IdlTarget::Latest, IdlSurface::Public),
-            Err(Error::TooShort(_))
-        ));
+    for target in [IdlTarget::Deployed, IdlTarget::Latest] {
+        let legacy_map =
+            decode_account_for("Pool", legacy_pool, target, IdlSurface::Public).unwrap();
+        assert_eq!(legacy_map["withdrawer"], Field::Pubkey(system_program_id()));
+        for bad_len in [175usize, 177, 190, 207] {
+            let mut buf = vec![0u8; bad_len];
+            let copy_len = bad_len.min(full_pool.len());
+            buf[..copy_len].copy_from_slice(&full_pool[..copy_len]);
+            assert!(matches!(Pool::decode_for(&buf, target), Err(Error::TooShort(_))));
+            assert!(matches!(
+                decode_account_for("Pool", &buf, target, IdlSurface::Public),
+                Err(Error::TooShort(_))
+            ));
+        }
     }
 }
 
@@ -737,23 +730,16 @@ fn preview_math_overflow_and_boundaries() {
 fn rejects_non_canonical_bools_and_bad_account_inputs() {
     let v = vectors();
     let mut claim = b64(&v["accounts"][1]["data"]);
-    let mut global = b64(&v["accounts"][2]["data"]);
+    let global = b64(&v["accounts"][2]["data"]);
 
     let claim_bool_idx = claim.len() - 1;
-    let global_bool_idx = global.len() - 1;
 
     for bad in [2u8, 42u8, 255u8] {
         claim[claim_bool_idx] = bad;
-        global[global_bool_idx] = bad;
 
         assert_eq!(ClaimRecord::decode(&claim), Err(Error::InvalidBool(bad)));
-        assert_eq!(Global::decode(&global), Err(Error::InvalidBool(bad)));
         assert_eq!(
             decode_account("ClaimRecord", &claim),
-            Err(Error::InvalidBool(bad))
-        );
-        assert_eq!(
-            decode_account("Global", &global),
             Err(Error::InvalidBool(bad))
         );
     }
@@ -851,15 +837,15 @@ fn admin_and_public_safety_guards() {
         ),
         Err(Error::DefaultPubkey("oracle"))
     );
-    assert_eq!(
+    assert!(
         admin::create_pool(
             &signer,
             &CreatePoolParams {
                 oracle: None,
                 ..base_pool
             }
-        ),
-        Err(Error::DefaultPubkey("oracle"))
+        )
+        .is_ok()
     );
     assert_eq!(
         admin::create_pool_with_config(

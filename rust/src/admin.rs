@@ -6,8 +6,8 @@
 
 use crate::{
     associated_token_address, claim_address_for, global_address_for, meta, pool_address_for,
-    reject_default_pubkey, reject_native_sol_mint, ClaimRecord, ClientConfig, Error, IdlTarget,
-    Instruction, Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
+    reject_default_pubkey, reject_native_sol_mint, ClaimRecord, ClientConfig, Error, Instruction,
+    Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
     TOKEN_PROGRAM_ID,
 };
 
@@ -50,16 +50,6 @@ fn push_option_pubkey(buf: &mut Vec<u8>, value: Option<Pubkey>) {
     }
 }
 
-fn require_latest(name: &str, config: &ClientConfig) -> Result<(), Error> {
-    if config.idl_target == IdlTarget::Deployed {
-        return Err(Error::UnsupportedInstruction {
-            name: name.to_owned(),
-            target: IdlTarget::Deployed,
-        });
-    }
-    Ok(())
-}
-
 /// Build an unsigned `initialize` instruction with explicit config.
 ///
 /// # Errors
@@ -69,7 +59,7 @@ pub fn initialize_with_config(
     signer: &Pubkey,
     admin: &Pubkey,
     count: u64,
-    allow_public_pool_creation: bool,
+    _allow_public_pool_creation: bool,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
     reject_default_pubkey(admin, "admin")?;
@@ -78,14 +68,10 @@ pub fn initialize_with_config(
         meta(global_address_for(&config.program_id), false, true),
         meta(SYSTEM_PROGRAM_ID, false, false),
     ];
-    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
-    let mut data = Vec::with_capacity(if deployed { 49 } else { 48 });
+    let mut data = Vec::with_capacity(48);
     data.extend_from_slice(&INITIALIZE_DISC);
     data.extend_from_slice(&admin.0);
     data.extend_from_slice(&count.to_le_bytes());
-    if deployed {
-        data.push(u8::from(allow_public_pool_creation));
-    }
     Ok(Instruction {
         program_id: config.program_id,
         accounts,
@@ -134,59 +120,32 @@ pub fn create_pool_with_config(
     reject_default_pubkey(&params.stake_token, "stake_token")?;
     reject_default_pubkey(&params.receipt_token, "receipt_token")?;
 
-    let data = match config.idl_target {
-        IdlTarget::Deployed => {
-            if params.withdrawer.is_some() {
-                return Err(Error::UnsupportedInstruction {
-                    name: "create_pool(withdrawer)".to_owned(),
-                    target: IdlTarget::Deployed,
-                });
-            }
-            let Some(oracle) = params.oracle else {
-                return Err(Error::DefaultPubkey("oracle"));
-            };
-            reject_default_pubkey(&oracle, "oracle")?;
-            let mut buf = Vec::with_capacity(136);
-            buf.extend_from_slice(&CREATE_POOL_DISC);
-            buf.extend_from_slice(&params.manager.0);
-            buf.extend_from_slice(&oracle.0);
-            buf.extend_from_slice(&params.stake_token.0);
-            buf.extend_from_slice(&params.stake_rate.to_le_bytes());
-            buf.extend_from_slice(&params.unstake_rate.to_le_bytes());
-            buf.extend_from_slice(&params.receipt_max_supply.to_le_bytes());
-            buf.extend_from_slice(&params.nonce.to_le_bytes());
-            buf
-        }
-        IdlTarget::Latest => {
-            if params.stake_token == params.receipt_token {
-                return Err(Error::InvalidStakeToken);
-            }
-            if params.nonce == u64::MAX {
-                return Err(Error::ClaimCounterExhausted);
-            }
-            if let Some(oracle) = params.oracle {
-                reject_default_pubkey(&oracle, "oracle")?;
-            }
-            if let Some(withdrawer) = params.withdrawer {
-                reject_default_pubkey(&withdrawer, "withdrawer")?;
-            }
-            let cap = 8
-                + 96
-                + if params.oracle.is_some() { 33 } else { 1 }
-                + if params.withdrawer.is_some() { 33 } else { 1 };
-            let mut buf = Vec::with_capacity(cap);
-            buf.extend_from_slice(&CREATE_POOL_DISC);
-            buf.extend_from_slice(&params.manager.0);
-            buf.extend_from_slice(&params.stake_token.0);
-            buf.extend_from_slice(&params.stake_rate.to_le_bytes());
-            buf.extend_from_slice(&params.unstake_rate.to_le_bytes());
-            buf.extend_from_slice(&params.receipt_max_supply.to_le_bytes());
-            buf.extend_from_slice(&params.nonce.to_le_bytes());
-            push_option_pubkey(&mut buf, params.oracle);
-            push_option_pubkey(&mut buf, params.withdrawer);
-            buf
-        }
-    };
+    if params.stake_token == params.receipt_token {
+        return Err(Error::InvalidStakeToken);
+    }
+    if params.nonce == u64::MAX {
+        return Err(Error::ClaimCounterExhausted);
+    }
+    if let Some(oracle) = params.oracle {
+        reject_default_pubkey(&oracle, "oracle")?;
+    }
+    if let Some(withdrawer) = params.withdrawer {
+        reject_default_pubkey(&withdrawer, "withdrawer")?;
+    }
+    let cap = 8
+        + 96
+        + if params.oracle.is_some() { 33 } else { 1 }
+        + if params.withdrawer.is_some() { 33 } else { 1 };
+    let mut data = Vec::with_capacity(cap);
+    data.extend_from_slice(&CREATE_POOL_DISC);
+    data.extend_from_slice(&params.manager.0);
+    data.extend_from_slice(&params.stake_token.0);
+    data.extend_from_slice(&params.stake_rate.to_le_bytes());
+    data.extend_from_slice(&params.unstake_rate.to_le_bytes());
+    data.extend_from_slice(&params.receipt_max_supply.to_le_bytes());
+    data.extend_from_slice(&params.nonce.to_le_bytes());
+    push_option_pubkey(&mut data, params.oracle);
+    push_option_pubkey(&mut data, params.withdrawer);
 
     let accounts = vec![
         meta(*signer, true, true),
@@ -226,9 +185,6 @@ fn build_set_rates(
 ) -> Result<Instruction, Error> {
     if stake_rate == 0 || unstake_rate == 0 {
         return Err(Error::ZeroRate);
-    }
-    if include_global {
-        require_latest("set_rates(include_global)", config)?;
     }
     let mut accounts = Vec::with_capacity(if include_global { 3 } else { 2 });
     accounts.push(meta(*signer, true, false));
@@ -307,10 +263,7 @@ fn build_update_limit(
     new_limit: u64,
     include_global: bool,
     config: &ClientConfig,
-) -> Result<Instruction, Error> {
-    if include_global {
-        require_latest("update_limit(include_global)", config)?;
-    }
+) -> Instruction {
     let mut accounts = Vec::with_capacity(if include_global { 3 } else { 2 });
     accounts.push(meta(*manager, true, false));
     accounts.push(meta(
@@ -324,11 +277,11 @@ fn build_update_limit(
     let mut data = Vec::with_capacity(16);
     data.extend_from_slice(&UPDATE_LIMIT_DISC);
     data.extend_from_slice(&new_limit.to_le_bytes());
-    Ok(Instruction {
+    Instruction {
         program_id: config.program_id,
         accounts,
         data,
-    })
+    }
 }
 
 /// Build an unsigned `update_limit` instruction with explicit config.
@@ -342,21 +295,21 @@ pub fn update_limit_with_config(
     new_limit: u64,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_update_limit(manager, pool_id, new_limit, false, config)
+    Ok(build_update_limit(manager, pool_id, new_limit, false, config))
 }
 
-/// Build an unsigned `update_limit` instruction authorized via trailing `Global` PDA (`IdlTarget::Latest` only).
+/// Build an unsigned `update_limit` instruction authorized via trailing `Global` PDA.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`].
+/// Currently infallible; returns `Result` for consistency across instruction builders.
 pub fn update_limit_as_admin_with_config(
     signer: &Pubkey,
     pool_id: u64,
     new_limit: u64,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    build_update_limit(signer, pool_id, new_limit, true, config)
+    Ok(build_update_limit(signer, pool_id, new_limit, true, config))
 }
 
 /// Build an unsigned `update_limit` instruction targeting the deployed mainnet program.
@@ -381,13 +334,12 @@ pub fn fulfill_sol_with_config(
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
     reject_default_pubkey(claimer, "claimer")?;
-    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
     let accounts = vec![
         meta(*signer, true, true),
         meta(
             pool_address_for(&config.program_id, pool_id),
             false,
-            deployed,
+            false,
         ),
         meta(
             claim_address_for(&config.program_id, pool_id, nonce),
@@ -435,20 +387,19 @@ pub fn fulfill_token_with_config(
     reject_default_pubkey(stake_token, "stake_token")?;
     reject_native_sol_mint(stake_token, "stake_token")?;
     reject_default_pubkey(claimer, "claimer")?;
-    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
     let accounts = vec![
         meta(*signer, true, true),
         meta(
             pool_address_for(&config.program_id, pool_id),
             false,
-            deployed,
+            false,
         ),
         meta(
             claim_address_for(&config.program_id, pool_id, nonce),
             false,
             true,
         ),
-        meta(*stake_token, false, deployed),
+        meta(*stake_token, false, false),
         meta(*claimer, false, false),
         meta(associated_token_address(signer, stake_token), false, true),
         meta(associated_token_address(claimer, stake_token), false, true),
@@ -552,28 +503,14 @@ fn build_withdraw_sol(
         return Err(Error::ZeroAmount);
     }
     reject_default_pubkey(destination, "destination")?;
-    if include_global {
-        require_latest("withdraw_sol(include_global)", config)?;
-    }
     let pool = pool_address_for(&config.program_id, pool_id);
-    let accounts = match config.idl_target {
-        IdlTarget::Deployed => vec![
-            meta(*manager, true, true),
-            meta(pool, false, true),
-            meta(*destination, false, true),
-            meta(SYSTEM_PROGRAM_ID, false, false),
-        ],
-        IdlTarget::Latest => {
-            let mut v = Vec::with_capacity(if include_global { 4 } else { 3 });
-            v.push(meta(*manager, true, false));
-            v.push(meta(pool, false, true));
-            v.push(meta(*destination, false, true));
-            if include_global {
-                v.push(meta(global_address_for(&config.program_id), false, false));
-            }
-            v
-        }
-    };
+    let mut accounts = Vec::with_capacity(if include_global { 4 } else { 3 });
+    accounts.push(meta(*manager, true, false));
+    accounts.push(meta(pool, false, true));
+    accounts.push(meta(*destination, false, true));
+    if include_global {
+        accounts.push(meta(global_address_for(&config.program_id), false, false));
+    }
     let mut data = Vec::with_capacity(16);
     data.extend_from_slice(&WITHDRAW_SOL_DISC);
     data.extend_from_slice(&amount.to_le_bytes());
@@ -650,15 +587,11 @@ fn build_withdraw_token(
     reject_default_pubkey(token_mint, "token_mint")?;
     reject_native_sol_mint(token_mint, "token_mint")?;
     reject_default_pubkey(destination, "destination")?;
-    if include_global {
-        require_latest("withdraw_token(include_global)", config)?;
-    }
     let pool = pool_address_for(&config.program_id, pool_id);
-    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
     let mut accounts = Vec::with_capacity(if include_global { 10 } else { 9 });
     accounts.push(meta(*manager, true, true));
     accounts.push(meta(pool, false, false));
-    accounts.push(meta(*token_mint, false, deployed));
+    accounts.push(meta(*token_mint, false, false));
     accounts.push(meta(*destination, false, false));
     accounts.push(meta(
         associated_token_address(&pool, token_mint),
@@ -841,7 +774,6 @@ pub fn update_admin_with_config(
     new_admin: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    require_latest("update_admin", config)?;
     reject_default_pubkey(new_admin, "new_admin")?;
     let accounts = vec![
         meta(*signer, true, false),
@@ -878,7 +810,6 @@ pub fn update_manager_with_config(
     new_manager: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    require_latest("update_manager", config)?;
     reject_default_pubkey(new_manager, "new_manager")?;
     let accounts = vec![
         meta(*signer, true, false),
@@ -921,7 +852,6 @@ pub fn update_oracle_with_config(
     new_oracle: Option<&Pubkey>,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    require_latest("update_oracle", config)?;
     let accounts = vec![
         meta(*signer, true, false),
         meta(global_address_for(&config.program_id), false, false),
@@ -967,7 +897,6 @@ pub fn update_withdrawer_with_config(
     new_withdrawer: Option<&Pubkey>,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    require_latest("update_withdrawer", config)?;
     let accounts = vec![
         meta(*signer, true, true),
         meta(global_address_for(&config.program_id), false, false),
@@ -1011,7 +940,6 @@ pub fn migrate_pool_with_config(
     pool_id: u64,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    require_latest("migrate_pool", config)?;
     let accounts = vec![
         meta(*signer, true, true),
         meta(global_address_for(&config.program_id), false, false),

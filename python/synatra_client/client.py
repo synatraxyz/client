@@ -490,12 +490,7 @@ def decode_account(
         raise ValueError(f'not a {name} account')
     out, offset = {}, 8
     for field in type_def['type']['fields']:
-        if (
-            name == 'Pool'
-            and idl_target == 'latest'
-            and field['name'] == 'withdrawer'
-            and len(raw) == 176
-        ):
+        if name == 'Pool' and field['name'] == 'withdrawer' and len(raw) == 176:
             out['withdrawer'] = Pubkey(b'\x00' * 32)
             continue
         kind = field['type']
