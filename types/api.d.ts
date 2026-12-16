@@ -21,7 +21,7 @@ export type Apys = Record<string, CurrentApy>;
 
 export type Category = {
   class: string;
-  func?: string | null;
+  func?: null | CategoryFunction;
   label: string;
   source: string;
   ticker: string;
@@ -30,10 +30,14 @@ export type Category = {
   weight: number;
 };
 
+export type CategoryFunction = "identity" | "abs" | "floor" | "ceil" | "round" | "sqrt" | "log" | "log2" | "log10" | "sign";
+
 export type Challenge = {
   challenge: string;
   expiresAt: number;
   message: string;
+  nonce: string;
+  recipient: string;
 };
 
 export type Channel = "staking" | "transfers" | "prices" | "positions";
@@ -41,31 +45,6 @@ export type Channel = "staking" | "transfers" | "prices" | "positions";
 export type Charts = {
   rate: number[][];
   supply: number[][];
-};
-
-export type CheckBody = {
-  code?: string | null;
-  durationMs?: number | null;
-  lateAfter: number;
-  name: string;
-  reason?: string | null;
-  status: Status;
-};
-
-export type CheckView = {
-  badMs?: number | null;
-  badReason: string;
-  code: string;
-  durationMs?: number | null;
-  fails: number;
-  lateAfterMs: number;
-  name: string;
-  okMs?: number | null;
-  reason: string;
-  reportMs?: number | null;
-  reports: number;
-  sinceMs?: number | null;
-  state: string;
 };
 
 export type Claim = {
@@ -91,22 +70,6 @@ export type Claim = {
 export type ClaimsLatency = {
   nowMs: number;
   pools: PoolLatency[];
-};
-
-export type ConfigReply = {
-  changed: boolean;
-  sha256: string;
-  strategy: string;
-  version: number;
-};
-
-export type ConfigView = {
-  config: Record<string, unknown>;
-  latest?: number;
-  receivedMs: number;
-  sha256: string;
-  strategy: string;
-  version: number;
 };
 
 export type CurrentApy = {
@@ -142,26 +105,6 @@ export type FormattedPoolStats = {
   prices: Record<string, number | null>;
   supply?: number | null;
   timestamp?: number | null;
-};
-
-export type Grant = {
-  role: Role;
-  strategy: string;
-};
-
-export type HealthBody = {
-  checks: CheckBody[];
-};
-
-export type HealthReply = {
-  changed: number;
-  stored: number;
-  strategy: string;
-};
-
-export type HealthView = {
-  checks: CheckView[];
-  strategy: string;
 };
 
 export type Holders = {
@@ -226,8 +169,9 @@ export type LiveMessage = {
 };
 
 export type LoginBody = {
+  accountId: string;
   challenge: string;
-  pool?: number | null;
+  publicKey: string;
   signature: string;
 };
 
@@ -290,9 +234,10 @@ export type ParsedTx = {
   unix: number;
   unstakeRate?: number | null;
   user?: string | null;
+  withdrawer?: string | null;
 };
 
-export type ParsedTxMethod = "stake" | "unstake" | "fulfill" | "claim" | "withdraw" | "set-rates" | "update-limit" | "create-pool";
+export type ParsedTxMethod = "stake" | "unstake" | "fulfill" | "claim" | "withdraw" | "set-rates" | "update-limit" | "update-pool-roles" | "create-pool" | "migrate-pool" | "update-admin";
 
 export type Partner = {
   name: string;
@@ -371,6 +316,7 @@ export type Pool = {
   stakeTokenMint: string;
   treasury: number;
   unstakeRate: number;
+  withdrawer?: string | null;
 };
 
 export type PoolDetail = PoolReport & {
@@ -399,6 +345,7 @@ export type PoolHistoryOf = PoolHistory & {
 export type PoolHolding = {
   firstSeenAt?: number;
   lastSeenAt?: number;
+} & {
   poolId: number;
   profitUsd: number;
   tokenBalance: number;
@@ -465,7 +412,9 @@ export type PortfolioDayEntry = {
   valueUsd?: number | null;
 };
 
-export type PortfolioDays = Record<string, PortfolioDayEntry>;
+export type PortfolioDays = Record<string, PortfolioDayEntry> | {
+  error: string;
+};
 
 export type Position = {
   address?: string | null;
@@ -504,8 +453,6 @@ export type Quantiles = {
   within5m: number;
 };
 
-export type Role = "driver" | "admin";
-
 export type RpcErrorObject = {
   code: number;
   data?: unknown;
@@ -535,24 +482,17 @@ export type RpcResult = {
   result: unknown;
 };
 
-export type Seat = {
-  pool: number;
-  role: Role;
-};
-
 export type Seen = {
   firstSeenAt: number;
   lastSeenAt: number;
 };
 
 export type Session = {
-  address: string;
+  accountId: string;
   admin: boolean;
-  expiresAt: number;
-  name: string;
-  pools: Seat[];
-  strategies: Grant[];
-  token: string;
+  expiresAt?: number | null;
+  publicKey: string;
+  token?: string | null;
 };
 
 export type Stats = {
@@ -571,8 +511,6 @@ export type Stats = {
   yieldTok: number;
 };
 
-export type Status = "ok" | "degraded" | "down";
-
 export type Transfer = {
   amount: number;
   key?: string | null;
@@ -586,19 +524,21 @@ export type Transfer = {
 
 export type User = {
   activityByPool?: Record<string, Seen>;
-  address?: string | null;
-  claims?: Claim[] | null;
+  address: string;
+  claims: Claim[];
   firstSeenAt?: number | null;
   lastSeenAt?: number | null;
-  portfolio?: Record<string, PortfolioDays> | null;
-  transactions?: ParsedTx[] | null;
-  transfers?: Transfer[] | null;
+  portfolio: Record<string, PortfolioDays>;
+  transactions: ParsedTx[];
+  transfers: Transfer[];
+  [key: string]: string | Record<string, Seen> | Claim[] | number | null | Record<string, PortfolioDays> | ParsedTx[] | Transfer[] | undefined;
 };
 
 export type UserHolding = {
-  address: string;
   firstSeenAt?: number;
   lastSeenAt?: number;
+} & {
+  address: string;
   pools: PoolHolding[];
   totalProfitUsd: number;
   totalValueUsd: number;
@@ -726,10 +666,6 @@ export interface PoolReportQuery {
   p?: string;
 }
 
-export interface StrategyConfigQuery {
-  version?: number;
-}
-
 export declare const SYNATRA_API_URL: string;
 
 export type ExactJson<T> = T extends number ? number | string :
@@ -785,9 +721,6 @@ export interface ExactSynatraApiClient {
   getPoolReport(poolId: number | string, query?: PoolReportQuery, options?: ApiRequestOptions): Promise<ExactJson<PoolDetail>>;
   getPartners(options?: ApiRequestOptions): Promise<ExactJson<PartnerView[]>>;
   getPartner(slug: string, options?: ApiRequestOptions): Promise<ExactJson<PartnerView>>;
-  getStrategyConfig(name: string, options?: ApiRequestOptions<StrategyConfigQuery>): Promise<ExactJson<ConfigView>>;
-  getStrategyConfig(name: string, query?: StrategyConfigQuery, options?: ApiRequestOptions): Promise<ExactJson<ConfigView>>;
-  getStrategyHealth(name: string, options?: ApiRequestOptions): Promise<ExactJson<HealthView>>;
 }
 
 export declare class SynatraApiClient {
@@ -842,7 +775,4 @@ export declare class SynatraApiClient {
   getPoolReport(poolId: number | string, query?: PoolReportQuery, options?: ApiRequestOptions): Promise<PoolDetail>;
   getPartners(options?: ApiRequestOptions): Promise<PartnerView[]>;
   getPartner(slug: string, options?: ApiRequestOptions): Promise<PartnerView>;
-  getStrategyConfig(name: string, options?: ApiRequestOptions<StrategyConfigQuery>): Promise<ConfigView>;
-  getStrategyConfig(name: string, query?: StrategyConfigQuery, options?: ApiRequestOptions): Promise<ConfigView>;
-  getStrategyHealth(name: string, options?: ApiRequestOptions): Promise<HealthView>;
 }

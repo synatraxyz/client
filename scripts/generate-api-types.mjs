@@ -329,18 +329,6 @@ export const API_ENDPOINTS = [
   },
   { method: 'getPartners', route: '/partners' },
   { method: 'getPartner', route: '/partners/{slug}', pathParams: [['slug', 'string']] },
-  {
-    method: 'getStrategyConfig',
-    route: '/strategies/{name}/config',
-    pathParams: [['name', 'string']],
-    queryType: 'StrategyConfigQuery',
-    optionsOverload: true,
-  },
-  {
-    method: 'getStrategyHealth',
-    route: '/strategies/{name}/health',
-    pathParams: [['name', 'string']],
-  },
 ]
 
 const DEPRECATED_QUERY_FIELDS = {
@@ -460,6 +448,37 @@ function buildMethodDeclarations(spec, ctx, exact = false) {
   return decls.join('\n')
 }
 
+const OPTIONAL_LEGACY_FIELDS = {
+  PoolHistory: ['holderCount', 'deposits', 'withdrawals'],
+  Portfolio: ['firstSeenAt', 'lastSeenAt', 'activityByPool'],
+  User: ['firstSeenAt', 'lastSeenAt', 'activityByPool'],
+}
+
+function relaxLegacySchema(name, def, schemas) {
+  const dropRequired = OPTIONAL_LEGACY_FIELDS[name]
+  if (dropRequired && Array.isArray(def.required)) {
+    return {
+      ...def,
+      required: def.required.filter((field) => !dropRequired.includes(field)),
+    }
+  }
+  // Older servers and saved fixtures predate lifetime Seen timestamps on holdings (#73).
+  if ((name === 'PoolHolding' || name === 'UserHolding') && Array.isArray(def.allOf)) {
+    const seen = schemas?.Seen
+    if (seen && seen.properties) {
+      return {
+        ...def,
+        allOf: def.allOf.map((item) =>
+          item?.$ref === '#/components/schemas/Seen'
+            ? { type: 'object', properties: seen.properties }
+            : item
+        ),
+      }
+    }
+  }
+  return def
+}
+
 export function generateApiDts(spec) {
   const schemas = spec?.components?.schemas
   if (!schemas || typeof schemas !== 'object' || Array.isArray(schemas) || Object.keys(schemas).length === 0) {
@@ -483,10 +502,7 @@ export function generateApiDts(spec) {
 
   for (const name of names) {
     const def = schemas[name]
-    // Older servers and saved histories predate the holder and flow series.
-    const schema = name === 'PoolHistory' && def.required
-      ? { ...def, required: def.required.filter((field) => !['holderCount', 'deposits', 'withdrawals'].includes(field)) }
-      : def
+    const schema = relaxLegacySchema(name, def, schemas)
     const ts = schemaToTs(schema, 0, ctx)
     lines.push(`export type ${name} = ${ts};`)
     lines.push('')

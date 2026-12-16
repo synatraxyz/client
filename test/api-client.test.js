@@ -39,7 +39,6 @@ describe('SynatraApiClient & OpenAPI types', () => {
     await api.getPoolHistory(0, { window: '30d' })
     await api.getPoolClaims(1, { fulfilled: false, limit: 25 })
     await api.getUserTransactions('Wallet111', { limit: 10, offset: 5 })
-    await api.getStrategyHealth('ysol')
 
     expect(calls.map((c) => c.url)).toEqual([
       'https://api.synatra.xyz/pools',
@@ -47,7 +46,6 @@ describe('SynatraApiClient & OpenAPI types', () => {
       'https://api.synatra.xyz/pools/0/history?window=30d',
       'https://api.synatra.xyz/claims/pools/1?fulfilled=false&limit=25',
       'https://api.synatra.xyz/transactions/users/Wallet111?limit=10&offset=5',
-      'https://api.synatra.xyz/strategies/ysol/health',
     ])
     for (const call of calls) {
       expect(call.init.method).toBe('GET')
@@ -400,7 +398,7 @@ describe('SynatraApiClient & OpenAPI types', () => {
     await expect(proxied._get('/../escape')).rejects.toThrow(/escaping/)
     await expect(proxied._get('/pools/../admin/secret')).rejects.toThrow(/restricted admin/)
     // Literal % in segment encodes safely without tripping double-decode checks
-    await expect(proxied.getStrategyConfig('100%')).resolves.toEqual({})
+    await expect(proxied.getPartner('100%')).resolves.toEqual({})
   })
 
   test('enforces default/per-call timeouts, case-insensitive header cloning, body draining, and invalid JSON context (#37)', async () => {
@@ -527,8 +525,6 @@ describe('SynatraApiClient & OpenAPI types', () => {
       ['getPoolReport', [0, { p: '2026-01' }], `${SYNATRA_API_URL}/reports/pools/0?p=2026-01`],
       ['getPartners', [], `${SYNATRA_API_URL}/partners`],
       ['getPartner', ['acme'], `${SYNATRA_API_URL}/partners/acme`],
-      ['getStrategyConfig', ['ysol', { version: 3 }], `${SYNATRA_API_URL}/strategies/ysol/config?version=3`],
-      ['getStrategyHealth', ['ysol'], `${SYNATRA_API_URL}/strategies/ysol/health`],
     ]
 
     expect(table.map(([method]) => method)).toEqual(API_ENDPOINTS.map((e) => e.method))
@@ -549,7 +545,6 @@ describe('SynatraApiClient & OpenAPI types', () => {
       ['getUser', ['User1'], `${SYNATRA_API_URL}/users/User1`, { from: 5, to: 6 }, 'from=5&to=6'],
       ['getPoolReports', [], `${SYNATRA_API_URL}/reports/pools`, { p: '2026-01', y: 2026 }, 'p=2026-01&y=2026'],
       ['getPoolReport', [0], `${SYNATRA_API_URL}/reports/pools/0`, { p: '2026-01' }, 'p=2026-01'],
-      ['getStrategyConfig', ['ysol'], `${SYNATRA_API_URL}/strategies/ysol/config`, { version: 2 }, 'version=2'],
     ]
 
     for (const [method, prefixArgs, baseEndpointUrl, queryObj, expectedQs] of optionCases) {
@@ -576,6 +571,11 @@ describe('SynatraApiClient & OpenAPI types', () => {
       fs.readFileSync(path.join(ROOT, 'openapi', 'synatra-api.json'), 'utf8')
     )
     const dts = fs.readFileSync(path.join(ROOT, 'types', 'api.d.ts'), 'utf8')
+
+    // Removed /strategies/* routes stay absent from spec, client prototype, and generated types (#16)
+    expect(Object.keys(spec.paths).filter((p) => p.startsWith('/strategies'))).toEqual([])
+    expect(SynatraApiClient.prototype.getStrategyConfig).toBeUndefined()
+    expect(SynatraApiClient.prototype.getStrategyHealth).toBeUndefined()
 
     // Every public application/json GET route in openapi/synatra-api.json is covered
     const uncovered = []
