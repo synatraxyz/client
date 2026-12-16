@@ -1279,7 +1279,7 @@ export class SynatraCore {
           const logs = tx?.meta?.logMessages
           if (Array.isArray(logs)) error.logs = logs
         } catch {
-          // Best-effort log attribution; preserve the on-chain error even when /rpc refuses getTransaction.
+          // Best-effort log attribution; preserve the on-chain error if the RPC node refuses getTransaction.
         }
       }
       throw error

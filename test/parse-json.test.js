@@ -71,10 +71,11 @@ describe('SynatraApiClient.exact()', () => {
 
   test('retains route validation and HTTP errors and rejects malformed JSON', async () => {
     const { SynatraApiClient } = await import('synatra-client/api')
-    expect(() => SynatraApiClient.exact('https://api.example/admin')).toThrow(/restricted/)
+    expect(() => SynatraApiClient.exact('https://api.synatra.xyz/v1')).toThrow(/Invalid baseUrl/)
     const exact = SynatraApiClient.exact({
       fetch: async url => url.endsWith('/pools') ? new Response('{') : new Response('', { status: 429 }),
     })
+    await expect(exact._get('/unknown')).rejects.toThrow(/Unsupported API route path/)
     await expect(exact.getPools()).rejects.toThrow(/invalid JSON/)
     await expect(exact.getPrices()).rejects.toMatchObject({ status: 429 })
   })

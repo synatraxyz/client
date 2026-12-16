@@ -45,7 +45,7 @@ let ix = unstake_with_config(&user, 0, &pool.receipt_token, pool.nonce, 1_000_00
 
 ## Admin Surface (`synatra_client::admin`)
 
-Zero-private-key unsigned instruction builders for multisig / operator tooling:
+Zero-private-key unsigned instruction builders for external signers and operator tooling:
 
 ```rust
 use synatra_client::{admin, Global};

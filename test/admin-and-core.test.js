@@ -465,7 +465,7 @@ describe('Public vs Admin Surface Separation', () => {
     expect(await client.stake(0, 1000)).toBe('sig-timeout')
   })
 
-  test('stake and unstake preserve Anchor txError and signature when /rpc refuses getTransaction with 400 (#27)', async () => {
+  test('stake and unstake preserve Anchor txError and signature when the RPC node refuses getTransaction with 400 (#27)', async () => {
     const user = Keypair.generate()
     const receiptToken = Keypair.generate().publicKey
     const client = new SynatraClient(RPC_URL, user, '')
@@ -675,10 +675,10 @@ describe('Public vs Admin Surface Separation', () => {
       globalThis.fetch = originalFetch
     }
 
-    await expect(client.getTransactions('../admin')).rejects.toThrow()
+    await expect(client.getTransactions('../pools')).rejects.toThrow()
     await expect(client.getTransactions(Keypair.generate().publicKey.toBase58(), -1)).rejects.toThrow()
     await expect(client.getTransactions(Keypair.generate().publicKey.toBase58(), 10, 1.5)).rejects.toThrow()
-    await expect(client.getPoolApy('../admin')).rejects.toThrow()
+    await expect(client.getPoolApy('../pools')).rejects.toThrow()
     await expect(client.getPoolApy(undefined)).rejects.toThrow()
     await expect(client.getPoolsHistory('abc')).rejects.toThrow(RangeError)
     await expect(client.getPoolsHistory(NaN)).rejects.toThrow(RangeError)

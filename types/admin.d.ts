@@ -59,7 +59,7 @@ export interface GlobalAccount {
 export interface AdminSignerOptions {
   signer?: PublicKey | string;
   manager?: PublicKey | string;
-  /** Append trailing read-only Global PDA in remainingAccounts (`latest` IDL target only) for global.admin authorization. */
+  /** Append trailing read-only Global PDA in remainingAccounts for global.admin authorization. */
   includeGlobal?: boolean;
   /** @deprecated Admin instructions do not accept a separate payer account; passing payer throws at runtime. */
   payer?: PublicKey | string;

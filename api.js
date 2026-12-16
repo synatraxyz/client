@@ -34,7 +34,7 @@ function validateTimeoutMs(value, label = 'timeoutMs') {
   return value
 }
 
-const ALLOWED_PUBLIC_ROUTE_PREFIXES = Object.freeze([
+const SUPPORTED_ROUTE_PREFIXES = Object.freeze([
   '/pools',
   '/apys',
   '/stats',
@@ -51,24 +51,7 @@ const ALLOWED_PUBLIC_ROUTE_PREFIXES = Object.freeze([
   '/partners',
 ])
 
-function hasRestrictedAdminSegment(pathname, basePath = '') {
-  const check = (candidate) => {
-    const normalized = candidate.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
-    return normalized === '/admin' || normalized.startsWith('/admin/')
-  }
-  if (check(pathname)) return true
-  if (basePath) {
-    const lowerBase = basePath.toLowerCase()
-    const lowerPath = pathname.toLowerCase()
-    if (lowerPath === lowerBase || lowerPath.startsWith(`${lowerBase}/`)) {
-      const relative = pathname.slice(basePath.length) || '/'
-      if (check(relative)) return true
-    }
-  }
-  return false
-}
-
-function matchesAllowedPublicPrefix(candidate, basePath = '') {
+function matchesSupportedRoutePrefix(candidate, basePath = '') {
   const normalized = candidate.replace(/\\/g, '/').replace(/\/+/g, '/').toLowerCase()
   let rel = normalized
   if (basePath) {
@@ -81,7 +64,7 @@ function matchesAllowedPublicPrefix(candidate, basePath = '') {
       return false
     }
   }
-  return ALLOWED_PUBLIC_ROUTE_PREFIXES.some(
+  return SUPPORTED_ROUTE_PREFIXES.some(
     (prefix) => rel === prefix || rel.startsWith(`${prefix}/`)
   )
 }
@@ -111,14 +94,10 @@ function walkDecodedPaths(pathname, visitor) {
   return false
 }
 
-function isRestrictedAdminPath(pathname, basePath = '') {
-  return walkDecodedPaths(pathname, (candidate) => hasRestrictedAdminSegment(candidate, basePath))
-}
-
-function isAllowedPublicApiPath(pathname, basePath = '') {
+function isSupportedApiPath(pathname, basePath = '') {
   return !walkDecodedPaths(
     pathname,
-    (candidate) => !matchesAllowedPublicPrefix(candidate, basePath)
+    (candidate) => !matchesSupportedRoutePrefix(candidate, basePath)
   )
 }
 
@@ -142,10 +121,11 @@ function normalizeBaseUrl(raw) {
   if (parsed.search !== '' || parsed.hash !== '') {
     throw new Error('Invalid baseUrl: query strings and hashes are not allowed')
   }
-  if (isRestrictedAdminPath(parsed.pathname)) {
-    throw new Error(`Refusing to configure restricted admin baseUrl: ${candidate}`)
-  }
   const basePath = parsed.pathname.replace(/\/+$/, '')
+  const host = parsed.hostname.toLowerCase()
+  if ((host === 'api.synatra.xyz' || host.endsWith('.synatra.xyz')) && basePath !== '') {
+    throw new Error(`Invalid baseUrl: ${parsed.hostname} does not use a path prefix`)
+  }
   return {
     baseUrl: `${parsed.origin}${basePath}`,
     origin: parsed.origin,
@@ -312,11 +292,8 @@ export class SynatraApiClient {
     if (target.search !== '' || target.hash !== '') {
       throw new Error(`Invalid route path (embedded query or hash not allowed): ${routePath}`)
     }
-    if (isRestrictedAdminPath(target.pathname, this._basePath)) {
-      throw new Error(`Refusing to call restricted admin path: ${routePath}`)
-    }
-    if (!isAllowedPublicApiPath(target.pathname, this._basePath)) {
-      throw new Error(`Refusing to call non-public route path: ${routePath}`)
+    if (!isSupportedApiPath(target.pathname, this._basePath)) {
+      throw new Error(`Unsupported API route path: ${routePath}`)
     }
     const fetchFn = this._fetch
     if (typeof fetchFn !== 'function') {

@@ -47,7 +47,7 @@ ix = sc.unstake_instruction(
 
 ## Admin Surface (`synatra_client.admin`)
 
-Zero-private-key unsigned instruction builders for multisig / operator tooling:
+Zero-private-key unsigned instruction builders for external signers and operator tooling:
 
 ```python
 from synatra_client import admin as sc_admin

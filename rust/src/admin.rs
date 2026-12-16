@@ -1,8 +1,8 @@
 //! Full-IDL offline/unsigned admin, manager, oracle, and withdrawer instruction builders.
 //!
 //! Mirrors `synatra-client/admin` in JS and `synatra_client.admin` in Python.
-//! Never holds keys or signs; emits unsigned [`Instruction`] structs for multisig
-//! proposals, operator tooling, or localnet/devnet tests.
+//! Never holds keys or signs; emits unsigned [`Instruction`] structs for external
+//! signers, operator tooling, or localnet/devnet tests.
 
 use crate::{
     associated_token_address, claim_address_for, global_address_for, meta, pool_address_for,

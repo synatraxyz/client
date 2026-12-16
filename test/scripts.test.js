@@ -150,25 +150,25 @@ describe('CLI symlinks and build script hardening (#44)', () => {
       new RegExp(`maximum recursion depth \\(${MAX_SCHEMA_DEPTH}\\)`)
     )
 
-    // Unallowlisted routes, non-GET operations, and security schemes fail closed
+    // Unsupported routes, non-GET operations, and security schemes fail closed
     const withUnlistedPath = structuredClone(baseSpec)
-    withUnlistedPath.paths['/internal/data'] = {
+    withUnlistedPath.paths['/unsupported/data'] = {
       get: { responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'object' } } } } } },
     }
-    expect(() => generateApiDts(withUnlistedPath)).toThrow(/non-public route/)
+    expect(() => generateApiDts(withUnlistedPath)).toThrow(/unsupported route/)
 
     const withPostMethod = structuredClone(baseSpec)
     withPostMethod.paths['/pools'] = { ...withPostMethod.paths['/pools'], post: { responses: { 200: { description: 'ok' } } } }
     expect(() => generateApiDts(withPostMethod)).toThrow(/must not expose POST/)
 
     const withSecurityScheme = structuredClone(baseSpec)
-    withSecurityScheme.components.securitySchemes = { bearerAuth: { type: 'http', scheme: 'bearer' } }
+    withSecurityScheme.components.securitySchemes = { apiKeyAuth: { type: 'apiKey', in: 'header', name: 'X-Key' } }
     expect(() => generateApiDts(withSecurityScheme)).toThrow(/securitySchemes/)
 
     const withRouteSecurity = structuredClone(baseSpec)
     withRouteSecurity.paths['/pools'] = {
       ...withRouteSecurity.paths['/pools'],
-      get: { ...withRouteSecurity.paths['/pools'].get, security: [{ bearerAuth: [] }] },
+      get: { ...withRouteSecurity.paths['/pools'].get, security: [{ apiKeyAuth: [] }] },
     }
     expect(() => generateApiDts(withRouteSecurity)).toThrow(/must not require security/)
   })

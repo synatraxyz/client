@@ -184,7 +184,7 @@ export const EXCLUDED_GET_ROUTES = new Set([
   '/ws',
 ])
 
-export const PUBLIC_API_ROUTE_PREFIXES = Object.freeze([
+export const SUPPORTED_API_ROUTE_PREFIXES = Object.freeze([
   '/pools',
   '/apys',
   '/stats',
@@ -203,16 +203,16 @@ export const PUBLIC_API_ROUTE_PREFIXES = Object.freeze([
 
 const NON_GET_HTTP_METHODS = ['put', 'post', 'delete', 'options', 'head', 'patch', 'trace']
 
-function hasPublicRoutePrefix(route) {
-  return PUBLIC_API_ROUTE_PREFIXES.some(
+function hasSupportedRoutePrefix(route) {
+  return SUPPORTED_API_ROUTE_PREFIXES.some(
     (prefix) => route === prefix || route.startsWith(`${prefix}/`)
   )
 }
 
-export function assertPublicOpenApiSpec(spec) {
+export function assertSupportedOpenApiSpec(spec) {
   const securitySchemes = spec?.components?.securitySchemes
   if (securitySchemes && typeof securitySchemes === 'object' && Object.keys(securitySchemes).length > 0) {
-    throw new Error('Public OpenAPI spec must not declare components.securitySchemes')
+    throw new Error('OpenAPI spec must not declare components.securitySchemes')
   }
   const paths = spec?.paths
   if (!paths || typeof paths !== 'object' || Array.isArray(paths) || Object.keys(paths).length === 0) {
@@ -220,27 +220,27 @@ export function assertPublicOpenApiSpec(spec) {
   }
   const endpointRoutes = new Set(API_ENDPOINTS.map((endpoint) => endpoint.route))
   for (const endpoint of API_ENDPOINTS) {
-    if (!hasPublicRoutePrefix(endpoint.route)) {
-      throw new Error(`Endpoint "${endpoint.method}" targets non-public route: ${endpoint.route}`)
+    if (!hasSupportedRoutePrefix(endpoint.route)) {
+      throw new Error(`Endpoint "${endpoint.method}" targets unsupported route: ${endpoint.route}`)
     }
   }
   for (const [route, pathItem] of Object.entries(paths)) {
     if (!endpointRoutes.has(route) && !EXCLUDED_GET_ROUTES.has(route)) {
-      throw new Error(`OpenAPI spec includes unlisted non-public route: ${route}`)
+      throw new Error(`OpenAPI spec includes unsupported route: ${route}`)
     }
     if (!pathItem || typeof pathItem !== 'object') {
       throw new Error(`Invalid OpenAPI path item for "${route}"`)
     }
     for (const method of NON_GET_HTTP_METHODS) {
       if (pathItem[method] !== undefined) {
-        throw new Error(`Public OpenAPI route "${route}" must not expose ${method.toUpperCase()}`)
+        throw new Error(`Read-only OpenAPI route "${route}" must not expose ${method.toUpperCase()}`)
       }
     }
     if (!pathItem.get) {
-      throw new Error(`Public OpenAPI route "${route}" is missing GET operation`)
+      throw new Error(`OpenAPI route "${route}" is missing GET operation`)
     }
     if (Array.isArray(pathItem.get.security) && pathItem.get.security.length > 0) {
-      throw new Error(`Public OpenAPI route GET "${route}" must not require security`)
+      throw new Error(`Read-only OpenAPI route GET "${route}" must not require security`)
     }
   }
 }
@@ -548,7 +548,7 @@ export function generateApiDts(spec) {
   for (const name of names) {
     validateTypeName(name, 'OpenAPI schema name')
   }
-  assertPublicOpenApiSpec(spec)
+  assertSupportedOpenApiSpec(spec)
   const ctx = {
     knownSchemas: new Set(names),
     depth: 0,

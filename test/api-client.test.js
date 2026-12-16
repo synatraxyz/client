@@ -211,12 +211,12 @@ describe('SynatraApiClient & OpenAPI types', () => {
     await expect(api.getPrices({ onResponse() { throw new Error('consumer') } })).rejects.toThrow(/^consumer$/)
   })
 
-  test('fails closed on non-OK HTTP responses and blocks /admin routes', async () => {
+  test('fails closed on non-OK HTTP responses and unsupported routes', async () => {
     const api = new SynatraApiClient({
       fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),
     })
     await expect(api.getPools()).rejects.toThrow('status 503')
-    await expect(api._get('/admin/secret')).rejects.toThrow('Refusing to call restricted admin path')
+    await expect(api._get('/unknown/item')).rejects.toThrow('Unsupported API route path')
   })
 
   test('types/api.d.ts stays deterministically in sync with openapi/synatra-api.json', () => {
@@ -335,21 +335,21 @@ describe('SynatraApiClient & OpenAPI types', () => {
     }
   })
 
-  test('blocks /admin guard bypasses, origin-escape SSRF, dot-segment traversal, and bad baseUrl/query (#37)', async () => {
+  test('blocks route allowlist bypasses, origin-escape SSRF, dot-segment traversal, and bad baseUrl/query (#37)', async () => {
     const api = new SynatraApiClient({
       fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
     })
 
     for (const bypass of [
-      '/admin/secret',
-      '//admin/secret',
-      '/ADMIN/secret',
-      '/%61dmin/secret',
-      '/%2561dmin/secret',
-      '/pools/../admin/secret',
-      '/pools/%2e%2e/admin/secret',
-      '/./admin/secret',
-      '/admin\\secret',
+      '/unknown/item',
+      '//unknown/item',
+      '/UNKNOWN/item',
+      '/%75nknown/item',
+      '/%2575nknown/item',
+      '/pools/../unknown/item',
+      '/pools/%2e%2e/unknown/item',
+      '/./unknown/item',
+      '/unknown\\item',
     ]) {
       await expect(api._get(bypass)).rejects.toThrow()
     }
@@ -359,7 +359,7 @@ describe('SynatraApiClient & OpenAPI types', () => {
       '//evil.example/steal',
       'https://evil.example/steal',
       'pools',
-      '/pools?admin=1',
+      '/pools?foo=1',
       '/pools#frag',
     ]) {
       await expect(api._get(badRoute)).rejects.toThrow()
@@ -385,7 +385,7 @@ describe('SynatraApiClient & OpenAPI types', () => {
       'https://api.synatra.xyz?foo=1',
       'https://api.synatra.xyz#hash',
       'https://user:pass@api.synatra.xyz',
-      'https://api.synatra.xyz/admin',
+      'https://api.synatra.xyz/v1',
     ]) {
       expect(() => new SynatraApiClient({ baseUrl: badBase })).toThrow()
     }
@@ -396,23 +396,23 @@ describe('SynatraApiClient & OpenAPI types', () => {
       fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
     })
     await expect(proxied._get('/../escape')).rejects.toThrow(/escaping/)
-    await expect(proxied._get('/pools/../admin/secret')).rejects.toThrow(/restricted admin/)
-    // Non-allowlisted routes fail closed before issuing a request
-    for (const nonPublic of [
+    await expect(proxied._get('/pools/../unknown/item')).rejects.toThrow(/Unsupported API route path/)
+    // Unsupported routes fail closed before issuing a request
+    for (const unsupported of [
       '/unknown/route',
-      '/private/data',
-      '/pools/../private/data',
-      '/%70rivate/data',
+      '/other/data',
+      '/pools/../other/data',
+      '/%6fther/data',
     ]) {
-      await expect(api._get(nonPublic)).rejects.toThrow(/non-public route path/)
+      await expect(api._get(unsupported)).rejects.toThrow(/Unsupported API route path/)
     }
-    await expect(proxied._get('/private/data')).rejects.toThrow(/non-public route path/)
+    await expect(proxied._get('/other/data')).rejects.toThrow(/Unsupported API route path/)
     // Literal % in segment encodes safely without tripping double-decode checks
     await expect(proxied.getPartner('100%')).resolves.toEqual({})
   })
 
   test('enforces default/per-call timeouts, case-insensitive header cloning, body draining, and invalid JSON context (#37)', async () => {
-    const initialHeaders = { Authorization: 'Bearer old', 'X-Trace': '1' }
+    const initialHeaders = { 'X-Client-Id': 'old', 'X-Trace': '1' }
     let capturedHeaders
     const api = new SynatraApiClient({
       headers: initialHeaders,
@@ -424,15 +424,15 @@ describe('SynatraApiClient & OpenAPI types', () => {
         })
       },
     })
-    initialHeaders.Authorization = 'Bearer mutated-externally'
+    initialHeaders['X-Client-Id'] = 'mutated-externally'
     await expect(
-      api.getPools({ headers: { authorization: 'Bearer fresh' } })
+      api.getPools({ headers: { 'x-client-id': 'fresh' } })
     ).rejects.toThrow()
     expect(capturedHeaders).toEqual({
       'X-Trace': '1',
-      authorization: 'Bearer fresh',
+      'x-client-id': 'fresh',
     })
-    expect(api._headers.Authorization).toBe('Bearer old')
+    expect(api._headers['X-Client-Id']).toBe('old')
 
     expect(() => new SynatraApiClient({ timeoutMs: -1 })).toThrow(RangeError)
     expect(() => new SynatraApiClient({ timeoutMs: NaN })).toThrow(RangeError)
