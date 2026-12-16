@@ -423,41 +423,26 @@ fn admin_instructions() {
     }
 
     let user = key(&v["user"]);
-    assert!(matches!(
+    assert_eq!(
         admin::update_admin_with_config(&user, &user, &ClientConfig::deployed()),
-        Err(Error::UnsupportedInstruction {
-            target: IdlTarget::Deployed,
-            ..
-        })
-    ));
-    assert!(matches!(
+        admin::update_admin_with_config(&user, &user, &ClientConfig::latest())
+    );
+    assert_eq!(
         admin::update_manager_with_config(&user, 0, &user, &ClientConfig::deployed()),
-        Err(Error::UnsupportedInstruction {
-            target: IdlTarget::Deployed,
-            ..
-        })
-    ));
-    assert!(matches!(
+        admin::update_manager_with_config(&user, 0, &user, &ClientConfig::latest())
+    );
+    assert_eq!(
         admin::update_oracle_with_config(&user, 0, Some(&user), &ClientConfig::deployed()),
-        Err(Error::UnsupportedInstruction {
-            target: IdlTarget::Deployed,
-            ..
-        })
-    ));
-    assert!(matches!(
+        admin::update_oracle_with_config(&user, 0, Some(&user), &ClientConfig::latest())
+    );
+    assert_eq!(
         admin::update_withdrawer_with_config(&user, 0, Some(&user), &ClientConfig::deployed()),
-        Err(Error::UnsupportedInstruction {
-            target: IdlTarget::Deployed,
-            ..
-        })
-    ));
-    assert!(matches!(
+        admin::update_withdrawer_with_config(&user, 0, Some(&user), &ClientConfig::latest())
+    );
+    assert_eq!(
         admin::migrate_pool_with_config(&user, 0, &ClientConfig::deployed()),
-        Err(Error::UnsupportedInstruction {
-            target: IdlTarget::Deployed,
-            ..
-        })
-    ));
+        admin::migrate_pool_with_config(&user, 0, &ClientConfig::latest())
+    );
 
     let pool_params = admin::CreatePoolParams {
         pool_id: 0,
@@ -509,9 +494,12 @@ fn accounts_and_math() {
             assert_eq!(got, &expected, "{name}.{k}");
         }
     }
-    let pool = Pool::decode(&data(&v["accounts"][0]["data"])).unwrap();
+    let full_pool_bytes = data(&v["accounts"][0]["data"]);
+    let pool = Pool::decode(&full_pool_bytes).unwrap();
     assert_eq!(pool.receipt_max_supply, u64::MAX);
-    assert_eq!(pool.withdrawer, system_program_id());
+    assert_eq!(pool.withdrawer, key(&v["payer"]));
+    let legacy_pool = Pool::decode(&full_pool_bytes[..176]).unwrap();
+    assert_eq!(legacy_pool.withdrawer, system_program_id());
     let latest_pool = Pool::decode(&data(&v["latestAccounts"][0]["data"])).unwrap();
     assert_eq!(latest_pool.withdrawer, key(&v["payer"]));
     for a in v["latestAccounts"].as_array().unwrap() {

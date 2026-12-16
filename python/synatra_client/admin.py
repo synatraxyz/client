@@ -36,16 +36,12 @@ def _reject_default(key: Pubkey, field: str) -> Pubkey:
 
 
 def _optional_global_remaining(
-    include_global: bool, idl_target: str, program_id: Pubkey
+    include_global: bool, _idl_target: str, program_id: Pubkey
 ) -> List[AccountMeta]:
     if not isinstance(include_global, bool):
         raise ValueError('include_global must be a bool')
     if not include_global:
         return []
-    if idl_target == 'deployed':
-        raise ValueError(
-            'include_global is not supported on IDL target "deployed"; pass idl_target="latest"'
-        )
     return [AccountMeta(global_address(program_id), False, False)]
 
 
@@ -67,10 +63,8 @@ def initialize_instruction(
 ) -> Instruction:
     """Build an unsigned `initialize` instruction."""
     admin_key = _reject_default(_as_pubkey(admin), 'admin')
-    flag = _bool(allow_public_pool_creation)
+    _bool(allow_public_pool_creation)
     args = {'admin': admin_key, 'count': _uint(count)}
-    if idl_target == 'deployed':
-        args['allow_public_pool_creation'] = flag
     return _build_instruction(
         'initialize',
         {
@@ -106,46 +100,28 @@ def create_pool_instruction(
     receipt_key = _reject_default(_as_pubkey(receipt_token), 'receipt_token')
     parsed_nonce = _uint(nonce)
 
-    if idl_target == 'deployed':
-        if withdrawer is not None:
-            raise ValueError(
-                'withdrawer is not supported on IDL target "deployed"; pass idl_target="latest"'
-            )
-        if oracle is None:
-            raise ValueError('oracle is required on IDL target "deployed"')
-        oracle_key = _reject_default(_as_pubkey(oracle), 'oracle')
-        args = {
-            'manager': manager_key,
-            'oracle': oracle_key,
-            'stake_token': stake_key,
-            'stake_rate': _amount(stake_rate),
-            'unstake_rate': _amount(unstake_rate),
-            'receipt_max_supply': _uint(receipt_max_supply),
-            'nonce': parsed_nonce,
-        }
-    else:
-        if stake_key == receipt_key:
-            raise ValueError('stake_token cannot equal receipt_token')
-        if parsed_nonce == _U64_MAX:
-            raise ValueError('nonce cannot be u64::MAX')
-        opt_oracle = (
-            _reject_default(_as_pubkey(oracle), 'oracle') if oracle is not None else None
-        )
-        opt_withdrawer = (
-            _reject_default(_as_pubkey(withdrawer), 'withdrawer')
-            if withdrawer is not None
-            else None
-        )
-        args = {
-            'manager': manager_key,
-            'stake_token': stake_key,
-            'stake_rate': _amount(stake_rate),
-            'unstake_rate': _amount(unstake_rate),
-            'receipt_max_supply': _uint(receipt_max_supply),
-            'nonce': parsed_nonce,
-            'oracle': opt_oracle,
-            'withdrawer': opt_withdrawer,
-        }
+    if stake_key == receipt_key:
+        raise ValueError('stake_token cannot equal receipt_token')
+    if parsed_nonce == _U64_MAX:
+        raise ValueError('nonce cannot be u64::MAX')
+    opt_oracle = (
+        _reject_default(_as_pubkey(oracle), 'oracle') if oracle is not None else None
+    )
+    opt_withdrawer = (
+        _reject_default(_as_pubkey(withdrawer), 'withdrawer')
+        if withdrawer is not None
+        else None
+    )
+    args = {
+        'manager': manager_key,
+        'stake_token': stake_key,
+        'stake_rate': _amount(stake_rate),
+        'unstake_rate': _amount(unstake_rate),
+        'receipt_max_supply': _uint(receipt_max_supply),
+        'nonce': parsed_nonce,
+        'oracle': opt_oracle,
+        'withdrawer': opt_withdrawer,
+    }
 
     return _build_instruction(
         'create_pool',
@@ -401,10 +377,10 @@ def update_admin_instruction(
     signer: Union[Pubkey, str],
     new_admin: Union[Pubkey, str],
     *,
-    idl_target: str = 'latest',
+    idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_admin` instruction (`latest` IDL target only)."""
+    """Build an unsigned `update_admin` instruction."""
     admin_key = _reject_default(_as_pubkey(new_admin), 'new_admin')
     return _build_instruction(
         'update_admin',
@@ -424,10 +400,10 @@ def update_manager_instruction(
     pool_id: int,
     new_manager: Union[Pubkey, str],
     *,
-    idl_target: str = 'latest',
+    idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_manager` instruction (`latest` IDL target only)."""
+    """Build an unsigned `update_manager` instruction."""
     manager_key = _reject_default(_as_pubkey(new_manager), 'new_manager')
     return _build_instruction(
         'update_manager',
@@ -448,10 +424,10 @@ def update_oracle_instruction(
     pool_id: int,
     new_oracle: Optional[Union[Pubkey, str]] = None,
     *,
-    idl_target: str = 'latest',
+    idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_oracle` instruction (`latest` IDL target only). Pass `None` to remove."""
+    """Build an unsigned `update_oracle` instruction. Pass `None` to remove."""
     oracle_key = _as_pubkey(new_oracle) if new_oracle is not None else _ZERO_PUBKEY
     return _build_instruction(
         'update_oracle',
@@ -472,10 +448,10 @@ def update_withdrawer_instruction(
     pool_id: int,
     new_withdrawer: Optional[Union[Pubkey, str]] = None,
     *,
-    idl_target: str = 'latest',
+    idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_withdrawer` instruction (`latest` IDL target only). Pass `None` to remove."""
+    """Build an unsigned `update_withdrawer` instruction. Pass `None` to remove."""
     withdrawer_key = _as_pubkey(new_withdrawer) if new_withdrawer is not None else _ZERO_PUBKEY
     return _build_instruction(
         'update_withdrawer',
@@ -495,10 +471,10 @@ def migrate_pool_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
     *,
-    idl_target: str = 'latest',
+    idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `migrate_pool` instruction (`latest` IDL target only)."""
+    """Build an unsigned `migrate_pool` instruction."""
     return _build_instruction(
         'migrate_pool',
         {

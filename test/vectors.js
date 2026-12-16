@@ -212,19 +212,10 @@ export const buildVectors = async () => {
         },
         keys: buildKeysFromIdl(idl, 'initialize', { signer: USER, global: globalPda }),
         data: coder
-          .encode(
-            'initialize',
-            target === 'deployed'
-              ? {
-                  admin: MANAGER,
-                  count: new BN(0),
-                  allow_public_pool_creation: false,
-                }
-              : {
-                  admin: MANAGER,
-                  count: new BN(0),
-                }
-          )
+          .encode('initialize', {
+            admin: MANAGER,
+            count: new BN(0),
+          })
           .toString('hex'),
       },
       {
@@ -235,7 +226,7 @@ export const buildVectors = async () => {
           pool_id: 2,
           manager: MANAGER.toBase58(),
           oracle: ORACLE.toBase58(),
-          withdrawer: target === 'latest' ? PAYER.toBase58() : null,
+          withdrawer: PAYER.toBase58(),
           stake_token: USDC.toBase58(),
           receipt_token: RECEIPTS[1].toBase58(),
           stake_rate: '100000',
@@ -250,29 +241,16 @@ export const buildVectors = async () => {
           receipt_token: RECEIPTS[1],
         }),
         data: coder
-          .encode(
-            'create_pool',
-            target === 'deployed'
-              ? {
-                  manager: MANAGER,
-                  oracle: ORACLE,
-                  stake_token: USDC,
-                  stake_rate: new BN(100_000),
-                  unstake_rate: new BN(100_000),
-                  receipt_max_supply: new BN('1000000000000'),
-                  nonce: new BN(0),
-                }
-              : {
-                  manager: MANAGER,
-                  stake_token: USDC,
-                  stake_rate: new BN(100_000),
-                  unstake_rate: new BN(100_000),
-                  receipt_max_supply: new BN('1000000000000'),
-                  nonce: new BN(0),
-                  oracle: ORACLE,
-                  withdrawer: PAYER,
-                }
-          )
+          .encode('create_pool', {
+            manager: MANAGER,
+            stake_token: USDC,
+            stake_rate: new BN(100_000),
+            unstake_rate: new BN(100_000),
+            receipt_max_supply: new BN('1000000000000'),
+            nonce: new BN(0),
+            oracle: ORACLE,
+            withdrawer: PAYER,
+          })
           .toString('hex'),
       },
       {
@@ -408,8 +386,7 @@ export const buildVectors = async () => {
         },
     ]
 
-    if (target === 'latest') {
-      cases.push(
+    cases.push(
         {
           target,
           name: 'create_pool',
@@ -636,7 +613,6 @@ export const buildVectors = async () => {
           data: coder.encode('migrate_pool', {}).toString('hex'),
         }
       )
-    }
 
     return cases
   }
@@ -656,6 +632,7 @@ export const buildVectors = async () => {
     unstake_rate: '104000',
     receipt_max_supply: '18446744073709551615',
     nonce: '42',
+    withdrawer: PAYER.toBase58(),
   }
   const claim = {
     pool_id: '1',
@@ -668,7 +645,6 @@ export const buildVectors = async () => {
   const globalAccount = {
     admin: MANAGER.toBase58(),
     count: '6',
-    allow_public_pool_creation: false,
   }
   const toBn = (o) =>
     Object.fromEntries(
@@ -697,7 +673,6 @@ export const buildVectors = async () => {
 
   const latestPool = {
     ...pool,
-    withdrawer: PAYER.toBase58(),
   }
   const latestGlobalAccount = {
     admin: MANAGER.toBase58(),

@@ -423,20 +423,9 @@ export function asPublicKey(value, label = 'publicKey') {
   throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
 }
 
-export function decodePoolAccountBytes(coder, idlTarget, data) {
+export function decodePoolAccountBytes(coder, _idlTarget, data) {
   if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
     throw new TypeError('Expected Uint8Array account data')
-  }
-  if (idlTarget === 'deployed') {
-    if (data.byteLength < LEGACY_POOL_ACCOUNT_SIZE) {
-      throw new RangeError(
-        `pool account requires at least ${LEGACY_POOL_ACCOUNT_SIZE} bytes, got ${data.byteLength}`
-      )
-    }
-    return coder.decode(
-      'pool',
-      Buffer.from(data.buffer, data.byteOffset, LEGACY_POOL_ACCOUNT_SIZE)
-    )
   }
   if (data.byteLength === LEGACY_POOL_ACCOUNT_SIZE) {
     const padded = Buffer.alloc(EXTENDED_POOL_ACCOUNT_SIZE)
@@ -454,7 +443,7 @@ export function decodePoolAccountBytes(coder, idlTarget, data) {
   )
 }
 
-export function normalizePoolAccount(raw, idlTarget = 'deployed') {
+export function normalizePoolAccount(raw) {
   const normalized = {
     ...raw,
     id: toExactU64(raw.id),
@@ -463,7 +452,7 @@ export function normalizePoolAccount(raw, idlTarget = 'deployed') {
     receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
     nonce: toExactU64(raw.nonce),
   }
-  if (idlTarget === 'latest' && normalized.withdrawer === undefined) {
+  if (normalized.withdrawer === undefined) {
     normalized.withdrawer = PublicKey.default
   }
   return normalized
@@ -790,7 +779,7 @@ export class SynatraCore {
     if (!info.owner || !info.owner.equals(this.programPublicKey)) {
       throw new Error('Invalid Global account owner')
     }
-    const minGlobalBytes = this.idlTarget === 'deployed' ? 49 : 48
+    const minGlobalBytes = 48
     if (info.data.byteLength < minGlobalBytes) {
       throw new Error(
         `Truncated Global account data: expected at least ${minGlobalBytes} bytes, got ${info.data.byteLength}`

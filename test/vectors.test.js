@@ -250,7 +250,7 @@ describe('cross-language vectors', () => {
         unstake_rate: 'unstakeRate',
         receipt_max_supply: 'receiptMaxSupply',
         nonce: 'nonce',
-        ...(idlTarget === 'latest' ? { withdrawer: 'withdrawer' } : {}),
+        withdrawer: 'withdrawer',
       },
       ClaimRecord: {
         pool_id: 'poolId',
@@ -263,9 +263,6 @@ describe('cross-language vectors', () => {
       Global: {
         admin: 'admin',
         count: 'count',
-        ...(idlTarget === 'deployed'
-          ? { allow_public_pool_creation: 'allowPublicPoolCreation' }
-          : {}),
       },
     }
 
@@ -293,45 +290,41 @@ describe('cross-language vectors', () => {
       const wrongType = Buffer.from(bytes)
       wrongType[0] ^= 1
       expect(() => decode(wrongType)).toThrow(/discriminator/i)
-      if (name === 'ClaimRecord' || (name === 'Global' && idlTarget === 'deployed')) {
+      if (name === 'ClaimRecord') {
         bytes[bytes.length - 1] = 2
         expect(() => decode(bytes)).toThrow(/bool/i)
       }
     }
 
-    // Legacy 176-byte Pool decodes on `latest` with withdrawer = PublicKey.default, while
+    // Legacy 176-byte Pool decodes with withdrawer = PublicKey.default on both targets, while
     // 177..207 partial-extension lengths fail closed and 336-byte migrated pools ignore 208..336.
-    if (idlTarget === 'latest') {
-      const legacyBytes = Buffer.from(
-        vectors.accounts.find(a => a.name === 'Pool').data,
-        'base64'
-      )
-      expect(legacyBytes.length).toBe(176)
-      const decodedLegacy = admin.decodePoolAccount(legacyBytes)
-      expect(decodedLegacy.withdrawer.equals(PublicKey.default)).toBe(true)
+    const fullPoolBytes = Buffer.from(
+      accountVectors.find(a => a.name === 'Pool').data,
+      'base64'
+    )
+    expect(fullPoolBytes.length).toBe(208)
+    const legacyBytes = fullPoolBytes.subarray(0, 176)
+    const decodedLegacy = admin.decodePoolAccount(legacyBytes)
+    expect(decodedLegacy.withdrawer.equals(PublicKey.default)).toBe(true)
 
-      for (const badLen of [175, 177, 190, 207]) {
-        const buf = new Uint8Array(badLen)
-        buf.set(legacyBytes.subarray(0, Math.min(badLen, legacyBytes.length)), 0)
-        expect(() => admin.decodePoolAccount(buf)).toThrow(RangeError)
-      }
-
-      const latestBytes = Buffer.from(
-        vectors.latestAccounts.find(a => a.name === 'Pool').data,
-        'base64'
-      )
-      const migrated336 = new Uint8Array(336).fill(0xa5)
-      migrated336.set(latestBytes, 0)
-      expect(admin.decodePoolAccount(migrated336)).toEqual(admin.decodePoolAccount(latestBytes))
+    for (const badLen of [175, 177, 190, 207]) {
+      const buf = new Uint8Array(badLen)
+      buf.set(fullPoolBytes.subarray(0, Math.min(badLen, fullPoolBytes.length)), 0)
+      expect(() => admin.decodePoolAccount(buf)).toThrow(RangeError)
     }
+
+    const migrated336 = new Uint8Array(336).fill(0xa5)
+    migrated336.set(fullPoolBytes, 0)
+    expect(admin.decodePoolAccount(migrated336)).toEqual(admin.decodePoolAccount(fullPoolBytes))
   })
 
   test('a truncated pool cannot silently change its trailing nonce', () => {
     const admin = new SynatraAdminClient('https://offline.invalid')
     const pool = read('./vectors.json').accounts.find(x => x.name === 'Pool')
     const bytes = Buffer.from(pool.data, 'base64')
-    bytes.writeBigUInt64LE(4294967297n, bytes.length - 8)
+    bytes.writeBigUInt64LE(4294967297n, 168)
     expect(admin.decodePoolAccount(bytes).nonce).toBe(4294967297)
+    expect(() => admin.decodePoolAccount(bytes.subarray(0, 172))).toThrow(RangeError)
     expect(() => admin.decodePoolAccount(bytes.subarray(0, -4))).toThrow(RangeError)
     expect(() => admin.decodePoolAccount(bytes.buffer)).toThrow(TypeError)
     expect(() => admin.decodePoolAccount(new Uint16Array(bytes.length))).toThrow(TypeError)

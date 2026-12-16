@@ -717,12 +717,11 @@ pub fn stake_token_with_config(
     reject_default_pubkey(receipt_mint, "receipt_mint")?;
     let fee_payer = payer.copied().unwrap_or(*user);
     let pool = pool_address_for(&config.program_id, pool_id);
-    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
     let accounts = vec![
-        meta(*user, true, deployed),
+        meta(*user, true, false),
         meta(fee_payer, true, true),
         meta(pool, false, false),
-        meta(*stake_mint, false, deployed),
+        meta(*stake_mint, false, false),
         meta(*receipt_mint, false, true),
         meta(associated_token_address(user, stake_mint), false, true),
         meta(associated_token_address(user, receipt_mint), false, true),
@@ -789,9 +788,8 @@ pub fn unstake_with_config(
     let pool = pool_address_for(&config.program_id, pool_id);
     let user_receipt_ata = associated_token_address(user, receipt_mint);
     let claim_record = claim_address_for(&config.program_id, pool_id, nonce);
-    let deployed = matches!(config.idl_target, IdlTarget::Deployed);
     let accounts = vec![
-        meta(*user, true, deployed),
+        meta(*user, true, false),
         meta(fee_payer, true, true),
         meta(pool, false, true),
         meta(*receipt_mint, false, true),
@@ -995,11 +993,7 @@ pub fn decode_account_for(
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing field name")))?;
-        if name == "Pool"
-            && target == IdlTarget::Latest
-            && field_name == "withdrawer"
-            && data.len() == 176
-        {
+        if name == "Pool" && field_name == "withdrawer" && data.len() == 176 {
             out.insert(field_name.to_owned(), Field::Pubkey(SYSTEM_PROGRAM_ID));
             continue;
         }
@@ -1074,7 +1068,7 @@ impl Global {
     /// # Errors
     ///
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
-    pub fn decode_for(data: &[u8], target: IdlTarget) -> Result<Self, Error> {
+    pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         };
@@ -1084,14 +1078,10 @@ impl Global {
         let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
         let admin = cursor.read_pubkey("Global")?;
         let count = cursor.read_u64("Global")?;
-        let allow_public_pool_creation = match target {
-            IdlTarget::Deployed => cursor.read_bool("Global")?,
-            IdlTarget::Latest => false,
-        };
         Ok(Self {
             admin,
             count,
-            allow_public_pool_creation,
+            allow_public_pool_creation: false,
         })
     }
 
@@ -1119,7 +1109,7 @@ impl Pool {
     /// # Errors
     ///
     /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
-    pub fn decode_for(data: &[u8], target: IdlTarget) -> Result<Self, Error> {
+    pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         };
@@ -1136,15 +1126,10 @@ impl Pool {
         let unstake_rate = cursor.read_u64("Pool")?;
         let receipt_max_supply = cursor.read_u64("Pool")?;
         let nonce = cursor.read_u64("Pool")?;
-        let withdrawer = match target {
-            IdlTarget::Deployed => SYSTEM_PROGRAM_ID,
-            IdlTarget::Latest => {
-                if cursor.bytes.is_empty() {
-                    SYSTEM_PROGRAM_ID
-                } else {
-                    cursor.read_pubkey("Pool")?
-                }
-            }
+        let withdrawer = if cursor.bytes.is_empty() {
+            SYSTEM_PROGRAM_ID
+        } else {
+            cursor.read_pubkey("Pool")?
         };
         Ok(Self {
             id,
