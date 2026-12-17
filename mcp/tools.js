@@ -603,7 +603,7 @@ export const READ_TOOL_DEFINITIONS = [
   {
     name: 'get_pool_config',
     description:
-      'Read on-chain pool configuration (PDAs, manager, oracle, stake/receipt mints, supply cap, nonce, programAddress, idlTarget). Read-only.',
+      'Read on-chain pool configuration (PDAs, manager, oracle, withdrawer, stake/receipt mints, supply cap, nonce, programAddress, idlTarget). Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -985,6 +985,7 @@ export function createSynatraMcpRuntime(options = {}) {
       poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
       manager: pubkeyString(pool.manager),
       oracle: pubkeyString(pool.oracle),
+      withdrawer: pubkeyString(pool.withdrawer),
       stakeToken: pubkeyString(pool.stakeToken),
       receiptToken: pubkeyString(pool.receiptToken),
       isNativeSol: pubkeyString(pool.stakeToken) === SOLANA_TOKEN_ADDRESS,
@@ -1575,6 +1576,7 @@ export function createSynatraMcpRuntime(options = {}) {
             receiptToken: pubkeyString(pool.receiptToken),
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),
@@ -1666,6 +1668,7 @@ export function createSynatraMcpRuntime(options = {}) {
             receiptToken: pubkeyString(pool.receiptToken),
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),

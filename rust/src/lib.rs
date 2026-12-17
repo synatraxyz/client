@@ -100,7 +100,7 @@ impl fmt::Display for IdlTarget {
 pub enum IdlSurface {
     /// Reduced customer-facing public IDL (`stake_sol`, `stake_token`, `unstake`).
     Public,
-    /// Full admin/manager/oracle IDL.
+    /// Full admin/manager/oracle/withdrawer IDL.
     Admin,
 }
 
