@@ -100,6 +100,7 @@ def _as_pubkey(value: Union[Pubkey, str, bytes, bytearray, memoryview]) -> Pubke
 DEFAULT_PROGRAM_ID = Pubkey('synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur')
 PROGRAM_ID = DEFAULT_PROGRAM_ID
 NATIVE_SOL_MINT = Pubkey('So11111111111111111111111111111111111111111')
+_ZERO_PUBKEY = Pubkey(b'\x00' * 32)
 
 _FIXED = {
     a['name']: Pubkey(a['address'])
@@ -257,6 +258,18 @@ def _bool(value: bool) -> bool:
     return value
 
 
+def _reject_default(key: Pubkey, field: str) -> Pubkey:
+    if key == _ZERO_PUBKEY:
+        raise ValueError(f'{field} cannot be the default public key')
+    return key
+
+
+def _reject_native_sol(mint: Pubkey, field: str) -> Pubkey:
+    if mint == NATIVE_SOL_MINT:
+        raise ValueError(f'{field} cannot be NATIVE_SOL_MINT in a token instruction; use the SOL instruction instead')
+    return mint
+
+
 def preview_stake(amount: int, stake_rate: int) -> int:
     """Preview minted receipt base units using on-chain integer math: amount * 100000 // stake_rate."""
     return (_amount(amount) * RATE_SCALE) // _amount(stake_rate)
@@ -340,7 +353,7 @@ def stake_sol_instruction(
     """Stake `amount` lamports into a SOL pool; mints the pool's receipt token to `user`."""
     signer = _as_pubkey(user)
     fee_payer = _as_pubkey(payer) if payer is not None else signer
-    receipt = _as_pubkey(receipt_mint)
+    receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
     return _build_instruction(
         'stake_sol',
         {
@@ -369,10 +382,16 @@ def stake_token_instruction(
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Stake `amount` base units of an SPL token (USDC, BTC, ETH, HYPE, ZEC, etc.) into its pool."""
+    parsed_amount = _amount(amount)
     signer = _as_pubkey(user)
     fee_payer = _as_pubkey(payer) if payer is not None else signer
-    stake_token = _as_pubkey(stake_mint)
-    receipt = _as_pubkey(receipt_mint)
+    stake_token = _reject_native_sol(
+        _reject_default(_as_pubkey(stake_mint), 'stake_mint'),
+        'stake_mint',
+    )
+    receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
+    if stake_token == receipt:
+        raise ValueError('stake_mint cannot equal receipt_mint')
     pool = pool_address(pool_id, program_id)
     return _build_instruction(
         'stake_token',
@@ -386,7 +405,7 @@ def stake_token_instruction(
             'user_receipt_ata': get_associated_token_address(signer, receipt),
             'pool_stake_ata': get_associated_token_address(pool, stake_token),
         },
-        {'amount': _amount(amount)},
+        {'amount': parsed_amount},
         idl_target=idl_target,
         surface='public',
         program_id=program_id,
@@ -407,7 +426,7 @@ def unstake_instruction(
     """Burn `receipt_amount` receipt tokens and open a claim; `nonce` is the pool's nonce now."""
     signer = _as_pubkey(user)
     fee_payer = _as_pubkey(payer) if payer is not None else signer
-    receipt = _as_pubkey(receipt_mint)
+    receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
     return _build_instruction(
         'unstake',
         {

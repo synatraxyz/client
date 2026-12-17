@@ -54,14 +54,22 @@ fn push_option_pubkey(buf: &mut Vec<u8>, value: Option<Pubkey>) {
 ///
 /// # Errors
 ///
-/// Returns [`Error::DefaultPubkey`] if `admin` is the default pubkey.
+/// Returns [`Error::DefaultPubkey`] if `admin` is the default pubkey, or
+/// [`Error::UnsupportedInstruction`] if `allow_public_pool_creation` is `true`
+/// (the field was removed from the on-chain `initialize` instruction).
 pub fn initialize_with_config(
     signer: &Pubkey,
     admin: &Pubkey,
     count: u64,
-    _allow_public_pool_creation: bool,
+    allow_public_pool_creation: bool,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
+    if allow_public_pool_creation {
+        return Err(Error::UnsupportedInstruction {
+            name: "initialize(allow_public_pool_creation = true)".to_owned(),
+            target: config.idl_target,
+        });
+    }
     reject_default_pubkey(admin, "admin")?;
     let accounts = vec![
         meta(*signer, true, true),

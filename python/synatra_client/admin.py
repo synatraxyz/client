@@ -10,6 +10,7 @@ from typing import List, Optional, Union
 from .client import (
     NATIVE_SOL_MINT,
     PROGRAM_ID,
+    _ZERO_PUBKEY,
     AccountMeta,
     Instruction,
     Pubkey,
@@ -17,6 +18,8 @@ from .client import (
     _as_pubkey,
     _bool,
     _build_instruction,
+    _reject_default,
+    _reject_native_sol,
     _uint,
     claim_address,
     decode_account,
@@ -25,14 +28,7 @@ from .client import (
     pool_address,
 )
 
-_ZERO_PUBKEY = Pubkey(b'\x00' * 32)
 _U64_MAX = 2**64 - 1
-
-
-def _reject_default(key: Pubkey, field: str) -> Pubkey:
-    if key == _ZERO_PUBKEY:
-        raise ValueError(f'{field} cannot be the default public key')
-    return key
 
 
 def _optional_global_remaining(
@@ -63,7 +59,10 @@ def initialize_instruction(
 ) -> Instruction:
     """Build an unsigned `initialize` instruction."""
     admin_key = _reject_default(_as_pubkey(admin), 'admin')
-    _bool(allow_public_pool_creation)
+    if _bool(allow_public_pool_creation):
+        raise ValueError(
+            'allow_public_pool_creation=True is no longer supported by the on-chain initialize instruction'
+        )
     args = {'admin': admin_key, 'count': _uint(count)}
     return _build_instruction(
         'initialize',
@@ -227,7 +226,10 @@ def fulfill_token_instruction(
 ) -> Instruction:
     """Build an unsigned `fulfill_token` instruction."""
     signer_key = _as_pubkey(signer)
-    stake_mint = _reject_default(_as_pubkey(stake_token), 'stake_token')
+    stake_mint = _reject_native_sol(
+        _reject_default(_as_pubkey(stake_token), 'stake_token'),
+        'stake_token',
+    )
     claimer_key = _reject_default(_as_pubkey(claimer), 'claimer')
     return _build_instruction(
         'fulfill_token',
@@ -320,7 +322,10 @@ def withdraw_token_instruction(
 ) -> Instruction:
     """Build an unsigned `withdraw_token` instruction."""
     pool = pool_address(pool_id, program_id)
-    token = _reject_default(_as_pubkey(token_mint), 'token_mint')
+    token = _reject_native_sol(
+        _reject_default(_as_pubkey(token_mint), 'token_mint'),
+        'token_mint',
+    )
     dest = _reject_default(_as_pubkey(destination), 'destination')
     return _build_instruction(
         'withdraw_token',

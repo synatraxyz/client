@@ -831,6 +831,22 @@ export class SynatraCore {
       throw new Error('Missing receiptToken')
     }
 
+    if (requireStakeToken && stakeToken && stakeToken.equals(PublicKey.default)) {
+      throw new Error('stakeToken cannot be the default public key')
+    }
+    if (requireReceiptToken && receiptToken && receiptToken.equals(PublicKey.default)) {
+      throw new Error('receiptToken cannot be the default public key')
+    }
+    if (
+      requireStakeToken &&
+      requireReceiptToken &&
+      stakeToken &&
+      receiptToken &&
+      stakeToken.equals(receiptToken)
+    ) {
+      throw new Error('stakeToken cannot equal receiptToken')
+    }
+
     return {
       stakeToken,
       receiptToken,

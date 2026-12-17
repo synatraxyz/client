@@ -1,0 +1,411 @@
+{
+  "actors": {
+    "signer": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+    "validA": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+    "validB": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+    "defaultPubkey": "11111111111111111111111111111111",
+    "nativeSolMint": "So11111111111111111111111111111111111111111"
+  },
+  "rejects": [
+    {
+      "id": "stake_sol_default_receipt_mint",
+      "instruction": "stake_sol",
+      "params": {
+        "pool_id": "0",
+        "receipt_mint": "11111111111111111111111111111111",
+        "amount": "1000"
+      }
+    },
+    {
+      "id": "stake_sol_zero_amount",
+      "instruction": "stake_sol",
+      "params": {
+        "pool_id": "0",
+        "receipt_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "amount": "0"
+      }
+    },
+    {
+      "id": "stake_token_native_sol_mint",
+      "instruction": "stake_token",
+      "jsSkip": "JS buildStakeInstruction dispatches NATIVE_SOL_MINT to stake_sol",
+      "params": {
+        "pool_id": "1",
+        "stake_mint": "So11111111111111111111111111111111111111111",
+        "receipt_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "amount": "1000"
+      }
+    },
+    {
+      "id": "stake_token_default_stake_mint",
+      "instruction": "stake_token",
+      "params": {
+        "pool_id": "1",
+        "stake_mint": "11111111111111111111111111111111",
+        "receipt_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "amount": "1000"
+      }
+    },
+    {
+      "id": "stake_token_default_receipt_mint",
+      "instruction": "stake_token",
+      "params": {
+        "pool_id": "1",
+        "stake_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_mint": "11111111111111111111111111111111",
+        "amount": "1000"
+      }
+    },
+    {
+      "id": "stake_token_equal_mints",
+      "instruction": "stake_token",
+      "params": {
+        "pool_id": "1",
+        "stake_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "amount": "1000"
+      }
+    },
+    {
+      "id": "stake_token_zero_amount",
+      "instruction": "stake_token",
+      "params": {
+        "pool_id": "1",
+        "stake_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_mint": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "amount": "0"
+      }
+    },
+    {
+      "id": "unstake_default_receipt_mint",
+      "instruction": "unstake",
+      "params": {
+        "pool_id": "1",
+        "receipt_mint": "11111111111111111111111111111111",
+        "nonce": "0",
+        "receipt_amount": "1000"
+      }
+    },
+    {
+      "id": "unstake_zero_amount",
+      "instruction": "unstake",
+      "params": {
+        "pool_id": "1",
+        "receipt_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "nonce": "0",
+        "receipt_amount": "0"
+      }
+    },
+    {
+      "id": "initialize_allow_public_pool_creation_true",
+      "instruction": "initialize",
+      "params": {
+        "admin": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "count": "0",
+        "allow_public_pool_creation": true
+      }
+    },
+    {
+      "id": "initialize_default_admin",
+      "instruction": "initialize",
+      "params": {
+        "admin": "11111111111111111111111111111111",
+        "count": "0",
+        "allow_public_pool_creation": false
+      }
+    },
+    {
+      "id": "create_pool_default_manager",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "11111111111111111111111111111111",
+        "oracle": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_default_stake_token",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "11111111111111111111111111111111",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_default_receipt_token",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "11111111111111111111111111111111",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_default_oracle",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": "11111111111111111111111111111111",
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_default_withdrawer",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": "11111111111111111111111111111111",
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_equal_mints",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_zero_stake_rate",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "0",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_zero_unstake_rate",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "0",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "create_pool_u64_max_nonce",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "18446744073709551615"
+      }
+    },
+    {
+      "id": "set_rates_zero_stake_rate",
+      "instruction": "set_rates",
+      "params": {
+        "pool_id": "0",
+        "stake_rate": "0",
+        "unstake_rate": "100000"
+      }
+    },
+    {
+      "id": "set_rates_zero_unstake_rate",
+      "instruction": "set_rates",
+      "params": {
+        "pool_id": "0",
+        "stake_rate": "100000",
+        "unstake_rate": "0"
+      }
+    },
+    {
+      "id": "fulfill_sol_default_claimer",
+      "instruction": "fulfill_sol",
+      "params": {
+        "pool_id": "0",
+        "nonce": "0",
+        "claimer": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "fulfill_token_native_sol_stake_token",
+      "instruction": "fulfill_token",
+      "params": {
+        "pool_id": "1",
+        "nonce": "0",
+        "stake_token": "So11111111111111111111111111111111111111111",
+        "claimer": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+      }
+    },
+    {
+      "id": "fulfill_token_default_stake_token",
+      "instruction": "fulfill_token",
+      "params": {
+        "pool_id": "1",
+        "nonce": "0",
+        "stake_token": "11111111111111111111111111111111",
+        "claimer": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+      }
+    },
+    {
+      "id": "fulfill_token_default_claimer",
+      "instruction": "fulfill_token",
+      "params": {
+        "pool_id": "1",
+        "nonce": "0",
+        "stake_token": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "claimer": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "withdraw_sol_default_destination",
+      "instruction": "withdraw_sol",
+      "params": {
+        "pool_id": "0",
+        "amount": "100",
+        "destination": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "withdraw_sol_zero_amount",
+      "instruction": "withdraw_sol",
+      "params": {
+        "pool_id": "0",
+        "amount": "0",
+        "destination": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+      }
+    },
+    {
+      "id": "withdraw_token_native_sol_mint",
+      "instruction": "withdraw_token",
+      "params": {
+        "pool_id": "1",
+        "amount": "100",
+        "token_mint": "So11111111111111111111111111111111111111111",
+        "destination": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+      }
+    },
+    {
+      "id": "withdraw_token_default_token_mint",
+      "instruction": "withdraw_token",
+      "params": {
+        "pool_id": "1",
+        "amount": "100",
+        "token_mint": "11111111111111111111111111111111",
+        "destination": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+      }
+    },
+    {
+      "id": "withdraw_token_default_destination",
+      "instruction": "withdraw_token",
+      "params": {
+        "pool_id": "1",
+        "amount": "100",
+        "token_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "destination": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "withdraw_token_zero_amount",
+      "instruction": "withdraw_token",
+      "params": {
+        "pool_id": "1",
+        "amount": "0",
+        "token_mint": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "destination": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+      }
+    },
+    {
+      "id": "update_admin_default_new_admin",
+      "instruction": "update_admin",
+      "params": {
+        "new_admin": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "update_manager_default_new_manager",
+      "instruction": "update_manager",
+      "params": {
+        "pool_id": "0",
+        "new_manager": "11111111111111111111111111111111"
+      }
+    }
+  ],
+  "accepts": [
+    {
+      "id": "create_pool_u64_max_pool_id",
+      "instruction": "create_pool",
+      "expectedPoolPda": "8RyPCbncwKWSksxzEKQSEGTZfQvprZb2GfxKCx2ofLXJ",
+      "params": {
+        "pool_id": "18446744073709551615",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "So11111111111111111111111111111111111111111",
+        "receipt_token": "yso11GJ3cEsFbmLV9XaFNg2rAmH9yN4oNNbGSDUAVq6",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    }
+  ]
+}

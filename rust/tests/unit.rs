@@ -213,7 +213,7 @@ fn static_builders_match_all_canonical_idl_instructions() {
                         .unwrap()
                 }
                 "initialize" => {
-                    admin::initialize_with_config(&signer, &admin, 0, true, &cfg).unwrap()
+                    admin::initialize_with_config(&signer, &admin, 0, false, &cfg).unwrap()
                 }
                 "create_pool" => admin::create_pool_with_config(
                     &signer,
@@ -804,6 +804,20 @@ fn admin_and_public_safety_guards() {
         admin::initialize(&signer, &default, 0, false),
         Err(Error::DefaultPubkey("admin"))
     );
+    assert!(matches!(
+        admin::initialize(&signer, &valid, 0, true),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        admin::initialize_with_config(&signer, &valid, 0, true, &ClientConfig::latest()),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Latest,
+            ..
+        })
+    ));
     let base_pool = CreatePoolParams {
         pool_id: 0,
         manager: valid,
@@ -961,6 +975,10 @@ fn admin_and_public_safety_guards() {
     assert_eq!(
         stake_token(&signer, 0, &valid, &valid, 0),
         Err(Error::ZeroAmount)
+    );
+    assert_eq!(
+        stake_token(&signer, 0, &valid, &valid, 100),
+        Err(Error::InvalidStakeToken)
     );
     assert_eq!(
         unstake(&signer, 0, &default, 0, 100),

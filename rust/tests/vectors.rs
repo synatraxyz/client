@@ -557,3 +557,151 @@ fn rejects_bad_account_data() {
         assert!(Pool::decode(&pool[..cut]).is_err(), "cut at {cut}");
     }
 }
+
+#[test]
+fn shared_negative_validation_matrix_and_u64_max_create_pool() {
+    let matrix: Value =
+        serde_json::from_str(include_str!("../../test/negative_vectors.json")).unwrap();
+    let signer = key(&matrix["actors"]["signer"]);
+    let u64_arg = |v: &Value| -> u64 {
+        v.as_str()
+            .map_or_else(|| v.as_u64().unwrap(), |s| s.parse().unwrap())
+    };
+
+    for cfg in [ClientConfig::deployed(), ClientConfig::latest()] {
+        for item in matrix["rejects"].as_array().unwrap() {
+            let id = item["id"].as_str().unwrap();
+            let name = item["instruction"].as_str().unwrap();
+            let p = &item["params"];
+            let res = match name {
+                "stake_sol" => stake_sol_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    &key(&p["receipt_mint"]),
+                    u64_arg(&p["amount"]),
+                    None,
+                    &cfg,
+                ),
+                "stake_token" => stake_token_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    &key(&p["stake_mint"]),
+                    &key(&p["receipt_mint"]),
+                    u64_arg(&p["amount"]),
+                    None,
+                    &cfg,
+                ),
+                "unstake" => unstake_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    &key(&p["receipt_mint"]),
+                    u64_arg(&p["nonce"]),
+                    u64_arg(&p["receipt_amount"]),
+                    None,
+                    &cfg,
+                ),
+                "initialize" => admin::initialize_with_config(
+                    &signer,
+                    &key(&p["admin"]),
+                    u64_arg(&p["count"]),
+                    p["allow_public_pool_creation"].as_bool().unwrap(),
+                    &cfg,
+                ),
+                "create_pool" => admin::create_pool_with_config(
+                    &signer,
+                    &admin::CreatePoolParams {
+                        pool_id: u64_arg(&p["pool_id"]),
+                        manager: key(&p["manager"]),
+                        oracle: opt_key(&p["oracle"]),
+                        withdrawer: opt_key(&p["withdrawer"]),
+                        stake_token: key(&p["stake_token"]),
+                        receipt_token: key(&p["receipt_token"]),
+                        stake_rate: u64_arg(&p["stake_rate"]),
+                        unstake_rate: u64_arg(&p["unstake_rate"]),
+                        receipt_max_supply: u64_arg(&p["receipt_max_supply"]),
+                        nonce: u64_arg(&p["nonce"]),
+                    },
+                    &cfg,
+                ),
+                "set_rates" => admin::set_rates_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    u64_arg(&p["stake_rate"]),
+                    u64_arg(&p["unstake_rate"]),
+                    &cfg,
+                ),
+                "fulfill_sol" => admin::fulfill_sol_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    u64_arg(&p["nonce"]),
+                    &key(&p["claimer"]),
+                    &cfg,
+                ),
+                "fulfill_token" => admin::fulfill_token_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    u64_arg(&p["nonce"]),
+                    &key(&p["stake_token"]),
+                    &key(&p["claimer"]),
+                    &cfg,
+                ),
+                "withdraw_sol" => admin::withdraw_sol_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    u64_arg(&p["amount"]),
+                    &key(&p["destination"]),
+                    &cfg,
+                ),
+                "withdraw_token" => admin::withdraw_token_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    u64_arg(&p["amount"]),
+                    &key(&p["token_mint"]),
+                    &key(&p["destination"]),
+                    &cfg,
+                ),
+                "update_admin" => {
+                    admin::update_admin_with_config(&signer, &key(&p["new_admin"]), &cfg)
+                }
+                "update_manager" => admin::update_manager_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    &key(&p["new_manager"]),
+                    &cfg,
+                ),
+                other => panic!("unhandled negative matrix instruction {other}"),
+            };
+            assert!(
+                res.is_err(),
+                "{}: expected Err for {id}, got Ok",
+                cfg.idl_target
+            );
+        }
+
+        for item in matrix["accepts"].as_array().unwrap() {
+            assert_eq!(item["instruction"].as_str().unwrap(), "create_pool");
+            let p = &item["params"];
+            let ix = admin::create_pool_with_config(
+                &signer,
+                &admin::CreatePoolParams {
+                    pool_id: u64_arg(&p["pool_id"]),
+                    manager: key(&p["manager"]),
+                    oracle: opt_key(&p["oracle"]),
+                    withdrawer: opt_key(&p["withdrawer"]),
+                    stake_token: key(&p["stake_token"]),
+                    receipt_token: key(&p["receipt_token"]),
+                    stake_rate: u64_arg(&p["stake_rate"]),
+                    unstake_rate: u64_arg(&p["unstake_rate"]),
+                    receipt_max_supply: u64_arg(&p["receipt_max_supply"]),
+                    nonce: u64_arg(&p["nonce"]),
+                },
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(
+                ix.accounts[2].pubkey.to_string(),
+                item["expectedPoolPda"].as_str().unwrap()
+            );
+        }
+    }
+}

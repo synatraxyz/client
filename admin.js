@@ -27,7 +27,6 @@ import {
   previewStake,
   previewUnstake,
   toExactU64,
-  toSafeU64,
 } from './src/core.js'
 
 export { resolveIdl } from './src/resolve-idl.js'
@@ -251,6 +250,11 @@ export class SynatraAdminClient extends SynatraCore {
     if (typeof resolvedFlag !== 'boolean') {
       throw new Error('allowPublicPoolCreation must be a boolean')
     }
+    if (resolvedFlag === true) {
+      throw new Error(
+        'allowPublicPoolCreation=true is no longer supported by the on-chain initialize instruction'
+      )
+    }
     const call = this._requireMethod('initialize')(admin, this._toBn(parsedCount))
     return call
       .accounts({
@@ -289,11 +293,9 @@ export class SynatraAdminClient extends SynatraCore {
     if (poolId === null) {
       throw new Error('Invalid pool ID: poolId cannot be null')
     }
-    const resolvedPoolId = toSafeU64(
-      poolId !== undefined ? poolId : (await this.getGlobal()).count,
-      'poolId'
-    )
-    this._validatePoolId(resolvedPoolId)
+    const rawPoolId = poolId !== undefined ? poolId : (await this.getGlobal()).count
+    this._validatePoolId(rawPoolId)
+    const resolvedPoolId = parseNonNegativeU64(rawPoolId, 'poolId')
     const managerKey = asPublicKey(manager, 'manager')
     if (managerKey.equals(PublicKey.default)) {
       throw new Error('manager cannot be the default public key')
@@ -427,12 +429,16 @@ export class SynatraAdminClient extends SynatraCore {
     const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
     const record = opts.claimRecord || (await this.getClaimRecord(poolId, parsedNonce))
     this._validateClaimRecord(record, poolId, parsedNonce)
+    const claimer = asPublicKey(record.claimer, 'claimer')
+    if (claimer.equals(PublicKey.default)) {
+      throw new Error('claimer cannot be the default public key')
+    }
     return this._requireMethod('fulfillSol')()
       .accounts({
         signer,
         pool: poolPublicKey,
         claimRecord: claimRecordPublicKey,
-        claimer: asPublicKey(record.claimer, 'claimer'),
+        claimer,
         systemProgram: SystemProgram.programId,
       })
       .instruction()
@@ -466,6 +472,9 @@ export class SynatraAdminClient extends SynatraCore {
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
     const claimer = asPublicKey(record.claimer, 'claimer')
+    if (claimer.equals(PublicKey.default)) {
+      throw new Error('claimer cannot be the default public key')
+    }
 
     return this._requireMethod('fulfillToken')()
       .accounts({
@@ -542,6 +551,14 @@ export class SynatraAdminClient extends SynatraCore {
     const manager = this._resolveAdminSigner(opts, { allowManager: true, preferManager: true })
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const tokenPublicKey = asPublicKey(tokenMint, 'tokenMint')
+    if (tokenPublicKey.equals(PublicKey.default)) {
+      throw new Error('tokenMint cannot be the default public key')
+    }
+    if (tokenPublicKey.toBase58() === SOLANA_TOKEN_ADDRESS) {
+      throw new Error(
+        'tokenMint cannot be SOLANA_TOKEN_ADDRESS in withdrawToken; use withdrawSol instead'
+      )
+    }
     const destinationPublicKey = asPublicKey(destination, 'destination')
     if (destinationPublicKey.equals(PublicKey.default)) {
       throw new Error('destination cannot be the default public key')

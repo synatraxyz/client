@@ -698,8 +698,8 @@ pub fn stake_sol(
 /// # Errors
 ///
 /// Returns [`Error::ZeroAmount`] if `amount == 0`, [`Error::DefaultPubkey`] if `stake_mint` or
-/// `receipt_mint` is the default pubkey, or [`Error::PoolTypeMismatch`] if `stake_mint` is
-/// [`NATIVE_SOL_MINT`].
+/// `receipt_mint` is the default pubkey, [`Error::PoolTypeMismatch`] if `stake_mint` is
+/// [`NATIVE_SOL_MINT`], or [`Error::InvalidStakeToken`] if `stake_mint == receipt_mint`.
 pub fn stake_token_with_config(
     user: &Pubkey,
     pool_id: u64,
@@ -715,6 +715,9 @@ pub fn stake_token_with_config(
     reject_default_pubkey(stake_mint, "stake_mint")?;
     reject_native_sol_mint(stake_mint, "stake_mint")?;
     reject_default_pubkey(receipt_mint, "receipt_mint")?;
+    if stake_mint == receipt_mint {
+        return Err(Error::InvalidStakeToken);
+    }
     let fee_payer = payer.copied().unwrap_or(*user);
     let pool = pool_address_for(&config.program_id, pool_id);
     let accounts = vec![
@@ -745,8 +748,8 @@ pub fn stake_token_with_config(
 /// # Errors
 ///
 /// Returns [`Error::ZeroAmount`] if `amount == 0`, [`Error::DefaultPubkey`] if `stake_mint` or
-/// `receipt_mint` is the default pubkey, or [`Error::PoolTypeMismatch`] if `stake_mint` is
-/// [`NATIVE_SOL_MINT`].
+/// `receipt_mint` is the default pubkey, [`Error::PoolTypeMismatch`] if `stake_mint` is
+/// [`NATIVE_SOL_MINT`], or [`Error::InvalidStakeToken`] if `stake_mint == receipt_mint`.
 pub fn stake_token(
     user: &Pubkey,
     pool_id: u64,

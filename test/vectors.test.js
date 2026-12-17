@@ -417,4 +417,128 @@ describe('cross-language vectors', () => {
       rmSync(cacheDir, { recursive: true, force: true })
     }
   })
+
+  test('shared negative-validation matrix and u64::MAX create_pool across deployed and latest targets (#85)', async () => {
+    const matrix = read('./negative_vectors.json')
+    const signer = matrix.actors.signer
+
+    for (const target of ['deployed', 'latest']) {
+      const pub = new SynatraClient('http://127.0.0.1:8899', null, undefined, 0, false, {
+        idlTarget: target,
+      })
+      const admin = new SynatraAdminClient('http://127.0.0.1:8899', null, undefined, 0, false, {
+        idlTarget: target,
+      })
+
+      for (const item of matrix.rejects) {
+        if (item.jsSkip) continue
+        const p = item.params
+        let promise
+        switch (item.instruction) {
+          case 'stake_sol':
+            promise = pub.buildStakeInstruction(p.pool_id, p.amount, {
+              userPublicKey: signer,
+              pool: { stakeToken: SOLANA_TOKEN_ADDRESS, receiptToken: p.receipt_mint, nonce: 0 },
+            })
+            break
+          case 'stake_token':
+            promise = pub.buildStakeInstruction(p.pool_id, p.amount, {
+              userPublicKey: signer,
+              pool: { stakeToken: p.stake_mint, receiptToken: p.receipt_mint, nonce: 0 },
+            })
+            break
+          case 'unstake':
+            promise = pub.buildUnstakeInstruction(p.pool_id, p.receipt_amount, {
+              userPublicKey: signer,
+              pool: { stakeToken: matrix.actors.validA, receiptToken: p.receipt_mint, nonce: p.nonce },
+            })
+            break
+          case 'initialize':
+            promise = admin.buildInitializeInstruction(p.admin, p.count, p.allow_public_pool_creation, {
+              signer,
+            })
+            break
+          case 'create_pool':
+            promise = admin.buildCreatePoolInstruction(
+              {
+                poolId: p.pool_id,
+                manager: p.manager,
+                oracle: p.oracle,
+                withdrawer: p.withdrawer,
+                stakeToken: p.stake_token,
+                receiptToken: p.receipt_token,
+                stakeRate: p.stake_rate,
+                unstakeRate: p.unstake_rate,
+                receiptMaxSupply: p.receipt_max_supply,
+                nonce: p.nonce,
+              },
+              { signer }
+            )
+            break
+          case 'set_rates':
+            promise = admin.buildSetRatesInstruction(p.pool_id, p.stake_rate, p.unstake_rate, {
+              signer,
+            })
+            break
+          case 'fulfill_sol':
+            promise = admin.buildFulfillSolInstruction(p.pool_id, p.nonce, {
+              signer,
+              claimRecord: { claimer: p.claimer },
+            })
+            break
+          case 'fulfill_token':
+            promise = admin.buildFulfillTokenInstruction(p.pool_id, p.nonce, {
+              signer,
+              pool: { stakeToken: p.stake_token },
+              claimRecord: { claimer: p.claimer },
+            })
+            break
+          case 'withdraw_sol':
+            promise = admin.buildWithdrawSolInstruction(p.pool_id, p.amount, p.destination, {
+              manager: signer,
+            })
+            break
+          case 'withdraw_token':
+            promise = admin.buildWithdrawTokenInstruction(
+              p.pool_id,
+              p.amount,
+              p.token_mint,
+              p.destination,
+              { manager: signer }
+            )
+            break
+          case 'update_admin':
+            promise = admin.buildUpdateAdminInstruction(p.new_admin, { signer })
+            break
+          case 'update_manager':
+            promise = admin.buildUpdateManagerInstruction(p.pool_id, p.new_manager, { signer })
+            break
+          default:
+            throw new Error(`Unhandled negative matrix instruction: ${item.instruction}`)
+        }
+        await expect(promise).rejects.toThrow()
+      }
+
+      for (const item of matrix.accepts) {
+        expect(item.instruction).toBe('create_pool')
+        const p = item.params
+        const ix = await admin.buildCreatePoolInstruction(
+          {
+            poolId: p.pool_id,
+            manager: p.manager,
+            oracle: p.oracle,
+            withdrawer: p.withdrawer,
+            stakeToken: p.stake_token,
+            receiptToken: p.receipt_token,
+            stakeRate: p.stake_rate,
+            unstakeRate: p.unstake_rate,
+            receiptMaxSupply: p.receipt_max_supply,
+            nonce: p.nonce,
+          },
+          { signer }
+        )
+        expect(ix.keys[2].pubkey.toBase58()).toBe(item.expectedPoolPda)
+      }
+    }
+  })
 })

@@ -338,30 +338,34 @@ describe('Lossless u64 reads', () => {
     expect(await admin.getPoolBalance(1)).toBe(42000)
   })
 
-  test('SynatraAdminClient.buildCreatePoolInstruction rejects poolId or global.count above MAX_SAFE_INTEGER', async () => {
+  test('SynatraAdminClient.buildCreatePoolInstruction accepts full-u64 poolId and global.count above MAX_SAFE_INTEGER (#85)', async () => {
     const admin = new SynatraAdminClient(RPC_URL, null, '')
     const key = Keypair.generate().publicKey
+    const receiptToken = Keypair.generate().publicKey
     const baseParams = {
       manager: key,
       oracle: key,
       stakeToken: key,
-      receiptToken: key,
+      receiptToken,
       stakeRate: 100_000,
       unstakeRate: 100_000,
       receiptMaxSupply: 1_000_000,
     }
 
-    await expect(
-      admin.buildCreatePoolInstruction({ ...baseParams, poolId: LARGE_U64_STR }, { signer: key })
-    ).rejects.toThrow(/MAX_SAFE_INTEGER/)
+    for (const fullU64 of [LARGE_U64_STR, U64_MAX, U64_MAX.toString(10)]) {
+      const ix = await admin.buildCreatePoolInstruction(
+        { ...baseParams, poolId: fullU64 },
+        { signer: key }
+      )
+      expect(ix.keys[2].pubkey.equals(admin._getPoolPublicKey(fullU64))).toBe(true)
+    }
 
     admin.program.account.global.fetch = async () => ({
       admin: key,
-      count: new BN(LARGE_U64_STR),
+      count: new BN(U64_MAX.toString(10)),
     })
-    await expect(
-      admin.buildCreatePoolInstruction(baseParams, { signer: key })
-    ).rejects.toThrow(/MAX_SAFE_INTEGER/)
+    const fromGlobalIx = await admin.buildCreatePoolInstruction(baseParams, { signer: key })
+    expect(fromGlobalIx.keys[2].pubkey.equals(admin._getPoolPublicKey(U64_MAX))).toBe(true)
   })
 
   test('mcp tools handle exact string u64 values from getPool and getCurrentSupply', async () => {
