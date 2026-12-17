@@ -56,10 +56,10 @@ ix = sc_admin.set_rates_instruction(manager_pubkey, pool_id=0, stake_rate=105_00
 ix = sc_admin.fulfill_instruction(fulfiller_pubkey, pool, claim_record)
 ix = sc_admin.withdraw_instruction(manager_pubkey, pool, 1_000_000, destination_pubkey)
 
-# Undeployed `main` instructions require idl_target='latest':
-ix = sc_admin.update_oracle_instruction(manager_pubkey, pool_id=0, new_oracle=new_oracle_pubkey, idl_target='latest')
-ix = sc_admin.update_withdrawer_instruction(manager_pubkey, pool_id=0, new_withdrawer=withdrawer_pubkey, idl_target='latest')
-ix = sc_admin.migrate_pool_instruction(manager_pubkey, pool_id=0, idl_target='latest')
+# Role management and pool migration instructions (on both deployed and latest):
+ix = sc_admin.update_oracle_instruction(manager_pubkey, pool_id=0, new_oracle=new_oracle_pubkey)
+ix = sc_admin.update_withdrawer_instruction(manager_pubkey, pool_id=0, new_withdrawer=withdrawer_pubkey)
+ix = sc_admin.migrate_pool_instruction(manager_pubkey, pool_id=0)
 ```
 
 An unstake does not pay out at once: it opens a claim record (`sc.claim_address(pool_id, nonce)`)

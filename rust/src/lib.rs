@@ -5,8 +5,8 @@
 //! and decodes accounts (`Pool`, `ClaimRecord`, `Global`).
 //!
 //! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders (`initialize`,
-//! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, and `latest`-only
-//! `update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+//! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, `update_admin`,
+//! `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
 //!
 //! Everything comes from the canonical cluster-agnostic IDL pipeline
 //! (`idl/{deployed,deployed-public,latest,latest-public}.json`): discriminators, account order
@@ -1032,6 +1032,7 @@ pub fn decode_account(name: &str, data: &[u8]) -> Result<BTreeMap<String, Field>
 pub struct Global {
     pub admin: Pubkey,
     pub count: u64,
+    /// Deprecated: removed from the on-chain `Global` layout; always decodes as `false`.
     pub allow_public_pool_creation: bool,
 }
 
@@ -1065,8 +1066,9 @@ pub struct ClaimRecord {
 }
 
 impl Global {
-    /// Decode a [`Global`] account directly from raw Borsh account bytes for a specific
-    /// [`IdlTarget`] without heap allocation.
+    /// Decode a [`Global`] account (`48` bytes: `8`-byte discriminator + `32`-byte `admin` +
+    /// `8`-byte `count`) directly from raw Borsh account bytes for [`IdlTarget::Deployed`] or
+    /// [`IdlTarget::Latest`] without heap allocation.
     ///
     /// # Errors
     ///
@@ -1102,12 +1104,10 @@ impl Pool {
     /// Decode a [`Pool`] account directly from raw Borsh account bytes for a specific
     /// [`IdlTarget`] without heap allocation.
     ///
-    /// - [`IdlTarget::Deployed`]: requires `>= 176` bytes, sets `withdrawer` to the default pubkey,
-    ///   and ignores trailing bytes.
-    /// - [`IdlTarget::Latest`]: accepts `176`-byte legacy pools (`withdrawer` defaults to
-    ///   `11111111111111111111111111111111`) and `>= 208`-byte migrated/new pools (ignoring trailing
-    ///   internal rolling-window bytes), while rejecting truncated `< 176` or partial `177..=207`
-    ///   buffers.
+    /// Both [`IdlTarget::Deployed`] and [`IdlTarget::Latest`] accept `176`-byte legacy pools
+    /// (`withdrawer` defaults to `11111111111111111111111111111111`) and `>= 208`-byte
+    /// migrated/new pools (decoding `withdrawer` and ignoring trailing internal rolling-window
+    /// bytes), while rejecting truncated `< 176` or partial `177..=207` buffers.
     ///
     /// # Errors
     ///
@@ -1149,8 +1149,8 @@ impl Pool {
     }
 
     /// Decode a [`Pool`] account directly from raw Borsh account bytes without heap allocation
-    /// using [`IdlTarget::Latest`] rules (accepts `176`-byte legacy and `>= 208`-byte migrated
-    /// pools, rejects partial `177..=207` buffers).
+    /// (accepts `176`-byte legacy and `>= 208`-byte migrated pools, rejects partial `177..=207`
+    /// buffers).
     ///
     /// # Errors
     ///

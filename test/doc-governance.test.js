@@ -216,4 +216,58 @@ describe('Doc governance & repo invariants', () => {
     }
     expect(hits).toEqual([])
   })
+
+  test('idl/deployed.json equals idl/latest.json and rust/src/ rustdoc has no stale latest-only or Deployed UnsupportedInstruction claims (#86)', () => {
+    const deployedIdl = JSON.parse(readUtf8('idl/deployed.json'))
+    const latestIdl = JSON.parse(readUtf8('idl/latest.json'))
+    expect(deployedIdl).toEqual(latestIdl)
+
+    const deployedPublicIdl = JSON.parse(readUtf8('idl/deployed-public.json'))
+    const latestPublicIdl = JSON.parse(readUtf8('idl/latest-public.json'))
+    expect(deployedPublicIdl).toEqual(latestPublicIdl)
+
+    const deployedInstructions = new Set(
+      (deployedIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
+    )
+    expect(deployedInstructions.size).toBeGreaterThan(0)
+
+    const rustFiles = walkFiles(path.join(ROOT, 'rust', 'src')).filter((rel) => rel.endsWith('.rs'))
+    expect(rustFiles.length).toBeGreaterThan(0)
+
+    const latestOnlyRe = /\blatest`?\s*[-\s]\s*only\b|\bIdlTarget::Latest\b[^\n]*\bonly\b/i
+    const offending = []
+
+    for (const rel of rustFiles) {
+      const lines = readUtf8(rel).split(/\r?\n/)
+      let block = []
+      const flush = () => {
+        if (block.length === 0) return
+        const text = block.join('\n')
+        const mentionsDeployedIx = [...deployedInstructions].some((name) => text.includes(name))
+        if (latestOnlyRe.test(text)) {
+          offending.push(`${rel}: latest-only rustdoc claim (${text.trim().slice(0, 120)})`)
+        }
+        if (
+          mentionsDeployedIx &&
+          text.includes('UnsupportedInstruction') &&
+          (/IdlTarget::Deployed/.test(text) || /\bon\s+`?deployed`?\b/i.test(text))
+        ) {
+          offending.push(
+            `${rel}: stale UnsupportedInstruction on Deployed claim (${text.trim().slice(0, 120)})`
+          )
+        }
+        block = []
+      }
+      for (const line of lines) {
+        const trimmed = line.trimStart()
+        if (trimmed.startsWith('///') || trimmed.startsWith('//!')) {
+          block.push(trimmed.slice(3))
+        } else {
+          flush()
+        }
+      }
+      flush()
+    }
+    expect(offending).toEqual([])
+  })
 })

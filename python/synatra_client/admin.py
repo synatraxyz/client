@@ -1,8 +1,7 @@
 """Full-IDL offline admin/manager/oracle/withdrawer instruction builders for the Synatra staking program.
 
 Mirrors `synatra-client/admin` in JS: builds unsigned instructions with zero private keys
-using `idl/deployed.json` (default) or `idl/latest.json` (for undeployed `main` instructions
-such as `update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+using `idl/deployed.json` (default) or `idl/latest.json` (for unreleased `main` changes).
 """
 
 from typing import List, Optional, Union

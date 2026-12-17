@@ -784,7 +784,7 @@ export class SynatraCore {
         throw new Error('Invalid Global account discriminator')
       }
     }
-    // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count + 1-byte bool.
+    // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count (48 bytes).
     const view = new DataView(info.data.buffer, info.data.byteOffset, info.data.byteLength)
     return toSafeU64(view.getBigUint64(40, true), 'global.count')
   }

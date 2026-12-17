@@ -112,10 +112,8 @@ pub fn initialize(
 /// # Errors
 ///
 /// Returns [`Error::ZeroRate`] if either rate is zero, [`Error::DefaultPubkey`] if any supplied
-/// role or mint is the default pubkey (or `oracle` is `None` on [`IdlTarget::Deployed`]),
-/// [`Error::UnsupportedInstruction`] if `withdrawer` is `Some` on [`IdlTarget::Deployed`],
-/// [`Error::InvalidStakeToken`] if `stake_token == receipt_token` on [`IdlTarget::Latest`], or
-/// [`Error::ClaimCounterExhausted`] if `nonce == u64::MAX` on [`IdlTarget::Latest`].
+/// role or mint is the default pubkey, [`Error::InvalidStakeToken`] if
+/// `stake_token == receipt_token`, or [`Error::ClaimCounterExhausted`] if `nonce == u64::MAX`.
 pub fn create_pool_with_config(
     signer: &Pubkey,
     params: &CreatePoolParams,
@@ -230,11 +228,11 @@ pub fn set_rates_with_config(
     build_set_rates(signer, pool_id, stake_rate, unstake_rate, false, config)
 }
 
-/// Build an unsigned `set_rates` instruction authorized via trailing `Global` PDA (`IdlTarget::Latest` only).
+/// Build an unsigned `set_rates` instruction authorized via trailing `Global` PDA.
 ///
 /// # Errors
 ///
-/// Returns [`Error::ZeroRate`] if either rate is zero or [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`].
+/// Returns [`Error::ZeroRate`] if either rate is zero.
 pub fn set_rates_as_admin_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -303,7 +301,9 @@ pub fn update_limit_with_config(
     new_limit: u64,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    Ok(build_update_limit(manager, pool_id, new_limit, false, config))
+    Ok(build_update_limit(
+        manager, pool_id, new_limit, false, config,
+    ))
 }
 
 /// Build an unsigned `update_limit` instruction authorized via trailing `Global` PDA.
@@ -344,11 +344,7 @@ pub fn fulfill_sol_with_config(
     reject_default_pubkey(claimer, "claimer")?;
     let accounts = vec![
         meta(*signer, true, true),
-        meta(
-            pool_address_for(&config.program_id, pool_id),
-            false,
-            false,
-        ),
+        meta(pool_address_for(&config.program_id, pool_id), false, false),
         meta(
             claim_address_for(&config.program_id, pool_id, nonce),
             false,
@@ -397,11 +393,7 @@ pub fn fulfill_token_with_config(
     reject_default_pubkey(claimer, "claimer")?;
     let accounts = vec![
         meta(*signer, true, true),
-        meta(
-            pool_address_for(&config.program_id, pool_id),
-            false,
-            false,
-        ),
+        meta(pool_address_for(&config.program_id, pool_id), false, false),
         meta(
             claim_address_for(&config.program_id, pool_id, nonce),
             false,
@@ -545,11 +537,11 @@ pub fn withdraw_sol_with_config(
     build_withdraw_sol(manager, pool_id, amount, destination, false, config)
 }
 
-/// Build an unsigned `withdraw_sol` instruction authorized via trailing `Global` PDA (`IdlTarget::Latest` only).
+/// Build an unsigned `withdraw_sol` instruction authorized via trailing `Global` PDA.
 ///
 /// # Errors
 ///
-/// Returns [`Error::ZeroAmount`], [`Error::DefaultPubkey`], or [`Error::UnsupportedInstruction`].
+/// Returns [`Error::ZeroAmount`] or [`Error::DefaultPubkey`].
 pub fn withdraw_sol_as_admin_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -653,11 +645,11 @@ pub fn withdraw_token_with_config(
     )
 }
 
-/// Build an unsigned `withdraw_token` instruction authorized via trailing `Global` PDA (`IdlTarget::Latest` only).
+/// Build an unsigned `withdraw_token` instruction authorized via trailing `Global` PDA.
 ///
 /// # Errors
 ///
-/// Returns [`Error::ZeroAmount`], [`Error::DefaultPubkey`], [`Error::PoolTypeMismatch`], or [`Error::UnsupportedInstruction`].
+/// Returns [`Error::ZeroAmount`], [`Error::DefaultPubkey`], or [`Error::PoolTypeMismatch`].
 pub fn withdraw_token_as_admin_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -725,7 +717,7 @@ pub fn withdraw_with_config(
     }
 }
 
-/// Build an unsigned withdraw instruction authorized via trailing `Global` PDA (`IdlTarget::Latest` only).
+/// Build an unsigned withdraw instruction authorized via trailing `Global` PDA.
 ///
 /// # Errors
 ///
@@ -771,12 +763,11 @@ pub fn withdraw(
     )
 }
 
-/// Build an unsigned `update_admin` instruction (`IdlTarget::Latest` only).
+/// Build an unsigned `update_admin` instruction with explicit config.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`] or [`Error::DefaultPubkey`]
-/// if `new_admin` is the default pubkey.
+/// Returns [`Error::DefaultPubkey`] if `new_admin` is the default pubkey.
 pub fn update_admin_with_config(
     signer: &Pubkey,
     new_admin: &Pubkey,
@@ -806,12 +797,11 @@ pub fn update_admin(signer: &Pubkey, new_admin: &Pubkey) -> Result<Instruction, 
     update_admin_with_config(signer, new_admin, &ClientConfig::latest())
 }
 
-/// Build an unsigned `update_manager` instruction (`IdlTarget::Latest` only).
+/// Build an unsigned `update_manager` instruction with explicit config.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`] or [`Error::DefaultPubkey`]
-/// if `new_manager` is the default pubkey.
+/// Returns [`Error::DefaultPubkey`] if `new_manager` is the default pubkey.
 pub fn update_manager_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -847,13 +837,13 @@ pub fn update_manager(
     update_manager_with_config(signer, pool_id, new_manager, &ClientConfig::latest())
 }
 
-/// Build an unsigned `update_oracle` instruction (`IdlTarget::Latest` only).
+/// Build an unsigned `update_oracle` instruction with explicit config.
 ///
 /// Pass `None` (or `Some(&system_program_id())`) to remove the pool's oracle.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`].
+/// Currently infallible; returns `Result` for consistency across instruction builders.
 pub fn update_oracle_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -892,13 +882,13 @@ pub fn update_oracle(
     update_oracle_with_config(signer, pool_id, new_oracle, &ClientConfig::latest())
 }
 
-/// Build an unsigned `update_withdrawer` instruction (`IdlTarget::Latest` only).
+/// Build an unsigned `update_withdrawer` instruction with explicit config.
 ///
 /// Pass `None` (or `Some(&system_program_id())`) to remove the pool's withdrawer.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`].
+/// Currently infallible; returns `Result` for consistency across instruction builders.
 pub fn update_withdrawer_with_config(
     signer: &Pubkey,
     pool_id: u64,
@@ -938,11 +928,11 @@ pub fn update_withdrawer(
     update_withdrawer_with_config(signer, pool_id, new_withdrawer, &ClientConfig::latest())
 }
 
-/// Build an unsigned `migrate_pool` instruction (`IdlTarget::Latest` only).
+/// Build an unsigned `migrate_pool` instruction with explicit config.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`].
+/// Currently infallible; returns `Result` for consistency across instruction builders.
 pub fn migrate_pool_with_config(
     signer: &Pubkey,
     pool_id: u64,
