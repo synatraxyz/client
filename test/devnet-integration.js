@@ -6,8 +6,8 @@
  */
 
 import { SynatraClient } from '../SynatraClient.js'
-import { Keypair, PublicKey, Connection } from '@solana/web3.js'
-import { getMint, getAccount, getAssociatedTokenAddressSync } from '@solana/spl-token'
+import { Keypair, Connection } from '@solana/web3.js'
+import { getAccount, getAssociatedTokenAddressSync } from '@solana/spl-token'
 import fs from 'fs'
 
 const DEVNET_RPC = 'https://api.devnet.solana.com'
@@ -34,6 +34,24 @@ function assert(condition, message) {
   }
 }
 
+function assertExactU64(value, label) {
+  const ok =
+    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) ||
+    (typeof value === 'string' && /^\d+$/.test(value))
+  assert(ok, `${label} should be an exact non-negative u64 number or digit string, got ${typeof value}: ${value}`)
+}
+
+async function confirmSignature(connection, signature, commitment = 'confirmed') {
+  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash(commitment)
+  const res = await connection.confirmTransaction(
+    { signature, blockhash, lastValidBlockHeight },
+    commitment
+  )
+  if (res?.value?.err) {
+    throw new Error(`Transaction failed confirmation: ${JSON.stringify(res.value.err)}`)
+  }
+}
+
 async function test(name, fn) {
   try {
     await fn()
@@ -47,15 +65,10 @@ async function test(name, fn) {
 }
 
 async function main() {
-  // Override the hardcoded program address by patching the IDL
-  // The client reads from the IDL, so we construct with the devnet program
-  const client = new SynatraClient(DEVNET_RPC, wallet)
-  // The client hardcodes synatfE5... as program address. We need to override it.
-  // Since the IDL now has the devnet address (G2HTb...), the Program will use that.
-  // But programPublicKey used for PDA derivation still points to synatfE5...
-  // Let's fix that:
-  client.programPublicKey = new PublicKey(PROGRAM_ID)
-  client.globalPublicKey = client._getPda('global')
+  const client = new SynatraClient(DEVNET_RPC, wallet, undefined, 0, false, {
+    programAddress: PROGRAM_ID,
+    idlTarget: process.env.SYNATRA_IDL_TARGET || 'deployed',
+  })
 
   const connection = new Connection(DEVNET_RPC, 'confirmed')
 
@@ -74,8 +87,8 @@ async function main() {
     solPool = await client.getPool(SOL_POOL_ID)
     assert(solPool !== null, 'SOL pool should exist')
     assert(solPool.id === 0, `Expected pool ID 0, got ${solPool.id}`)
-    assert(solPool.stakeRate > 0, 'Stake rate should be positive')
-    assert(solPool.unstakeRate > 0, 'Unstake rate should be positive')
+    assert(BigInt(solPool.stakeRate) > 0n, 'Stake rate should be positive')
+    assert(BigInt(solPool.unstakeRate) > 0n, 'Unstake rate should be positive')
     console.log(`    Pool 0: stakeRate=${solPool.stakeRate}, unstakeRate=${solPool.unstakeRate}, nonce=${solPool.nonce}`)
   })
 
@@ -88,13 +101,13 @@ async function main() {
 
   await test('getCurrentSupply(0) - SOL pool supply', async () => {
     const supply = await client.getCurrentSupply(SOL_POOL_ID)
-    assert(typeof supply === 'number', 'Supply should be a number')
+    assertExactU64(supply, 'SOL pool supply')
     console.log(`    SOL pool receipt supply: ${supply}`)
   })
 
   await test('getCurrentSupply(1) - Token pool supply', async () => {
     const supply = await client.getCurrentSupply(TOKEN_POOL_ID)
-    assert(typeof supply === 'number', 'Supply should be a number')
+    assertExactU64(supply, 'Token pool supply')
     console.log(`    Token pool receipt supply: ${supply}`)
   })
 
@@ -109,7 +122,7 @@ async function main() {
     assert(typeof tx === 'string' && tx.length > 0, 'Should return tx signature')
     console.log(`    tx: ${tx}`)
     // Wait for confirmation to propagate
-    await connection.confirmTransaction(tx, 'confirmed')
+    await confirmSignature(connection, tx, 'confirmed')
 
     // Verify receipt tokens received
     const receiptAta = getAssociatedTokenAddressSync(solPool.receiptToken, wallet.publicKey)
@@ -125,13 +138,13 @@ async function main() {
     solPool = await client.getPool(SOL_POOL_ID)
     const receiptAta = getAssociatedTokenAddressSync(solPool.receiptToken, wallet.publicKey)
     const account = await getAccount(connection, receiptAta)
-    const receiptBalance = Number(account.amount)
+    const receiptBalance = account.amount
     console.log(`    Receipt balance before unstake: ${receiptBalance}`)
 
     const tx = await client.unstake(SOL_POOL_ID, receiptBalance)
     assert(typeof tx === 'string' && tx.length > 0, 'Should return tx signature')
     console.log(`    tx: ${tx}`)
-    await connection.confirmTransaction(tx, 'confirmed')
+    await confirmSignature(connection, tx, 'confirmed')
 
     // Verify receipt tokens burned
     const accountAfter = await getAccount(connection, receiptAta)
@@ -143,11 +156,27 @@ async function main() {
 
   console.log('\nToken Staking:')
 
-  await test('stake(1, amount) - Stake token (expect insufficient balance)', async () => {
-    // Admin doesn't hold the test stake token, so this should fail with balance error
+  await test('stake(1, amount) - Stake token (strictly checks balance vs success)', async () => {
+    const stakeAta = getAssociatedTokenAddressSync(tokenPool.stakeToken, wallet.publicKey)
+    let tokenBalance = 0n
+    try {
+      const tokenAccount = await getAccount(connection, stakeAta)
+      tokenBalance = tokenAccount.amount
+    } catch {
+      tokenBalance = 0n
+    }
+
+    if (tokenBalance >= 1000n) {
+      const tx = await client.stake(TOKEN_POOL_ID, 1000)
+      assert(typeof tx === 'string' && tx.length > 0, 'Should return tx signature')
+      await confirmSignature(connection, tx, 'confirmed')
+      console.log(`    tx: ${tx}`)
+      return
+    }
+
     try {
       await client.stake(TOKEN_POOL_ID, 1000)
-      // If it somehow succeeds, that's fine too
+      assert(false, 'Expected balance error when wallet lacks stake tokens')
     } catch (err) {
       assert(
         err.message.includes('Token account not found') ||
@@ -184,9 +213,9 @@ async function main() {
   })
 
   await test('operations without wallet throws', async () => {
-    const noWalletClient = new SynatraClient(DEVNET_RPC)
-    noWalletClient.programPublicKey = new PublicKey(PROGRAM_ID)
-    noWalletClient.globalPublicKey = noWalletClient._getPda('global')
+    const noWalletClient = new SynatraClient(DEVNET_RPC, null, undefined, 0, false, {
+      programAddress: PROGRAM_ID,
+    })
     try {
       await noWalletClient.stake(0, 1000)
       assert(false, 'Should have thrown')

@@ -6,15 +6,17 @@ yarn-error.log*
 
 # Environment variables
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
 
-# Testing wallets (contains private keys)
+# Testing wallets & keys (never commit private keys)
 devnet-wallet.json
 *.keypair
 *.key
+*.pem
+id.json
+*-keypair.json
+wallet*.json
 
 # IDE files
 .vscode/
@@ -34,8 +36,10 @@ coverage/
 .Trashes
 ehthumbs.db
 Thumbs.db
-# Rust and Python build output
+# Packaging & build output
+*.tgz
 rust/target/
+python/.venv/
 python/**/__pycache__/
 python/*.egg-info/
 python/build/
