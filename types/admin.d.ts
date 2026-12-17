@@ -52,6 +52,7 @@ export {
 export interface GlobalAccount {
   admin: PublicKey;
   count: U64;
+  /** @deprecated Removed from the on-chain Global layout; never decoded from current accounts. */
   allowPublicPoolCreation?: boolean;
   [key: string]: unknown;
 }

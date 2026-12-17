@@ -204,8 +204,8 @@ describe("SynatraClient", () => {
       return { data, owner: TOKEN_PROGRAM_ID, lamports: 1, executable: false };
     }
 
-    function makeRawPool({ id, stakeToken, receiptToken, stakeRate = 105_000, unstakeRate = 104_500, nonce = 7 }) {
-      return {
+    async function makePoolAccountInfo(client, { id, stakeToken, receiptToken, stakeRate = 105_000, unstakeRate = 104_500, nonce = 7 }) {
+      const data = await client.program.coder.accounts.encode('pool', {
         id: new BN(id),
         manager: testKeypair.publicKey,
         oracle: testKeypair.publicKey,
@@ -215,7 +215,9 @@ describe("SynatraClient", () => {
         unstakeRate: new BN(unstakeRate),
         receiptMaxSupply: new BN(10_000_000_000),
         nonce: new BN(nonce),
-      };
+        withdrawer: testKeypair.publicKey,
+      });
+      return { data, owner: client.programPublicKey, lamports: 1, executable: false };
     }
 
     function makeClient() {
@@ -244,15 +246,20 @@ describe("SynatraClient", () => {
 
     test("SOL Pool - fetch pool data & supply (and null when missing)", async () => {
       const client = makeClient();
-      const rawSolPool = makeRawPool({
+      const solPoolPda = client._getPoolPublicKey(SOL_POOL_ID);
+      const solPoolInfo = await makePoolAccountInfo(client, {
         id: SOL_POOL_ID,
         stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
         receiptToken: solReceiptMint,
         stakeRate: 108_500,
       });
+      const solMintInfo = makeMintAccountInfo(555_000_000n);
 
-      client.program.account.pool.fetch = async () => rawSolPool;
-      client.connection.getAccountInfo = async () => makeMintAccountInfo(555_000_000n);
+      client.connection.getAccountInfo = async (key) => {
+        if (key.equals(solPoolPda)) return solPoolInfo;
+        if (key.equals(solReceiptMint)) return solMintInfo;
+        return null;
+      };
 
       const pool = await client.getPool(SOL_POOL_ID);
       expect(pool).not.toBeNull();
@@ -263,24 +270,27 @@ describe("SynatraClient", () => {
       const supply = await client.getCurrentSupply(SOL_POOL_ID);
       expect(supply).toBe(555_000_000);
 
-      client.program.account.pool.fetch = async () => {
-        throw new Error("Account does not exist or has no data");
-      };
+      client.connection.getAccountInfo = async () => null;
       await expect(client.getPool(SOL_POOL_ID)).resolves.toBeNull();
     });
 
     test("USDC Pool - fetch pool data & supply", async () => {
       const client = makeClient();
-      const rawUsdcPool = makeRawPool({
+      const usdcPoolPda = client._getPoolPublicKey(USDC_POOL_ID);
+      const usdcPoolInfo = await makePoolAccountInfo(client, {
         id: USDC_POOL_ID,
         stakeToken: stakeMint,
         receiptToken: usdcReceiptMint,
         stakeRate: 102_000,
         unstakeRate: 101_500,
       });
+      const usdcMintInfo = makeMintAccountInfo(123_456_789n);
 
-      client.program.account.pool.fetch = async () => rawUsdcPool;
-      client.connection.getAccountInfo = async () => makeMintAccountInfo(123_456_789n);
+      client.connection.getAccountInfo = async (key) => {
+        if (key.equals(usdcPoolPda)) return usdcPoolInfo;
+        if (key.equals(usdcReceiptMint)) return usdcMintInfo;
+        return null;
+      };
 
       const pool = await client.getPool(USDC_POOL_ID);
       expect(pool).not.toBeNull();
@@ -296,18 +306,16 @@ describe("SynatraClient", () => {
       const client = makeClient();
 
       // Missing pool fails closed
-      client.program.account.pool.fetch = async () => {
-        throw new Error("Account does not exist");
-      };
+      client.connection.getAccountInfo = async () => null;
       await expect(client.stake(SOL_POOL_ID, 10_000)).rejects.toThrow("Pool not found");
 
       // Insufficient SOL balance fails closed
-      client.program.account.pool.fetch = async () =>
-        makeRawPool({
-          id: SOL_POOL_ID,
-          stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
-          receiptToken: solReceiptMint,
-        });
+      const solPoolInfo = await makePoolAccountInfo(client, {
+        id: SOL_POOL_ID,
+        stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
+        receiptToken: solReceiptMint,
+      });
+      client.connection.getAccountInfo = async () => solPoolInfo;
       client.connection.getBalance = async () => 500;
       await expect(client.stake(SOL_POOL_ID, 10_000)).rejects.toThrow("Insufficient SOL balance");
 
@@ -332,12 +340,12 @@ describe("SynatraClient", () => {
 
     test("USDC Staking - stake() validates token ATA/balance and broadcasts signed tx", async () => {
       const client = makeClient();
-      client.program.account.pool.fetch = async () =>
-        makeRawPool({
-          id: USDC_POOL_ID,
-          stakeToken: stakeMint,
-          receiptToken: usdcReceiptMint,
-        });
+      const usdcPoolInfo = await makePoolAccountInfo(client, {
+        id: USDC_POOL_ID,
+        stakeToken: stakeMint,
+        receiptToken: usdcReceiptMint,
+      });
+      client.connection.getAccountInfo = async () => usdcPoolInfo;
 
       // Missing ATA
       client.connection.getTokenAccountBalance = async () => {
@@ -370,12 +378,12 @@ describe("SynatraClient", () => {
 
     test("SOL Unstaking - unstake() validates receipt balance and broadcasts signed tx", async () => {
       const client = makeClient();
-      client.program.account.pool.fetch = async () =>
-        makeRawPool({
-          id: SOL_POOL_ID,
-          stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
-          receiptToken: solReceiptMint,
-        });
+      const solPoolInfo = await makePoolAccountInfo(client, {
+        id: SOL_POOL_ID,
+        stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
+        receiptToken: solReceiptMint,
+      });
+      client.connection.getAccountInfo = async () => solPoolInfo;
 
       client.connection.getTokenAccountBalance = async () => ({
         value: { amount: "100", decimals: 9 },
@@ -400,12 +408,12 @@ describe("SynatraClient", () => {
 
     test("USDC Unstaking - unstake() validates missing ATA and broadcasts signed tx", async () => {
       const client = makeClient();
-      client.program.account.pool.fetch = async () =>
-        makeRawPool({
-          id: USDC_POOL_ID,
-          stakeToken: stakeMint,
-          receiptToken: usdcReceiptMint,
-        });
+      const usdcPoolInfo = await makePoolAccountInfo(client, {
+        id: USDC_POOL_ID,
+        stakeToken: stakeMint,
+        receiptToken: usdcReceiptMint,
+      });
+      client.connection.getAccountInfo = async () => usdcPoolInfo;
 
       client.connection.getTokenAccountBalance = async () => {
         throw new Error("Account not found");

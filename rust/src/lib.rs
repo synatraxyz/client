@@ -5,8 +5,8 @@
 //! and decodes accounts (`Pool`, `ClaimRecord`, `Global`).
 //!
 //! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders (`initialize`,
-//! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, and `latest`-only
-//! `update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+//! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, `update_admin`,
+//! `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
 //!
 //! Everything comes from the canonical cluster-agnostic IDL pipeline
 //! (`idl/{deployed,deployed-public,latest,latest-public}.json`): discriminators, account order
@@ -100,7 +100,7 @@ impl fmt::Display for IdlTarget {
 pub enum IdlSurface {
     /// Reduced customer-facing public IDL (`stake_sol`, `stake_token`, `unstake`).
     Public,
-    /// Full admin/manager/oracle IDL.
+    /// Full admin/manager/oracle/withdrawer IDL.
     Admin,
 }
 
@@ -698,8 +698,8 @@ pub fn stake_sol(
 /// # Errors
 ///
 /// Returns [`Error::ZeroAmount`] if `amount == 0`, [`Error::DefaultPubkey`] if `stake_mint` or
-/// `receipt_mint` is the default pubkey, or [`Error::PoolTypeMismatch`] if `stake_mint` is
-/// [`NATIVE_SOL_MINT`].
+/// `receipt_mint` is the default pubkey, [`Error::PoolTypeMismatch`] if `stake_mint` is
+/// [`NATIVE_SOL_MINT`], or [`Error::InvalidStakeToken`] if `stake_mint == receipt_mint`.
 pub fn stake_token_with_config(
     user: &Pubkey,
     pool_id: u64,
@@ -715,6 +715,9 @@ pub fn stake_token_with_config(
     reject_default_pubkey(stake_mint, "stake_mint")?;
     reject_native_sol_mint(stake_mint, "stake_mint")?;
     reject_default_pubkey(receipt_mint, "receipt_mint")?;
+    if stake_mint == receipt_mint {
+        return Err(Error::InvalidStakeToken);
+    }
     let fee_payer = payer.copied().unwrap_or(*user);
     let pool = pool_address_for(&config.program_id, pool_id);
     let accounts = vec![
@@ -745,8 +748,8 @@ pub fn stake_token_with_config(
 /// # Errors
 ///
 /// Returns [`Error::ZeroAmount`] if `amount == 0`, [`Error::DefaultPubkey`] if `stake_mint` or
-/// `receipt_mint` is the default pubkey, or [`Error::PoolTypeMismatch`] if `stake_mint` is
-/// [`NATIVE_SOL_MINT`].
+/// `receipt_mint` is the default pubkey, [`Error::PoolTypeMismatch`] if `stake_mint` is
+/// [`NATIVE_SOL_MINT`], or [`Error::InvalidStakeToken`] if `stake_mint == receipt_mint`.
 pub fn stake_token(
     user: &Pubkey,
     pool_id: u64,
@@ -1029,6 +1032,7 @@ pub fn decode_account(name: &str, data: &[u8]) -> Result<BTreeMap<String, Field>
 pub struct Global {
     pub admin: Pubkey,
     pub count: u64,
+    /// Deprecated: removed from the on-chain `Global` layout; always decodes as `false`.
     pub allow_public_pool_creation: bool,
 }
 
@@ -1062,8 +1066,9 @@ pub struct ClaimRecord {
 }
 
 impl Global {
-    /// Decode a [`Global`] account directly from raw Borsh account bytes for a specific
-    /// [`IdlTarget`] without heap allocation.
+    /// Decode a [`Global`] account (`48` bytes: `8`-byte discriminator + `32`-byte `admin` +
+    /// `8`-byte `count`) directly from raw Borsh account bytes for [`IdlTarget::Deployed`] or
+    /// [`IdlTarget::Latest`] without heap allocation.
     ///
     /// # Errors
     ///
@@ -1099,12 +1104,10 @@ impl Pool {
     /// Decode a [`Pool`] account directly from raw Borsh account bytes for a specific
     /// [`IdlTarget`] without heap allocation.
     ///
-    /// - [`IdlTarget::Deployed`]: requires `>= 176` bytes, sets `withdrawer` to the default pubkey,
-    ///   and ignores trailing bytes.
-    /// - [`IdlTarget::Latest`]: accepts `176`-byte legacy pools (`withdrawer` defaults to
-    ///   `11111111111111111111111111111111`) and `>= 208`-byte migrated/new pools (ignoring trailing
-    ///   internal rolling-window bytes), while rejecting truncated `< 176` or partial `177..=207`
-    ///   buffers.
+    /// Both [`IdlTarget::Deployed`] and [`IdlTarget::Latest`] accept `176`-byte legacy pools
+    /// (`withdrawer` defaults to `11111111111111111111111111111111`) and `>= 208`-byte
+    /// migrated/new pools (decoding `withdrawer` and ignoring trailing internal rolling-window
+    /// bytes), while rejecting truncated `< 176` or partial `177..=207` buffers.
     ///
     /// # Errors
     ///
@@ -1146,8 +1149,8 @@ impl Pool {
     }
 
     /// Decode a [`Pool`] account directly from raw Borsh account bytes without heap allocation
-    /// using [`IdlTarget::Latest`] rules (accepts `176`-byte legacy and `>= 208`-byte migrated
-    /// pools, rejects partial `177..=207` buffers).
+    /// (accepts `176`-byte legacy and `>= 208`-byte migrated pools, rejects partial `177..=207`
+    /// buffers).
     ///
     /// # Errors
     ///

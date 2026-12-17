@@ -213,7 +213,7 @@ fn static_builders_match_all_canonical_idl_instructions() {
                         .unwrap()
                 }
                 "initialize" => {
-                    admin::initialize_with_config(&signer, &admin, 0, true, &cfg).unwrap()
+                    admin::initialize_with_config(&signer, &admin, 0, false, &cfg).unwrap()
                 }
                 "create_pool" => admin::create_pool_with_config(
                     &signer,
@@ -306,9 +306,7 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                             map["receipt_max_supply"]
                         );
                         assert_eq!(Field::U64(got.nonce), map["nonce"]);
-                        if target == IdlTarget::Latest {
-                            assert_eq!(Field::Pubkey(got.withdrawer), map["withdrawer"]);
-                        }
+                        assert_eq!(Field::Pubkey(got.withdrawer), map["withdrawer"]);
                     }
                     "ClaimRecord" => {
                         let got = ClaimRecord::decode(payload).unwrap();
@@ -351,7 +349,10 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
             let mut buf = vec![0u8; bad_len];
             let copy_len = bad_len.min(full_pool.len());
             buf[..copy_len].copy_from_slice(&full_pool[..copy_len]);
-            assert!(matches!(Pool::decode_for(&buf, target), Err(Error::TooShort(_))));
+            assert!(matches!(
+                Pool::decode_for(&buf, target),
+                Err(Error::TooShort(_))
+            ));
             assert!(matches!(
                 decode_account_for("Pool", &buf, target, IdlSurface::Public),
                 Err(Error::TooShort(_))
@@ -804,6 +805,20 @@ fn admin_and_public_safety_guards() {
         admin::initialize(&signer, &default, 0, false),
         Err(Error::DefaultPubkey("admin"))
     );
+    assert!(matches!(
+        admin::initialize(&signer, &valid, 0, true),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        admin::initialize_with_config(&signer, &valid, 0, true, &ClientConfig::latest()),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Latest,
+            ..
+        })
+    ));
     let base_pool = CreatePoolParams {
         pool_id: 0,
         manager: valid,
@@ -837,16 +852,14 @@ fn admin_and_public_safety_guards() {
         ),
         Err(Error::DefaultPubkey("oracle"))
     );
-    assert!(
-        admin::create_pool(
-            &signer,
-            &CreatePoolParams {
-                oracle: None,
-                ..base_pool
-            }
-        )
-        .is_ok()
-    );
+    assert!(admin::create_pool(
+        &signer,
+        &CreatePoolParams {
+            oracle: None,
+            ..base_pool
+        }
+    )
+    .is_ok());
     assert_eq!(
         admin::create_pool_with_config(
             &signer,
@@ -963,6 +976,10 @@ fn admin_and_public_safety_guards() {
         Err(Error::ZeroAmount)
     );
     assert_eq!(
+        stake_token(&signer, 0, &valid, &valid, 100),
+        Err(Error::InvalidStakeToken)
+    );
+    assert_eq!(
         unstake(&signer, 0, &default, 0, 100),
         Err(Error::DefaultPubkey("receipt_mint"))
     );
@@ -1028,4 +1045,65 @@ fn error_display_messages_are_accurate() {
     }
     assert_eq!(IdlTarget::Deployed.to_string(), "deployed");
     assert_eq!(IdlTarget::Latest.to_string(), "latest");
+}
+
+#[test]
+fn deployed_idl_equals_latest_and_rustdoc_has_no_stale_latest_only_claims() {
+    let deployed = idl_for(IdlTarget::Deployed, IdlSurface::Admin);
+    let latest = idl_for(IdlTarget::Latest, IdlSurface::Admin);
+    assert_eq!(deployed, latest);
+    assert_eq!(
+        idl_for(IdlTarget::Deployed, IdlSurface::Public),
+        idl_for(IdlTarget::Latest, IdlSurface::Public)
+    );
+
+    let deployed_names: BTreeSet<&str> = deployed["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|ix| ix["name"].as_str())
+        .collect();
+    assert!(!deployed_names.is_empty());
+
+    let rust_sources = [
+        ("rust/src/lib.rs", include_str!("../src/lib.rs")),
+        ("rust/src/admin.rs", include_str!("../src/admin.rs")),
+    ];
+    for (file, src) in rust_sources {
+        let mut doc_block = String::new();
+        let flush_check = |block: &mut String| {
+            if block.is_empty() {
+                return;
+            }
+            let lower = block.to_ascii_lowercase();
+            let mentions_deployed = deployed_names.iter().any(|name| block.contains(name));
+            assert!(
+                !(lower.contains("latest`-only")
+                    || lower.contains("latest-only")
+                    || lower.contains("latest only")),
+                "{file}: stale latest-only rustdoc block:\n{block}"
+            );
+            if mentions_deployed && block.contains("UnsupportedInstruction") {
+                assert!(
+                    !(block.contains("IdlTarget::Deployed") || lower.contains("on `deployed`")),
+                    "{file}: stale UnsupportedInstruction on Deployed rustdoc block:\n{block}"
+                );
+            }
+            block.clear();
+        };
+
+        for line in src.lines() {
+            let trimmed = line.trim_start();
+            if let Some(doc) = trimmed
+                .strip_prefix("///")
+                .or_else(|| trimmed.strip_prefix("//!"))
+            {
+                doc_block.push_str(doc);
+                doc_block.push('\n');
+            } else {
+                flush_check(&mut doc_block);
+            }
+        }
+        flush_check(&mut doc_block);
+    }
 }

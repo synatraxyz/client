@@ -19,13 +19,14 @@ import {
   previewStake,
   previewUnstake,
   resolveIdl,
-  toExactU64,
 } from '../SynatraClient.js'
 import { SynatraApiClient } from '../api.js'
 import {
   TOKEN_PROGRAM_ID,
+  decodePoolAccountBytes,
   fetchSplMint,
   isMissingTokenAccountError,
+  normalizePoolAccount,
   parsePositiveU64,
   parseSplMintAccount,
 } from '../src/core.js'
@@ -602,7 +603,7 @@ export const READ_TOOL_DEFINITIONS = [
   {
     name: 'get_pool_config',
     description:
-      'Read on-chain pool configuration (PDAs, manager, oracle, stake/receipt mints, supply cap, nonce, programAddress, idlTarget). Read-only.',
+      'Read on-chain pool configuration (PDAs, manager, oracle, withdrawer, stake/receipt mints, supply cap, nonce, programAddress, idlTarget). Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -984,6 +985,7 @@ export function createSynatraMcpRuntime(options = {}) {
       poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
       manager: pubkeyString(pool.manager),
       oracle: pubkeyString(pool.oracle),
+      withdrawer: pubkeyString(pool.withdrawer),
       stakeToken: pubkeyString(pool.stakeToken),
       receiptToken: pubkeyString(pool.receiptToken),
       isNativeSol: pubkeyString(pool.stakeToken) === SOLANA_TOKEN_ADDRESS,
@@ -1032,15 +1034,12 @@ export function createSynatraMcpRuntime(options = {}) {
           out.set(poolId, null)
           continue
         }
-        const raw = client.program.coder.accounts.decode('pool', info.data)
-        const normalized = {
-          ...raw,
-          id: toExactU64(raw.id),
-          stakeRate: toExactU64(raw.stakeRate),
-          unstakeRate: toExactU64(raw.unstakeRate),
-          receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
-          nonce: toExactU64(raw.nonce),
-        }
+        const raw = decodePoolAccountBytes(
+          client.program.coder.accounts,
+          resolvedIdlTarget,
+          info.data
+        )
+        const normalized = normalizePoolAccount(raw, resolvedIdlTarget)
         setCacheValue(`pool:${poolId}`, normalized)
         out.set(poolId, normalized)
       }
@@ -1577,6 +1576,7 @@ export function createSynatraMcpRuntime(options = {}) {
             receiptToken: pubkeyString(pool.receiptToken),
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),
@@ -1668,6 +1668,7 @@ export function createSynatraMcpRuntime(options = {}) {
             receiptToken: pubkeyString(pool.receiptToken),
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),

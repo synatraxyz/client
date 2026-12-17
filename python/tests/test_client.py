@@ -685,6 +685,127 @@ class AccountAndMathTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unsupported IDL type'):
                 sc.decode_account('CompositeAccount', payload)
 
+    def test_shared_negative_validation_matrix_and_u64_max_create_pool(self):
+        matrix = json.loads((ROOT / 'test' / 'negative_vectors.json').read_text(encoding='utf-8'))
+        signer = matrix['actors']['signer']
+
+        for target in ('deployed', 'latest'):
+            for item in matrix['rejects']:
+                name = item['instruction']
+                p = item['params']
+                with self.subTest(target=target, case=item['id']):
+                    with self.assertRaises(ValueError):
+                        if name == 'stake_sol':
+                            sc.stake_sol_instruction(
+                                signer, int(p['pool_id']), p['receipt_mint'], int(p['amount']), idl_target=target
+                            )
+                        elif name == 'stake_token':
+                            sc.stake_token_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                p['stake_mint'],
+                                p['receipt_mint'],
+                                int(p['amount']),
+                                idl_target=target,
+                            )
+                        elif name == 'unstake':
+                            sc.unstake_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                p['receipt_mint'],
+                                int(p['nonce']),
+                                int(p['receipt_amount']),
+                                idl_target=target,
+                            )
+                        elif name == 'initialize':
+                            sc_admin.initialize_instruction(
+                                signer,
+                                p['admin'],
+                                int(p['count']),
+                                p['allow_public_pool_creation'],
+                                idl_target=target,
+                            )
+                        elif name == 'create_pool':
+                            sc_admin.create_pool_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                p['manager'],
+                                p['oracle'],
+                                p['stake_token'],
+                                p['receipt_token'],
+                                int(p['stake_rate']),
+                                int(p['unstake_rate']),
+                                int(p['receipt_max_supply']),
+                                int(p['nonce']),
+                                withdrawer=p['withdrawer'],
+                                idl_target=target,
+                            )
+                        elif name == 'set_rates':
+                            sc_admin.set_rates_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                int(p['stake_rate']),
+                                int(p['unstake_rate']),
+                                idl_target=target,
+                            )
+                        elif name == 'fulfill_sol':
+                            sc_admin.fulfill_sol_instruction(
+                                signer, int(p['pool_id']), int(p['nonce']), p['claimer'], idl_target=target
+                            )
+                        elif name == 'fulfill_token':
+                            sc_admin.fulfill_token_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                int(p['nonce']),
+                                p['stake_token'],
+                                p['claimer'],
+                                idl_target=target,
+                            )
+                        elif name == 'withdraw_sol':
+                            sc_admin.withdraw_sol_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                int(p['amount']),
+                                p['destination'],
+                                idl_target=target,
+                            )
+                        elif name == 'withdraw_token':
+                            sc_admin.withdraw_token_instruction(
+                                signer,
+                                int(p['pool_id']),
+                                int(p['amount']),
+                                p['token_mint'],
+                                p['destination'],
+                                idl_target=target,
+                            )
+                        elif name == 'update_admin':
+                            sc_admin.update_admin_instruction(signer, p['new_admin'], idl_target=target)
+                        elif name == 'update_manager':
+                            sc_admin.update_manager_instruction(
+                                signer, int(p['pool_id']), p['new_manager'], idl_target=target
+                            )
+                        else:
+                            self.fail(f'unhandled negative matrix instruction {name}')
+
+            for item in matrix['accepts']:
+                self.assertEqual(item['instruction'], 'create_pool')
+                p = item['params']
+                ix = sc_admin.create_pool_instruction(
+                    signer,
+                    int(p['pool_id']),
+                    p['manager'],
+                    p['oracle'],
+                    p['stake_token'],
+                    p['receipt_token'],
+                    int(p['stake_rate']),
+                    int(p['unstake_rate']),
+                    int(p['receipt_max_supply']),
+                    int(p['nonce']),
+                    withdrawer=p['withdrawer'],
+                    idl_target=target,
+                )
+                self.assertEqual(str(ix.accounts[2].pubkey), item['expectedPoolPda'])
+
 
 if __name__ == '__main__':
     unittest.main()

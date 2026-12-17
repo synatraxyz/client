@@ -128,7 +128,7 @@ async function checkConsumer(
   const bytes = new Uint8Array(0);
   const allowPublic: boolean | undefined = admin.decodeGlobalAccount(bytes).allowPublicPoolCreation;
   const decodedPool: PoolAccount = admin.decodePoolAccount(bytes);
-  const withdrawer: PublicKey | undefined = decodedPool.withdrawer;
+  const withdrawer: PublicKey = decodedPool.withdrawer;
   const claimAmount: U64 = admin.decodeClaimRecordAccount(bytes).receiptAmount;
   void [allowPublic, withdrawer, claimAmount];
   // @ts-expect-error Raw account bytes are required, not encoded text.

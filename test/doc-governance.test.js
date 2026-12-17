@@ -185,4 +185,89 @@ describe('Doc governance & repo invariants', () => {
     expect(readUtf8('SynatraClient.js')).not.toContain('@coral-xyz/anchor')
     expect(readUtf8('api.js')).not.toContain('@coral-xyz/anchor')
   })
+
+  test('no non-test JS outside decodePoolAccountBytes calls account.pool.fetch or coder.accounts.decode("pool") (#83)', () => {
+    const jsFiles = walkFiles(ROOT, { stopAtSubmodules: true }).filter(
+      (rel) =>
+        /\.(?:[cm]?js)$/.test(rel) &&
+        !rel.startsWith('test/') &&
+        !rel.startsWith('python/') &&
+        !rel.startsWith('rust/')
+    )
+    expect(jsFiles.length).toBeGreaterThan(0)
+
+    const forbiddenRe =
+      /account\.pool\??\.fetch\s*\(|coder(?:\??\.accounts)?\??\.decode\s*\(\s*['"]pool['"]/
+    const hits = []
+    for (const rel of jsFiles) {
+      let src = readUtf8(rel)
+      if (rel === 'src/core.js') {
+        // Strip the body of decodePoolAccountBytes so only outside code is scanned.
+        const stripped = src.replace(
+          /export function decodePoolAccountBytes\b[\s\S]*?\n\}/,
+          'export function decodePoolAccountBytes() {}'
+        )
+        expect(stripped).not.toBe(src)
+        src = stripped
+      }
+      if (forbiddenRe.test(src)) {
+        hits.push(rel)
+      }
+    }
+    expect(hits).toEqual([])
+  })
+
+  test('idl/deployed.json equals idl/latest.json and rust/src/ rustdoc has no stale latest-only or Deployed UnsupportedInstruction claims (#86)', () => {
+    const deployedIdl = JSON.parse(readUtf8('idl/deployed.json'))
+    const latestIdl = JSON.parse(readUtf8('idl/latest.json'))
+    expect(deployedIdl).toEqual(latestIdl)
+
+    const deployedPublicIdl = JSON.parse(readUtf8('idl/deployed-public.json'))
+    const latestPublicIdl = JSON.parse(readUtf8('idl/latest-public.json'))
+    expect(deployedPublicIdl).toEqual(latestPublicIdl)
+
+    const deployedInstructions = new Set(
+      (deployedIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
+    )
+    expect(deployedInstructions.size).toBeGreaterThan(0)
+
+    const rustFiles = walkFiles(path.join(ROOT, 'rust', 'src')).filter((rel) => rel.endsWith('.rs'))
+    expect(rustFiles.length).toBeGreaterThan(0)
+
+    const latestOnlyRe = /\blatest`?\s*[-\s]\s*only\b|\bIdlTarget::Latest\b[^\n]*\bonly\b/i
+    const offending = []
+
+    for (const rel of rustFiles) {
+      const lines = readUtf8(rel).split(/\r?\n/)
+      let block = []
+      const flush = () => {
+        if (block.length === 0) return
+        const text = block.join('\n')
+        const mentionsDeployedIx = [...deployedInstructions].some((name) => text.includes(name))
+        if (latestOnlyRe.test(text)) {
+          offending.push(`${rel}: latest-only rustdoc claim (${text.trim().slice(0, 120)})`)
+        }
+        if (
+          mentionsDeployedIx &&
+          text.includes('UnsupportedInstruction') &&
+          (/IdlTarget::Deployed/.test(text) || /\bon\s+`?deployed`?\b/i.test(text))
+        ) {
+          offending.push(
+            `${rel}: stale UnsupportedInstruction on Deployed claim (${text.trim().slice(0, 120)})`
+          )
+        }
+        block = []
+      }
+      for (const line of lines) {
+        const trimmed = line.trimStart()
+        if (trimmed.startsWith('///') || trimmed.startsWith('//!')) {
+          block.push(trimmed.slice(3))
+        } else {
+          flush()
+        }
+      }
+      flush()
+    }
+    expect(offending).toEqual([])
+  })
 })

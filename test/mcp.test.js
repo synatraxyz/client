@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { PassThrough } from 'node:stream'
 import {
   Keypair,
@@ -18,7 +19,11 @@ import {
   getClaimRecordPda,
   getPoolPda,
 } from '../SynatraClient.js'
-import { TOKEN_PROGRAM_ID } from '../src/core.js'
+import {
+  TOKEN_PROGRAM_ID,
+  decodePoolAccountBytes,
+  normalizePoolAccount,
+} from '../src/core.js'
 import {
   McpToolError,
   createSynatraMcpRuntime,
@@ -51,6 +56,7 @@ function makeFixtures({
   const wallet = Keypair.generate().publicKey
   const manager = Keypair.generate().publicKey
   const oracle = Keypair.generate().publicKey
+  const withdrawer = Keypair.generate().publicKey
   const fakeBlockhash = '11111111111111111111111111111111'
 
   const client = new SynatraClient('http://127.0.0.1:8899', null, 'https://api.example.test', 0, false, {
@@ -65,6 +71,7 @@ function makeFixtures({
       id: meta.id,
       manager,
       oracle,
+      withdrawer,
       stakeToken: new PublicKey(meta.stakeToken),
       receiptToken: new PublicKey(meta.receiptToken),
       stakeRate: meta.stakeRate,
@@ -100,7 +107,7 @@ function makeFixtures({
     nowFn,
   })
 
-  return { runtime, client, wallet, getPoolReads: () => poolReads }
+  return { runtime, client, wallet, manager, oracle, withdrawer, getPoolReads: () => poolReads }
 }
 
 describe('Synatra MCP server (read-only + opt-in unsigned build)', () => {
@@ -328,6 +335,7 @@ describe('Synatra MCP hardening (#41)', () => {
       id: poolId,
       manager: Keypair.generate().publicKey,
       oracle: Keypair.generate().publicKey,
+      withdrawer: Keypair.generate().publicKey,
       stakeToken: new PublicKey(SOLANA_TOKEN_ADDRESS),
       receiptToken: Keypair.generate().publicKey,
       stakeRate: 100_000,
@@ -380,6 +388,7 @@ describe('Synatra MCP hardening (#41)', () => {
     const wallet = Keypair.generate().publicKey
     const manager = Keypair.generate().publicKey
     const oracle = Keypair.generate().publicKey
+    const withdrawer = Keypair.generate().publicKey
     const stakeToken = Keypair.generate().publicKey
     const receiptToken = Keypair.generate().publicKey
     const poolAddress = getPoolPda(SYNATRA_PROGRAM_ADDRESS, 1).toBase58()
@@ -411,6 +420,7 @@ describe('Synatra MCP hardening (#41)', () => {
             id: 1,
             manager,
             oracle,
+            withdrawer,
             stakeToken,
             receiptToken,
             stakeRate: 200_000,
@@ -464,6 +474,7 @@ describe('Synatra MCP hardening (#41)', () => {
     expect(stakeRes.receiptToken).toBe(receiptToken.toBase58())
     expect(stakeRes.manager).toBe(manager.toBase58())
     expect(stakeRes.oracle).toBe(oracle.toBase58())
+    expect(stakeRes.withdrawer).toBe(withdrawer.toBase58())
 
     const unstakeRes = await runtime.callTool('build_unstake_tx', {
       pool: 'yUSD',
@@ -476,6 +487,7 @@ describe('Synatra MCP hardening (#41)', () => {
     expect(unstakeRes.receiptToken).toBe(receiptToken.toBase58())
     expect(unstakeRes.manager).toBe(manager.toBase58())
     expect(unstakeRes.oracle).toBe(oracle.toBase58())
+    expect(unstakeRes.withdrawer).toBe(withdrawer.toBase58())
     expect(typeof unstakeRes.nonceWarning).toBe('string')
     expect(unstakeRes.nonceWarning).toMatch(/nonce/i)
 
@@ -874,6 +886,7 @@ describe('Synatra MCP hardening (#41)', () => {
         id: poolId,
         manager: Keypair.generate().publicKey,
         oracle: Keypair.generate().publicKey,
+        withdrawer: Keypair.generate().publicKey,
         stakeToken: poolId === 0 ? new PublicKey(SOLANA_TOKEN_ADDRESS) : mintA,
         receiptToken: poolId === 0 ? mintA : mintB,
         stakeRate: 100_000,
@@ -1171,5 +1184,143 @@ describe('Synatra MCP hardening (#41)', () => {
         },
       },
     ])
+  })
+
+  test('get_user_position batch pool decoder routes through decodePoolAccountBytes for 176/177/207/336-byte buffers (#83)', async () => {
+    const vectors = JSON.parse(
+      readFileSync(new URL('./vectors.json', import.meta.url), 'utf8')
+    )
+    const fullPool208 = Buffer.from(
+      vectors.accounts.find((a) => a.name === 'Pool').data,
+      'base64'
+    )
+    expect(fullPool208.length).toBe(208)
+
+    const buf176 = new Uint8Array(fullPool208.subarray(0, 176))
+    const buf177 = new Uint8Array(fullPool208.subarray(0, 177))
+    const buf207 = new Uint8Array(fullPool208.subarray(0, 207))
+    const buf336 = new Uint8Array(336).fill(0xa5)
+    buf336.set(fullPool208, 0)
+
+    const wallet = Keypair.generate().publicKey
+    const pool1Pda = getPoolPda(SYNATRA_PROGRAM_ADDRESS, 1)
+
+    for (const buf of [buf176, buf336]) {
+      const client = new SynatraClient('http://127.0.0.1:8899', null, null, 0, false)
+      client.program.account.pool.fetch = async () => {
+        throw new Error('get_user_position batch decoder must not call program.account.pool.fetch')
+      }
+      const expected = normalizePoolAccount(
+        decodePoolAccountBytes(client.program.coder.accounts, client.idlTarget, buf),
+        client.idlTarget
+      )
+      const receiptMint = expected.receiptToken
+      const receiptAta = getAta(wallet, receiptMint)
+
+      client.connection = {
+        getMultipleAccountsInfo: async (keys) =>
+          keys.map((k) => {
+            if (k.equals(pool1Pda)) {
+              return { data: buf, owner: client.programPublicKey, lamports: 1, executable: false }
+            }
+            if (k.equals(receiptAta)) return makeSplTokenAccountInfo(receiptMint, wallet, 250_000n)
+            if (k.equals(receiptMint)) return makeSplMintAccountInfo(6, 1_000_000n)
+            return null
+          }),
+      }
+
+      const runtime = createSynatraMcpRuntime({
+        client,
+        apiClient: {
+          getPools: async () => [{ id: 1, symbol: 'yUSD' }],
+          getUserClaims: async () => [],
+        },
+      })
+      const pos = await runtime.callTool('get_user_position', { wallet: wallet.toBase58() })
+      expect(pos.positions).toHaveLength(1)
+      expect(pos.positions[0].receiptToken).toBe(receiptMint.toBase58())
+      expect(pos.positions[0].unstakeRate).toBe(expected.unstakeRate)
+      expect(pos.positions[0].balance).toBe('250000')
+    }
+
+    for (const badBuf of [buf177, buf207]) {
+      const client = new SynatraClient('http://127.0.0.1:8899', null, null, 0, false)
+      client.program.account.pool.fetch = async () => {
+        throw new Error('get_user_position batch decoder must not call program.account.pool.fetch')
+      }
+      client.connection = {
+        getMultipleAccountsInfo: async (keys) =>
+          keys.map((k) =>
+            k.equals(pool1Pda)
+              ? { data: badBuf, owner: client.programPublicKey, lamports: 1, executable: false }
+              : null
+          ),
+      }
+
+      const runtime = createSynatraMcpRuntime({
+        client,
+        apiClient: {
+          getPools: async () => [{ id: 1, symbol: 'yUSD' }],
+          getUserClaims: async () => [],
+        },
+      })
+      await expect(
+        runtime.callTool('get_user_position', { wallet: wallet.toBase58() })
+      ).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' })
+    }
+  })
+
+  test('every IDL Pool pubkey role field appears in MCP outputs and is required in PoolAccount types (#84)', async () => {
+    const deployedPublicIdl = JSON.parse(
+      readFileSync(new URL('../idl/deployed-public.json', import.meta.url), 'utf8')
+    )
+    const poolType = deployedPublicIdl.types.find((t) => t.name === 'Pool')
+    const mintFields = new Set(['stake_token', 'receipt_token'])
+    const roleFields = poolType.type.fields
+      .filter((f) => f.type === 'pubkey' && !mintFields.has(f.name))
+      .map((f) => f.name)
+    expect(roleFields).toEqual(['manager', 'oracle', 'withdrawer'])
+
+    const { runtime, wallet, manager, oracle, withdrawer } = makeFixtures({ enableBuild: true })
+    const expectedRoles = {
+      manager: manager.toBase58(),
+      oracle: oracle.toBase58(),
+      withdrawer: withdrawer.toBase58(),
+    }
+
+    const cfgTool = runtime.listTools().find((t) => t.name === 'get_pool_config')
+    for (const role of roleFields) {
+      expect(cfgTool.description).toContain(role)
+    }
+
+    const poolOut = await runtime.callTool('get_pool', { pool: 0 })
+    const cfgOut = await runtime.callTool('get_pool_config', { pool: 0 })
+    const stakeOut = await runtime.callTool('build_stake_tx', {
+      pool: 0,
+      wallet: wallet.toBase58(),
+      amount: '1000000',
+      simulate: false,
+    })
+    const unstakeOut = await runtime.callTool('build_unstake_tx', {
+      pool: 0,
+      wallet: wallet.toBase58(),
+      receiptAmount: '1000000',
+      simulate: false,
+    })
+
+    for (const out of [poolOut, cfgOut, stakeOut, unstakeOut]) {
+      for (const role of roleFields) {
+        expect(out[role]).toBe(expectedRoles[role])
+      }
+    }
+
+    const indexDts = readFileSync(new URL('../types/index.d.ts', import.meta.url), 'utf8')
+    const poolInterfaceMatch = indexDts.match(/export interface PoolAccount \{([\s\S]*?)\n\}/)
+    expect(poolInterfaceMatch).not.toBeNull()
+    const poolInterfaceBody = poolInterfaceMatch[1]
+    for (const role of roleFields) {
+      expect(poolInterfaceBody).toMatch(new RegExp(`^\\s*${role}:\\s*PublicKey;$`, 'm'))
+      expect(poolInterfaceBody).not.toMatch(new RegExp(`^\\s*${role}\\?:`, 'm'))
+    }
   })
 })

@@ -82,7 +82,7 @@ export interface PoolAccount {
   unstakeRate: U64;
   receiptMaxSupply: U64;
   nonce: U64;
-  withdrawer?: PublicKey;
+  withdrawer: PublicKey;
 }
 
 export interface ClaimRecordAccount {

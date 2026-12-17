@@ -696,19 +696,13 @@ export class SynatraCore {
   async getPool(poolId) {
     this._validatePoolId(poolId)
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    try {
-      const raw = await this.program.account.pool.fetch(poolPublicKey)
-      if (!raw) return null
-      return normalizePoolAccount(raw, this.idlTarget)
-    } catch (err) {
-      if (isMissingAccountError(err)) {
-        if (this.enableLogging) {
-          console.error('pool not found:', err)
-        }
-        return null
-      }
-      throw err
+    const info = await this.connection.getAccountInfo(poolPublicKey)
+    if (!info) return null
+    if (!info.owner || !info.owner.equals(this.programPublicKey)) {
+      throw new Error('Invalid Pool account owner')
     }
+    const raw = decodePoolAccountBytes(this.program.coder.accounts, this.idlTarget, info.data)
+    return normalizePoolAccount(raw, this.idlTarget)
   }
 
   /**
@@ -790,7 +784,7 @@ export class SynatraCore {
         throw new Error('Invalid Global account discriminator')
       }
     }
-    // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count + 1-byte bool.
+    // Global layout: 8-byte discriminator + 32-byte admin pubkey + 8-byte u64 count (48 bytes).
     const view = new DataView(info.data.buffer, info.data.byteOffset, info.data.byteLength)
     return toSafeU64(view.getBigUint64(40, true), 'global.count')
   }
@@ -835,6 +829,22 @@ export class SynatraCore {
       receiptToken = asPublicKey(rawReceipt, 'receiptToken')
     } else if (requireReceiptToken) {
       throw new Error('Missing receiptToken')
+    }
+
+    if (requireStakeToken && stakeToken && stakeToken.equals(PublicKey.default)) {
+      throw new Error('stakeToken cannot be the default public key')
+    }
+    if (requireReceiptToken && receiptToken && receiptToken.equals(PublicKey.default)) {
+      throw new Error('receiptToken cannot be the default public key')
+    }
+    if (
+      requireStakeToken &&
+      requireReceiptToken &&
+      stakeToken &&
+      receiptToken &&
+      stakeToken.equals(receiptToken)
+    ) {
+      throw new Error('stakeToken cannot equal receiptToken')
     }
 
     return {
