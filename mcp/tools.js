@@ -19,13 +19,14 @@ import {
   previewStake,
   previewUnstake,
   resolveIdl,
-  toExactU64,
 } from '../SynatraClient.js'
 import { SynatraApiClient } from '../api.js'
 import {
   TOKEN_PROGRAM_ID,
+  decodePoolAccountBytes,
   fetchSplMint,
   isMissingTokenAccountError,
+  normalizePoolAccount,
   parsePositiveU64,
   parseSplMintAccount,
 } from '../src/core.js'
@@ -1032,15 +1033,12 @@ export function createSynatraMcpRuntime(options = {}) {
           out.set(poolId, null)
           continue
         }
-        const raw = client.program.coder.accounts.decode('pool', info.data)
-        const normalized = {
-          ...raw,
-          id: toExactU64(raw.id),
-          stakeRate: toExactU64(raw.stakeRate),
-          unstakeRate: toExactU64(raw.unstakeRate),
-          receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
-          nonce: toExactU64(raw.nonce),
-        }
+        const raw = decodePoolAccountBytes(
+          client.program.coder.accounts,
+          resolvedIdlTarget,
+          info.data
+        )
+        const normalized = normalizePoolAccount(raw, resolvedIdlTarget)
         setCacheValue(`pool:${poolId}`, normalized)
         out.set(poolId, normalized)
       }

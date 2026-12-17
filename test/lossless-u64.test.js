@@ -31,6 +31,26 @@ function makeMintAccountInfo(supply) {
   return { data, owner: TOKEN_PROGRAM_ID, lamports: 1, executable: false }
 }
 
+async function makePoolAccountInfo(client, values, stakeToken, receiptToken) {
+  return {
+    data: await client.program.coder.accounts.encode('pool', {
+      id: new BN(values.id),
+      manager: PublicKey.default,
+      oracle: PublicKey.default,
+      stakeToken,
+      receiptToken,
+      stakeRate: new BN(values.stakeRate),
+      unstakeRate: new BN(values.unstakeRate),
+      receiptMaxSupply: new BN(values.receiptMaxSupply),
+      nonce: new BN(values.nonce),
+      withdrawer: values.withdrawer ?? PublicKey.default,
+    }),
+    owner: client.programPublicKey,
+    lamports: 1,
+    executable: false,
+  }
+}
+
 const ALLOWED_CONVERSION_FUNCS = {
   'src/core.js': [/^export function toExactU64\b/],
   'mcp/tools.js': [/^function parseStrictPoolId\b/, /^export function decodeIdlProgramError\b/],
@@ -104,17 +124,19 @@ describe('Lossless u64 reads', () => {
     const stakeToken = Keypair.generate().publicKey
     const receiptToken = Keypair.generate().publicKey
 
-    client.program.account.pool.fetch = async () => ({
-      id: new BN(LARGE_U64_STR),
-      manager: PublicKey.default,
-      oracle: PublicKey.default,
+    const largePoolInfo = await makePoolAccountInfo(
+      client,
+      {
+        id: LARGE_U64_STR,
+        stakeRate: LARGE_U64_STR,
+        unstakeRate: LARGE_U64_STR,
+        receiptMaxSupply: LARGE_U64_STR,
+        nonce: LARGE_U64_STR,
+      },
       stakeToken,
-      receiptToken,
-      stakeRate: new BN(LARGE_U64_STR),
-      unstakeRate: new BN(LARGE_U64_STR),
-      receiptMaxSupply: new BN(LARGE_U64_STR),
-      nonce: new BN(LARGE_U64_STR),
-    })
+      receiptToken
+    )
+    client.connection.getAccountInfo = async () => largePoolInfo
 
     const large = await client.getPool(0)
     expect(large.id).toBe(LARGE_U64_STR)
@@ -123,17 +145,19 @@ describe('Lossless u64 reads', () => {
     expect(large.receiptMaxSupply).toBe(LARGE_U64_STR)
     expect(large.nonce).toBe(LARGE_U64_STR)
 
-    client.program.account.pool.fetch = async () => ({
-      id: new BN(2),
-      manager: PublicKey.default,
-      oracle: PublicKey.default,
+    const smallPoolInfo = await makePoolAccountInfo(
+      client,
+      {
+        id: 2,
+        stakeRate: 105_000,
+        unstakeRate: 104_500,
+        receiptMaxSupply: 5_000_000,
+        nonce: 9,
+      },
       stakeToken,
-      receiptToken,
-      stakeRate: new BN(105_000),
-      unstakeRate: new BN(104_500),
-      receiptMaxSupply: new BN(5_000_000),
-      nonce: new BN(9),
-    })
+      receiptToken
+    )
+    client.connection.getAccountInfo = async () => smallPoolInfo
 
     const small = await client.getPool(2)
     expect(small.id).toBe(2)
@@ -289,17 +313,19 @@ describe('Lossless u64 reads', () => {
     const stakeToken = Keypair.generate().publicKey
     const receiptToken = Keypair.generate().publicKey
 
-    admin.program.account.pool.fetch = async () => ({
-      id: new BN(1),
-      manager: PublicKey.default,
-      oracle: PublicKey.default,
+    const poolInfo = await makePoolAccountInfo(
+      admin,
+      {
+        id: 1,
+        stakeRate: 100_000,
+        unstakeRate: 100_000,
+        receiptMaxSupply: 1_000_000,
+        nonce: 0,
+      },
       stakeToken,
-      receiptToken,
-      stakeRate: new BN(100_000),
-      unstakeRate: new BN(100_000),
-      receiptMaxSupply: new BN(1_000_000),
-      nonce: new BN(0),
-    })
+      receiptToken
+    )
+    admin.connection.getAccountInfo = async () => poolInfo
 
     admin.connection.getTokenAccountBalance = async () => ({
       value: { amount: LARGE_U64_STR, decimals: 9 },
@@ -342,19 +368,26 @@ describe('Lossless u64 reads', () => {
     const client = new SynatraClient(RPC_URL, null, '')
     const stakeToken = Keypair.generate().publicKey
     const receiptToken = Keypair.generate().publicKey
-
-    client.program.account.pool.fetch = async () => ({
-      id: new BN(0),
-      manager: PublicKey.default,
-      oracle: PublicKey.default,
+    const pool0Pda = client._getPoolPublicKey(0)
+    const poolInfo = await makePoolAccountInfo(
+      client,
+      {
+        id: 0,
+        stakeRate: LARGE_U64_STR,
+        unstakeRate: LARGE_U64_STR,
+        receiptMaxSupply: LARGE_U64_STR,
+        nonce: LARGE_U64_STR,
+      },
       stakeToken,
-      receiptToken,
-      stakeRate: new BN(LARGE_U64_STR),
-      unstakeRate: new BN(LARGE_U64_STR),
-      receiptMaxSupply: new BN(LARGE_U64_STR),
-      nonce: new BN(LARGE_U64_STR),
-    })
-    client.connection.getAccountInfo = async () => makeMintAccountInfo(LARGE_U64_BIGINT - 1n)
+      receiptToken
+    )
+    const mintInfo = makeMintAccountInfo(LARGE_U64_BIGINT - 1n)
+
+    client.connection.getAccountInfo = async (key) => {
+      if (key.equals(pool0Pda)) return poolInfo
+      if (key.equals(receiptToken)) return mintInfo
+      return null
+    }
 
     const runtime = createSynatraMcpRuntime({
       client,

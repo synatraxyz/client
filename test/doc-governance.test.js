@@ -185,4 +185,35 @@ describe('Doc governance & repo invariants', () => {
     expect(readUtf8('SynatraClient.js')).not.toContain('@coral-xyz/anchor')
     expect(readUtf8('api.js')).not.toContain('@coral-xyz/anchor')
   })
+
+  test('no non-test JS outside decodePoolAccountBytes calls account.pool.fetch or coder.accounts.decode("pool") (#83)', () => {
+    const jsFiles = walkFiles(ROOT, { stopAtSubmodules: true }).filter(
+      (rel) =>
+        /\.(?:[cm]?js)$/.test(rel) &&
+        !rel.startsWith('test/') &&
+        !rel.startsWith('python/') &&
+        !rel.startsWith('rust/')
+    )
+    expect(jsFiles.length).toBeGreaterThan(0)
+
+    const forbiddenRe =
+      /account\.pool\??\.fetch\s*\(|coder(?:\??\.accounts)?\??\.decode\s*\(\s*['"]pool['"]/
+    const hits = []
+    for (const rel of jsFiles) {
+      let src = readUtf8(rel)
+      if (rel === 'src/core.js') {
+        // Strip the body of decodePoolAccountBytes so only outside code is scanned.
+        const stripped = src.replace(
+          /export function decodePoolAccountBytes\b[\s\S]*?\n\}/,
+          'export function decodePoolAccountBytes() {}'
+        )
+        expect(stripped).not.toBe(src)
+        src = stripped
+      }
+      if (forbiddenRe.test(src)) {
+        hits.push(rel)
+      }
+    }
+    expect(hits).toEqual([])
+  })
 })

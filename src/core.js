@@ -696,19 +696,13 @@ export class SynatraCore {
   async getPool(poolId) {
     this._validatePoolId(poolId)
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    try {
-      const raw = await this.program.account.pool.fetch(poolPublicKey)
-      if (!raw) return null
-      return normalizePoolAccount(raw, this.idlTarget)
-    } catch (err) {
-      if (isMissingAccountError(err)) {
-        if (this.enableLogging) {
-          console.error('pool not found:', err)
-        }
-        return null
-      }
-      throw err
+    const info = await this.connection.getAccountInfo(poolPublicKey)
+    if (!info) return null
+    if (!info.owner || !info.owner.equals(this.programPublicKey)) {
+      throw new Error('Invalid Pool account owner')
     }
+    const raw = decodePoolAccountBytes(this.program.coder.accounts, this.idlTarget, info.data)
+    return normalizePoolAccount(raw, this.idlTarget)
   }
 
   /**

@@ -19,7 +19,9 @@ import {
   TOKEN_PROGRAM_ID as CORE_TOKEN_PROGRAM_ID,
   U64_MAX,
   asPublicKey,
+  decodePoolAccountBytes,
   fetchSplMint,
+  normalizePoolAccount,
   parseSplMintAccount,
 } from '../src/core.js'
 import { JUPITER_V6_ALLOWED_PROGRAMS as ADMIN_JUPITER_V6_ALLOWED_PROGRAMS, SynatraAdminClient } from '../admin.js'
@@ -954,7 +956,7 @@ describe('Public vs Admin Surface Separation', () => {
     expect(await raceClient.stake(0, 1000)).toBe('sig-race-ok')
     expect(signedWith).toEqual(['kp1'])
 
-    // RPC error propagation vs Account does not exist, plus non-mutating getPool
+    // RPC error propagation vs missing account, plus non-mutating getPool via getAccountInfo
     const rawPool = {
       id: new BN(0),
       manager: PublicKey.default,
@@ -965,17 +967,35 @@ describe('Public vs Admin Surface Separation', () => {
       unstakeRate: new BN(100_000),
       receiptMaxSupply: new BN(1_000_000),
       nonce: new BN(0),
+      withdrawer: PublicKey.default,
     }
-    c2.program.account.pool.fetch = async () => rawPool
+    const encodedPoolBytes = await c2.program.coder.accounts.encode('pool', rawPool)
+    const encodedSnapshot = Buffer.from(encodedPoolBytes)
+    c2.program.account.pool.fetch = async () => {
+      throw new Error('getPool must not call program.account.pool.fetch')
+    }
+    c2.connection.getAccountInfo = async () => ({
+      data: encodedPoolBytes,
+      owner: c2.programPublicKey,
+      lamports: 1,
+      executable: false,
+    })
     const fetched = await c2.getPool(0)
     expect(fetched.id).toBe(0)
     expect(BN.isBN(rawPool.id)).toBe(true)
+    expect(Buffer.compare(encodedPoolBytes, encodedSnapshot)).toBe(0)
 
-    c2.program.account.pool.fetch = async () => {
-      throw new Error('Account does not exist 2wMDWx7a1PpbrsnNAHGJLPMgRs7H3pcYxqmmkQrzLxHg')
-    }
+    c2.connection.getAccountInfo = async () => ({
+      data: encodedPoolBytes,
+      owner: SystemProgram.programId,
+      lamports: 1,
+      executable: false,
+    })
+    await expect(c2.getPool(0)).rejects.toThrow('Invalid Pool account owner')
+
+    c2.connection.getAccountInfo = async () => null
     expect(await c2.getPool(0)).toBeNull()
-    c2.program.account.pool.fetch = async () => {
+    c2.connection.getAccountInfo = async () => {
       throw new Error('429 Too Many Requests')
     }
     await expect(c2.getPool(0)).rejects.toThrow('429 Too Many Requests')
@@ -1526,16 +1546,56 @@ describe('Public vs Admin Surface Separation', () => {
     expect(() => client._validateWallet()).toThrow('No wallet set')
     await expect(client.stake(0, 1_000)).rejects.toThrow('No wallet set')
 
-    // 3. getPool errors
+    // 3. getPool errors & 176/177/207/336-byte decodePoolAccountBytes routing (#83)
     await expect(client.getPool(-1)).rejects.toThrow('Invalid pool ID')
     client.program.account.pool.fetch = async () => {
-      throw new Error('Account does not exist or has no data')
+      throw new Error('getPool must not call program.account.pool.fetch')
     }
+    client.connection.getAccountInfo = async () => null
     await expect(client.getPool(0)).resolves.toBeNull()
-    client.program.account.pool.fetch = async () => {
+    client.connection.getAccountInfo = async () => {
       throw new Error('429 Too Many Requests')
     }
     await expect(client.getPool(0)).rejects.toThrow('429 Too Many Requests')
+    client.connection.getAccountInfo = async () => ({
+      data: new Uint8Array(208),
+      owner: SystemProgram.programId,
+      lamports: 1,
+      executable: false,
+    })
+    await expect(client.getPool(0)).rejects.toThrow('Invalid Pool account owner')
+
+    const vectors = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'vectors.json'), 'utf8'))
+    const fullPool208 = Buffer.from(vectors.accounts.find((a) => a.name === 'Pool').data, 'base64')
+    expect(fullPool208.length).toBe(208)
+    const buf176 = new Uint8Array(fullPool208.subarray(0, 176))
+    const buf177 = new Uint8Array(fullPool208.subarray(0, 177))
+    const buf207 = new Uint8Array(fullPool208.subarray(0, 207))
+    const buf336 = new Uint8Array(336).fill(0xa5)
+    buf336.set(fullPool208, 0)
+
+    for (const buf of [buf176, buf336]) {
+      client.connection.getAccountInfo = async () => ({
+        data: buf,
+        owner: client.programPublicKey,
+        lamports: 1,
+        executable: false,
+      })
+      const expected = normalizePoolAccount(
+        decodePoolAccountBytes(client.program.coder.accounts, client.idlTarget, buf),
+        client.idlTarget
+      )
+      await expect(client.getPool(1)).resolves.toEqual(expected)
+    }
+    for (const badBuf of [buf177, buf207]) {
+      client.connection.getAccountInfo = async () => ({
+        data: badBuf,
+        owner: client.programPublicKey,
+        lamports: 1,
+        executable: false,
+      })
+      await expect(client.getPool(1)).rejects.toThrow(RangeError)
+    }
 
     // 4. stake, unstake, zap happy paths
     client.setWallet(new KeypairWallet(signer))
