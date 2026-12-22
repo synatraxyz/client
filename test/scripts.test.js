@@ -53,6 +53,14 @@ describe('CLI symlinks and build script hardening (#44)', () => {
       )
       expect(vectorsOut).toContain('Vectors check passed')
 
+      const releaseCertRes = spawnSync(
+        process.execPath,
+        [path.join(linkPath, 'scripts/release-cert.mjs'), 'build', '--unknown-flag'],
+        { encoding: 'utf8' }
+      )
+      expect(releaseCertRes.status).not.toBe(0)
+      expect(releaseCertRes.stderr).toContain('Unknown or incomplete argument')
+
       // Direct symlink to mcp/server.js handles JSON-RPC initialize over stdio
       const mcpBinLink = path.join(dir, 'synatra-mcp.js')
       fs.symlinkSync(path.join(ROOT, 'mcp/server.js'), mcpBinLink)

@@ -217,19 +217,35 @@ describe('Doc governance & repo invariants', () => {
     expect(hits).toEqual([])
   })
 
-  test('idl/deployed.json equals idl/latest.json and rust/src/ rustdoc has no stale latest-only or Deployed UnsupportedInstruction claims (#86)', () => {
+  test('idl/latest.json is a superset of idl/deployed.json and rust/src/ rustdoc has no stale latest-only or Deployed UnsupportedInstruction claims (#86)', () => {
     const deployedIdl = JSON.parse(readUtf8('idl/deployed.json'))
     const latestIdl = JSON.parse(readUtf8('idl/latest.json'))
-    expect(deployedIdl).toEqual(latestIdl)
-
     const deployedPublicIdl = JSON.parse(readUtf8('idl/deployed-public.json'))
     const latestPublicIdl = JSON.parse(readUtf8('idl/latest-public.json'))
-    expect(deployedPublicIdl).toEqual(latestPublicIdl)
 
     const deployedInstructions = new Set(
       (deployedIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
     )
-    expect(deployedInstructions.size).toBeGreaterThan(0)
+    const latestInstructions = new Set(
+      (latestIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
+    )
+    expect(deployedInstructions.size).toBe(16)
+    expect(latestInstructions.size).toBe(27)
+    for (const name of deployedInstructions) {
+      expect(latestInstructions.has(name)).toBe(true)
+    }
+
+    const deployedPublicInstructions = new Set(
+      (deployedPublicIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
+    )
+    const latestPublicInstructions = new Set(
+      (latestPublicIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
+    )
+    expect(deployedPublicInstructions.size).toBe(3)
+    expect(latestPublicInstructions.size).toBe(8)
+    for (const name of deployedPublicInstructions) {
+      expect(latestPublicInstructions.has(name)).toBe(true)
+    }
 
     const rustFiles = walkFiles(path.join(ROOT, 'rust', 'src')).filter((rel) => rel.endsWith('.rs'))
     expect(rustFiles.length).toBeGreaterThan(0)
@@ -243,12 +259,22 @@ describe('Doc governance & repo invariants', () => {
       const flush = () => {
         if (block.length === 0) return
         const text = block.join('\n')
-        const mentionsDeployedIx = [...deployedInstructions].some((name) => text.includes(name))
-        if (latestOnlyRe.test(text)) {
+        const mentionedDeployed = [...deployedInstructions].filter((name) => {
+          const re = new RegExp(`\\b${name}\\b`)
+          return re.test(text)
+        })
+        const mentionedLatestOnly = [...latestInstructions]
+          .filter((name) => !deployedInstructions.has(name))
+          .filter((name) => {
+            const re = new RegExp(`\\b${name}\\b`)
+            return re.test(text)
+          })
+        if (latestOnlyRe.test(text) && mentionedLatestOnly.length === 0) {
           offending.push(`${rel}: latest-only rustdoc claim (${text.trim().slice(0, 120)})`)
         }
         if (
-          mentionsDeployedIx &&
+          mentionedDeployed.length > 0 &&
+          mentionedLatestOnly.length === 0 &&
           text.includes('UnsupportedInstruction') &&
           (/IdlTarget::Deployed/.test(text) || /\bon\s+`?deployed`?\b/i.test(text))
         ) {

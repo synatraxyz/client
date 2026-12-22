@@ -1,13 +1,16 @@
 import { PUBLIC_IDLS } from './src/idls-public.js'
 import {
   JUPITER_V6_ALLOWED_PROGRAMS,
+  POOL_LIFECYCLES,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
   SYNATRA_PROGRAM_ADDRESS,
   SynatraCore,
+  decodePoolLifecycleByte,
   getAta,
   getClaimRecordPda,
+  getClaimRecordV2Pda,
   getGlobalPda,
   getPda,
   getPoolPda,
@@ -19,12 +22,15 @@ import {
 export { resolveIdl } from './src/resolve-idl.js'
 export {
   JUPITER_V6_ALLOWED_PROGRAMS,
+  POOL_LIFECYCLES,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
   SYNATRA_PROGRAM_ADDRESS,
+  decodePoolLifecycleByte,
   getAta,
   getClaimRecordPda,
+  getClaimRecordV2Pda,
   getGlobalPda,
   getPda,
   getPoolPda,

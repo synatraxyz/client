@@ -3,9 +3,12 @@ import type {
   BuildInstructionOptions,
   ClaimRecordAccount,
   ClaimRecordLike,
+  FulfillFromTreasuryOptions,
+  I64,
   IdlSurface,
   IdlTarget,
   PoolAccount,
+  PoolLifecycle,
   PoolLike,
   ResolveIdlOptions,
   SynatraClient,
@@ -20,9 +23,12 @@ export type {
   BuildInstructionOptions,
   ClaimRecordAccount,
   ClaimRecordLike,
+  FulfillFromTreasuryOptions,
+  I64,
   IdlSurface,
   IdlTarget,
   PoolAccount,
+  PoolLifecycle,
   PoolLike,
   ResolveIdlOptions,
   SynatraClientOptions,
@@ -34,12 +40,15 @@ export type {
 
 export {
   JUPITER_V6_ALLOWED_PROGRAMS,
+  POOL_LIFECYCLES,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
   SYNATRA_PROGRAM_ADDRESS,
+  decodePoolLifecycleByte,
   getAta,
   getClaimRecordPda,
+  getClaimRecordV2Pda,
   getGlobalPda,
   getPda,
   getPoolPda,
@@ -52,6 +61,9 @@ export {
 export interface GlobalAccount {
   admin: PublicKey;
   count: U64;
+  legacyReserved?: number;
+  pendingAdmin?: PublicKey;
+  pendingAdminReadyAt?: I64;
   /** @deprecated Removed from the on-chain Global layout; never decoded from current accounts. */
   allowPublicPoolCreation?: boolean;
   [key: string]: unknown;
@@ -240,4 +252,35 @@ export declare class SynatraAdminClient extends SynatraClient {
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
   migratePool(poolId: U64Input): Promise<string>;
+
+  buildPauseInstruction(
+    poolId: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike }
+  ): Promise<TransactionInstruction>;
+  pause(poolId: U64Input): Promise<string>;
+
+  buildRestartInstruction(
+    poolId: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike }
+  ): Promise<TransactionInstruction>;
+  restart(poolId: U64Input): Promise<string>;
+
+  buildTriggerUnwindInstruction(
+    poolId: U64Input,
+    opts?: AdminSignerOptions & { pool?: PoolLike }
+  ): Promise<TransactionInstruction>;
+  triggerUnwind(poolId: U64Input, opts?: AdminRemainingOptions): Promise<string>;
+
+  buildProposeAdminInstruction(
+    newAdminPublicKey: PublicKey | string,
+    delaySecs: U64Input,
+    opts?: AdminSignerOptions
+  ): Promise<TransactionInstruction>;
+  proposeAdmin(newAdminPublicKey: PublicKey | string, delaySecs: U64Input): Promise<string>;
+
+  buildAcceptAdminInstruction(opts?: AdminSignerOptions): Promise<TransactionInstruction>;
+  acceptAdmin(): Promise<string>;
+
+  buildCancelAdminProposalInstruction(opts?: AdminSignerOptions): Promise<TransactionInstruction>;
+  cancelAdminProposal(): Promise<string>;
 }

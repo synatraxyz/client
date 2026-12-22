@@ -63,6 +63,8 @@
     "api:types": "node scripts/generate-api-types.mjs",
     "api:types:check": "node scripts/generate-api-types.mjs --check",
     "typecheck": "node scripts/typecheck.mjs",
+    "release:cert": "node scripts/release-cert.mjs",
+    "release:verify": "node scripts/release-cert.mjs verify",
     "mcp": "node mcp/server.js",
     "vectors": "node test/vectors.js"
   },

@@ -493,7 +493,142 @@ def migrate_pool_instruction(
     )
 
 
+def pause_instruction(
+    signer: Union[Pubkey, str],
+    pool_id: int,
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `pause` instruction (`Active -> Paused`)."""
+    return _build_instruction(
+        'pause',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+            'pool': pool_address(pool_id, program_id),
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def restart_instruction(
+    signer: Union[Pubkey, str],
+    pool_id: int,
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `restart` instruction (`Paused -> Active`)."""
+    return _build_instruction(
+        'restart',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+            'pool': pool_address(pool_id, program_id),
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def trigger_unwind_instruction(
+    signer: Union[Pubkey, str],
+    pool_id: int,
+    *,
+    include_global: bool = False,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `trigger_unwind` instruction (`Active|Paused -> Unwinding`)."""
+    return _build_instruction(
+        'trigger_unwind',
+        {
+            'signer': _as_pubkey(signer),
+            'pool': pool_address(pool_id, program_id),
+        },
+        {},
+        remaining_accounts=_optional_global_remaining(include_global, idl_target, program_id),
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def propose_admin_instruction(
+    signer: Union[Pubkey, str],
+    new_admin: Union[Pubkey, str],
+    delay_secs: int,
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `propose_admin` instruction."""
+    admin_key = _reject_default(_as_pubkey(new_admin), 'new_admin')
+    return _build_instruction(
+        'propose_admin',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+        },
+        {
+            'new_admin': admin_key,
+            'delay_secs': _uint(delay_secs),
+        },
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def accept_admin_instruction(
+    signer: Union[Pubkey, str],
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `accept_admin` instruction."""
+    return _build_instruction(
+        'accept_admin',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def cancel_admin_proposal_instruction(
+    signer: Union[Pubkey, str],
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `cancel_admin_proposal` instruction."""
+    return _build_instruction(
+        'cancel_admin_proposal',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
 __all__ = [
+    'accept_admin_instruction',
+    'cancel_admin_proposal_instruction',
     'create_pool_instruction',
     'decode_global',
     'fulfill_instruction',
@@ -501,7 +636,11 @@ __all__ = [
     'fulfill_token_instruction',
     'initialize_instruction',
     'migrate_pool_instruction',
+    'pause_instruction',
+    'propose_admin_instruction',
+    'restart_instruction',
     'set_rates_instruction',
+    'trigger_unwind_instruction',
     'update_admin_instruction',
     'update_limit_instruction',
     'update_manager_instruction',

@@ -994,6 +994,7 @@ export function createSynatraMcpRuntime(options = {}) {
       rateScale: RATE_SCALE,
       receiptMaxSupply: String(pool.receiptMaxSupply),
       nonce: pool.nonce,
+      lifecycle: pool.lifecycle,
     }
   }
 

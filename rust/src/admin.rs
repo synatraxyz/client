@@ -6,9 +6,9 @@
 
 use crate::{
     associated_token_address, claim_address_for, global_address_for, meta, pool_address_for,
-    reject_default_pubkey, reject_native_sol_mint, ClaimRecord, ClientConfig, Error, Instruction,
-    Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
-    TOKEN_PROGRAM_ID,
+    reject_default_pubkey, reject_native_sol_mint, require_latest_target, ClaimRecord,
+    ClientConfig, Error, Instruction, Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID,
+    NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID,
 };
 
 const INITIALIZE_DISC: [u8; 8] = [175, 175, 109, 31, 13, 152, 155, 237];
@@ -24,6 +24,12 @@ const UPDATE_MANAGER_DISC: [u8; 8] = [122, 100, 48, 96, 37, 167, 205, 59];
 const UPDATE_ORACLE_DISC: [u8; 8] = [112, 41, 209, 18, 248, 226, 252, 188];
 const UPDATE_WITHDRAWER_DISC: [u8; 8] = [99, 229, 194, 123, 31, 218, 70, 48];
 const MIGRATE_POOL_DISC: [u8; 8] = [55, 170, 171, 123, 210, 69, 39, 172];
+const PAUSE_DISC: [u8; 8] = [211, 22, 221, 251, 74, 121, 193, 47];
+const RESTART_DISC: [u8; 8] = [29, 35, 207, 34, 51, 201, 132, 40];
+const TRIGGER_UNWIND_DISC: [u8; 8] = [88, 133, 250, 224, 116, 80, 144, 110];
+const PROPOSE_ADMIN_DISC: [u8; 8] = [121, 214, 199, 212, 87, 39, 117, 234];
+const ACCEPT_ADMIN_DISC: [u8; 8] = [112, 42, 45, 90, 116, 181, 13, 170];
+const CANCEL_ADMIN_PROPOSAL_DISC: [u8; 8] = [68, 6, 145, 131, 16, 73, 182, 229];
 
 /// Parameters for building a `create_pool` instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -958,4 +964,231 @@ pub fn migrate_pool_with_config(
 /// See [`migrate_pool_with_config`].
 pub fn migrate_pool(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
     migrate_pool_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+/// Build an unsigned `pause` instruction (`Active -> Paused`) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn pause_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("pause", config)?;
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: PAUSE_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `pause` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`pause_with_config`].
+pub fn pause(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
+    pause_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+/// Build an unsigned `restart` instruction (`Paused -> Active`) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn restart_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("restart", config)?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: RESTART_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `restart` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`restart_with_config`].
+pub fn restart(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
+    restart_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+fn build_trigger_unwind(
+    signer: &Pubkey,
+    pool_id: u64,
+    include_global: bool,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("trigger_unwind", config)?;
+    let mut accounts = Vec::with_capacity(if include_global { 4 } else { 3 });
+    accounts.push(meta(*signer, true, true));
+    accounts.push(meta(
+        pool_address_for(&config.program_id, pool_id),
+        false,
+        true,
+    ));
+    accounts.push(meta(SYSTEM_PROGRAM_ID, false, false));
+    if include_global {
+        accounts.push(meta(global_address_for(&config.program_id), false, false));
+    }
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: TRIGGER_UNWIND_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `trigger_unwind` instruction (`Active|Paused -> Unwinding`) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn trigger_unwind_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    build_trigger_unwind(signer, pool_id, false, config)
+}
+
+/// Build an unsigned `trigger_unwind` instruction authorized via trailing `Global` PDA.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn trigger_unwind_as_admin_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    build_trigger_unwind(signer, pool_id, true, config)
+}
+
+/// Build an unsigned `trigger_unwind` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`trigger_unwind_with_config`].
+pub fn trigger_unwind(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
+    trigger_unwind_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+/// Build an unsigned `propose_admin` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`] or
+/// [`Error::DefaultPubkey`] if `new_admin` is the default pubkey.
+pub fn propose_admin_with_config(
+    signer: &Pubkey,
+    new_admin: &Pubkey,
+    delay_secs: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("propose_admin", config)?;
+    reject_default_pubkey(new_admin, "new_admin")?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    let mut data = Vec::with_capacity(48);
+    data.extend_from_slice(&PROPOSE_ADMIN_DISC);
+    data.extend_from_slice(&new_admin.0);
+    data.extend_from_slice(&delay_secs.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `propose_admin` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`propose_admin_with_config`].
+pub fn propose_admin(
+    signer: &Pubkey,
+    new_admin: &Pubkey,
+    delay_secs: u64,
+) -> Result<Instruction, Error> {
+    propose_admin_with_config(signer, new_admin, delay_secs, &ClientConfig::latest())
+}
+
+/// Build an unsigned `accept_admin` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn accept_admin_with_config(
+    signer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("accept_admin", config)?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: ACCEPT_ADMIN_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `accept_admin` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`accept_admin_with_config`].
+pub fn accept_admin(signer: &Pubkey) -> Result<Instruction, Error> {
+    accept_admin_with_config(signer, &ClientConfig::latest())
+}
+
+/// Build an unsigned `cancel_admin_proposal` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn cancel_admin_proposal_with_config(
+    signer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("cancel_admin_proposal", config)?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: CANCEL_ADMIN_PROPOSAL_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `cancel_admin_proposal` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`cancel_admin_proposal_with_config`].
+pub fn cancel_admin_proposal(signer: &Pubkey) -> Result<Instruction, Error> {
+    cancel_admin_proposal_with_config(signer, &ClientConfig::latest())
 }

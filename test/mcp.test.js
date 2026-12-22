@@ -1190,17 +1190,17 @@ describe('Synatra MCP hardening (#41)', () => {
     const vectors = JSON.parse(
       readFileSync(new URL('./vectors.json', import.meta.url), 'utf8')
     )
-    const fullPool208 = Buffer.from(
+    const fullPool336 = Buffer.from(
       vectors.accounts.find((a) => a.name === 'Pool').data,
       'base64'
     )
-    expect(fullPool208.length).toBe(208)
+    expect(fullPool336.length).toBe(336)
 
-    const buf176 = new Uint8Array(fullPool208.subarray(0, 176))
-    const buf177 = new Uint8Array(fullPool208.subarray(0, 177))
-    const buf207 = new Uint8Array(fullPool208.subarray(0, 207))
-    const buf336 = new Uint8Array(336).fill(0xa5)
-    buf336.set(fullPool208, 0)
+    const buf176 = new Uint8Array(fullPool336.subarray(0, 176))
+    const buf177 = new Uint8Array(fullPool336.subarray(0, 177))
+    const buf208 = new Uint8Array(fullPool336.subarray(0, 208))
+    const buf324 = new Uint8Array(fullPool336.subarray(0, 324))
+    const buf336 = new Uint8Array(fullPool336)
 
     const wallet = Keypair.generate().publicKey
     const pool1Pda = getPoolPda(SYNATRA_PROGRAM_ADDRESS, 1)
@@ -1243,7 +1243,7 @@ describe('Synatra MCP hardening (#41)', () => {
       expect(pos.positions[0].balance).toBe('250000')
     }
 
-    for (const badBuf of [buf177, buf207]) {
+    for (const badBuf of [buf177, buf208, buf324]) {
       const client = new SynatraClient('http://127.0.0.1:8899', null, null, 0, false)
       client.program.account.pool.fetch = async () => {
         throw new Error('get_user_position batch decoder must not call program.account.pool.fetch')

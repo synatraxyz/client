@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Keypair, PublicKey } from '@solana/web3.js'
-import { SynatraClient, getAta, previewStake, previewUnstake } from '../SynatraClient.js'
+import { SynatraClient, getAta, getClaimRecordV2Pda, previewStake, previewUnstake } from '../SynatraClient.js'
 import { SOLANA_TOKEN_ADDRESS, SynatraAdminClient } from '../admin.js'
 import { syncIdls } from '../scripts/sync-idls.mjs'
 import { buildVectors } from './vectors.js'
@@ -45,6 +45,14 @@ describe('cross-language vectors', () => {
 
     for (const c of vectors.claimPdas) {
       expect(client._getClaimRecordPublicKey(c.poolId, c.nonce).toBase58()).toBe(c.address)
+    }
+    for (const c of vectors.claimV2Pdas) {
+      expect(
+        getClaimRecordV2Pda(vectors.programId, c.poolId, c.signer, c.claimSeed).toBase58()
+      ).toBe(c.address)
+      expect(client._getClaimRecordV2PublicKey(c.poolId, c.signer, c.claimSeed).toBase58()).toBe(
+        c.address
+      )
     }
     expect(
       client._getClaimRecordPublicKey('18446744073709551615', '18446744073709551615').toBase58()
@@ -87,6 +95,37 @@ describe('cross-language vectors', () => {
             userPublicKey: user,
             pool: { stakeToken: usdc, receiptToken: yusd, nonce: v.nonce },
           })
+        } else if (v.name === 'unstake_v2') {
+          ix = await pub.buildUnstakeV2Instruction(v.poolId, v.amount, v.claimSeed, {
+            userPublicKey: user,
+            payerPublicKey: v.payer ? payer : user,
+            pool: { stakeToken: usdc, receiptToken: yusd },
+          })
+        } else if (v.name === 'instant_unstake_sol') {
+          ix = await pub.buildInstantUnstakeSolInstruction(v.poolId, v.amount, v.minPayoutOut, {
+            userPublicKey: user,
+            pool: { stakeToken: sol, receiptToken: ysol },
+          })
+        } else if (v.name === 'instant_unstake_token') {
+          ix = await pub.buildInstantUnstakeTokenInstruction(v.poolId, v.amount, v.minPayoutOut, {
+            userPublicKey: user,
+            payerPublicKey: v.payer ? payer : user,
+            pool: { stakeToken: usdc, receiptToken: yusd },
+          })
+        } else if (v.name === 'fulfill_sol_from_treasury') {
+          ix = await pub.buildFulfillSolFromTreasuryInstruction(v.poolId, v.nonce, {
+            userPublicKey: v.signer,
+            pool: { stakeToken: sol },
+            claimRecord: { poolId: v.poolId, nonce: v.nonce, claimer: v.claimer, fulfilled: false },
+          })
+        } else if (v.name === 'fulfill_token_from_treasury') {
+          ix = await pub.buildFulfillTokenFromTreasuryInstruction(v.poolId, v.nonce, {
+            userPublicKey: v.signer,
+            pool: { stakeToken: v.stakeToken },
+            claimRecord: { poolId: v.poolId, nonce: v.nonce, claimer: v.claimer, fulfilled: false },
+          })
+        } else {
+          throw new Error(`Unhandled public vector: ${v.name}`)
         }
         expect(normalizeKeys(ix)).toEqual(v.keys)
         expect(Buffer.from(ix.data).toString('hex')).toBe(v.data)
@@ -188,6 +227,37 @@ describe('cross-language vectors', () => {
               signer: p.signer,
             })
             break
+          case 'pause':
+            ix = await admin.buildPauseInstruction(p.pool_id, {
+              signer: p.signer,
+            })
+            break
+          case 'restart':
+            ix = await admin.buildRestartInstruction(p.pool_id, {
+              signer: p.signer,
+            })
+            break
+          case 'trigger_unwind':
+            ix = await admin.buildTriggerUnwindInstruction(p.pool_id, {
+              signer: p.signer,
+              includeGlobal: p.include_global,
+            })
+            break
+          case 'propose_admin':
+            ix = await admin.buildProposeAdminInstruction(p.new_admin, p.delay_secs, {
+              signer: p.signer,
+            })
+            break
+          case 'accept_admin':
+            ix = await admin.buildAcceptAdminInstruction({
+              signer: p.signer,
+            })
+            break
+          case 'cancel_admin_proposal':
+            ix = await admin.buildCancelAdminProposalInstruction({
+              signer: p.signer,
+            })
+            break
           default:
             throw new Error(`Unhandled admin vector: ${v.name}`)
         }
@@ -251,6 +321,7 @@ describe('cross-language vectors', () => {
         receipt_max_supply: 'receiptMaxSupply',
         nonce: 'nonce',
         withdrawer: 'withdrawer',
+        lifecycle: 'lifecycle',
       },
       ClaimRecord: {
         pool_id: 'poolId',
@@ -263,6 +334,13 @@ describe('cross-language vectors', () => {
       Global: {
         admin: 'admin',
         count: 'count',
+        ...(idlTarget === 'latest'
+          ? {
+              legacy_reserved: 'legacyReserved',
+              pending_admin: 'pendingAdmin',
+              pending_admin_ready_at: 'pendingAdminReadyAt',
+            }
+          : {}),
       },
     }
 
@@ -275,7 +353,12 @@ describe('cross-language vectors', () => {
       for (const [vecKey, jsKey] of Object.entries(mapping)) {
         const value = decoded[jsKey]
         if (value instanceof PublicKey) expect(value.toBase58()).toBe(fields[vecKey])
-        else if (typeof value === 'boolean') expect(value).toBe(fields[vecKey])
+        else if (
+          typeof value === 'boolean' ||
+          typeof fields[vecKey] === 'number' ||
+          vecKey === 'lifecycle'
+        )
+          expect(value).toBe(fields[vecKey])
         else {
           const n = Number(fields[vecKey])
           expect(value).toBe(Number.isSafeInteger(n) ? n : fields[vecKey])
@@ -286,7 +369,8 @@ describe('cross-language vectors', () => {
       const padded = new Uint8Array(bytes.length + 10).fill(255)
       padded.set(bytes, 3)
       expect(decode(padded.subarray(3))).toEqual(decoded)
-      expect(() => decode(padded.subarray(3, 3 + bytes.length - 1))).toThrow(/at least|requires/)
+      const minLen = name === 'Pool' ? 325 : bytes.length
+      expect(() => decode(padded.subarray(3, 3 + minLen - 1))).toThrow(/at least|requires/)
       const wrongType = Buffer.from(bytes)
       wrongType[0] ^= 1
       expect(() => decode(wrongType)).toThrow(/discriminator/i)
@@ -296,26 +380,41 @@ describe('cross-language vectors', () => {
       }
     }
 
-    // Legacy 176-byte Pool decodes with withdrawer = PublicKey.default on both targets, while
-    // 177..207 partial-extension lengths fail closed and 336-byte migrated pools ignore 208..336.
+    // Legacy 176-byte Pool decodes with withdrawer = PublicKey.default and lifecycle = 'active'
+    // on both targets, while 177..324 partial lengths and unknown lifecycle bytes >= 3 fail closed.
     const fullPoolBytes = Buffer.from(
       accountVectors.find(a => a.name === 'Pool').data,
       'base64'
     )
-    expect(fullPoolBytes.length).toBe(208)
+    expect(fullPoolBytes.length).toBe(336)
     const legacyBytes = fullPoolBytes.subarray(0, 176)
     const decodedLegacy = admin.decodePoolAccount(legacyBytes)
     expect(decodedLegacy.withdrawer.equals(PublicKey.default)).toBe(true)
+    expect(decodedLegacy.lifecycle).toBe('active')
 
-    for (const badLen of [175, 177, 190, 207]) {
+    for (const badLen of [175, 177, 190, 207, 208, 324]) {
       const buf = new Uint8Array(badLen)
       buf.set(fullPoolBytes.subarray(0, Math.min(badLen, fullPoolBytes.length)), 0)
       expect(() => admin.decodePoolAccount(buf)).toThrow(RangeError)
     }
 
-    const migrated336 = new Uint8Array(336).fill(0xa5)
-    migrated336.set(fullPoolBytes, 0)
-    expect(admin.decodePoolAccount(migrated336)).toEqual(admin.decodePoolAccount(fullPoolBytes))
+    for (const [wireByte, expectedLifecycle] of [
+      [0, 'active'],
+      [1, 'paused'],
+      [2, 'unwinding'],
+    ]) {
+      const migrated336 = new Uint8Array(336)
+      migrated336.set(fullPoolBytes, 0)
+      migrated336[324] = wireByte
+      expect(admin.decodePoolAccount(migrated336).lifecycle).toBe(expectedLifecycle)
+    }
+
+    for (const invalidByte of [3, 42, 255]) {
+      const badLifecycle = new Uint8Array(336)
+      badLifecycle.set(fullPoolBytes, 0)
+      badLifecycle[324] = invalidByte
+      expect(() => admin.decodePoolAccount(badLifecycle)).toThrow(RangeError)
+    }
   })
 
   test('a truncated pool cannot silently change its trailing nonce', () => {
@@ -325,7 +424,8 @@ describe('cross-language vectors', () => {
     bytes.writeBigUInt64LE(4294967297n, 168)
     expect(admin.decodePoolAccount(bytes).nonce).toBe(4294967297)
     expect(() => admin.decodePoolAccount(bytes.subarray(0, 172))).toThrow(RangeError)
-    expect(() => admin.decodePoolAccount(bytes.subarray(0, -4))).toThrow(RangeError)
+    expect(() => admin.decodePoolAccount(bytes.subarray(0, 324))).toThrow(RangeError)
+    expect(() => admin.decodePoolAccount(bytes.subarray(0, 204))).toThrow(RangeError)
     expect(() => admin.decodePoolAccount(bytes.buffer)).toThrow(TypeError)
     expect(() => admin.decodePoolAccount(new Uint16Array(bytes.length))).toThrow(TypeError)
   })

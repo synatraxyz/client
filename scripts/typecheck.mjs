@@ -47,12 +47,16 @@ export function runTypecheck() {
 import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
 import {
   JUPITER_V6_ALLOWED_PROGRAMS,
+  POOL_LIFECYCLES,
   SynatraClient,
   type PoolAccount,
+  type PoolLifecycle,
   type PoolLike,
   type U64,
   type WalletLike,
   type ZapOptions,
+  decodePoolLifecycleByte,
+  getClaimRecordV2Pda,
   getPoolPda,
 } from 'synatra-client';
 import { SynatraAdminClient } from 'synatra-client/admin';
@@ -129,12 +133,28 @@ async function checkConsumer(
   const allowPublic: boolean | undefined = admin.decodeGlobalAccount(bytes).allowPublicPoolCreation;
   const decodedPool: PoolAccount = admin.decodePoolAccount(bytes);
   const withdrawer: PublicKey = decodedPool.withdrawer;
+  const lifecycle: PoolLifecycle = decodedPool.lifecycle;
+  const parsedLifecycle: PoolLifecycle = decodePoolLifecycleByte(0);
   const claimAmount: U64 = admin.decodeClaimRecordAccount(bytes).receiptAmount;
-  void [allowPublic, withdrawer, claimAmount];
+  const claimV2: PublicKey = getClaimRecordV2Pda(pk, 0, pk, 42n);
+  void [allowPublic, withdrawer, lifecycle, parsedLifecycle, POOL_LIFECYCLES, claimAmount, claimV2];
   // @ts-expect-error Raw account bytes are required, not encoded text.
   admin.decodePoolAccount('unparsed');
   // @ts-expect-error The public client does not expose admin decoders.
   client.decodeGlobalAccount(bytes);
+  // @ts-expect-error The public client does not expose admin lifecycle mutators.
+  client.buildPauseInstruction(0, { signer: pk });
+
+  await client.buildUnstakeV2Instruction(0, 1000n, 7n, { userPublicKey: pk, pool: partialPool });
+  await client.buildInstantUnstakeSolInstruction(0, 1000n, 900n, { userPublicKey: pk, pool: partialPool });
+  await client.buildInstantUnstakeTokenInstruction(0, 1000n, 900n, { userPublicKey: pk, pool: partialPool });
+  await client.buildFulfillSolFromTreasuryInstruction(0, 1, { userPublicKey: pk, claimRecord: { claimer: pk } });
+  await client.buildFulfillTokenFromTreasuryInstruction(0, null, {
+    userPublicKey: pk,
+    pool: { stakeToken: pk },
+    claimSeed: 7n,
+    claimRecord: { claimer: pk },
+  });
 
   const stakeOnly = { stakeToken: pk };
   const claimRecord = { claimer: pk };
@@ -162,6 +182,12 @@ async function checkConsumer(
   await admin.buildUpdateOracleInstruction(0, null, { signer: pk });
   await admin.buildUpdateWithdrawerInstruction(0, pk, { signer: pk });
   await admin.buildMigratePoolInstruction(0, { signer: pk });
+  await admin.buildPauseInstruction(0, { signer: pk });
+  await admin.buildRestartInstruction(0, { signer: pk });
+  await admin.buildTriggerUnwindInstruction(0, { signer: pk, includeGlobal: true });
+  await admin.buildProposeAdminInstruction(pk, 86400n, { signer: pk });
+  await admin.buildAcceptAdminInstruction({ signer: pk });
+  await admin.buildCancelAdminProposalInstruction({ signer: pk });
   // @ts-expect-error A supplied pool must identify its stake token.
   await admin.buildFulfillInstruction(0, 1, { pool: { receiptToken: pk }, claimRecord });
   // @ts-expect-error Public stake still needs the receipt token.

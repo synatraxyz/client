@@ -605,9 +605,9 @@
                 },
                 "example": {
                   "prices": {
-                    "sol-usdc": 175,
+                    "sol-usdc": 175.0,
                     "ysol-sol": 1.8,
-                    "ysol-usdc": 315,
+                    "ysol-usdc": 315.0,
                     "yusd-usdc": 1.5
                   },
                   "users": [
@@ -629,8 +629,8 @@
                           "lastSeenAt": 1770000000,
                           "poolId": 1,
                           "profitUsd": 0,
-                          "tokenBalance": 456,
-                          "valueUsd": 684
+                          "tokenBalance": 456.0,
+                          "valueUsd": 684.0
                         }
                       ],
                       "totalProfitUsd": 20.04,
@@ -912,7 +912,7 @@
                     "currentSupply": [
                       [
                         1772264714000,
-                        12500000000000
+                        12500000000000.0
                       ]
                     ],
                     "deposits": [
@@ -930,19 +930,19 @@
                     "maxSupply": [
                       [
                         1760818596000,
-                        20000000000000
+                        20000000000000.0
                       ]
                     ],
                     "stakeRate": [
                       [
                         1772264714000,
-                        184047
+                        184047.0
                       ]
                     ],
                     "unstakeRate": [
                       [
                         1772264714000,
-                        184033
+                        184033.0
                       ]
                     ],
                     "withdrawals": [
@@ -1182,7 +1182,7 @@
                   "currentSupply": [
                     [
                       1772264714000,
-                      12500000000000
+                      12500000000000.0
                     ]
                   ],
                   "deposits": [
@@ -1200,28 +1200,28 @@
                   "maxSupply": [
                     [
                       1760818596000,
-                      20000000000000
+                      20000000000000.0
                     ]
                   ],
                   "pool_id": 0,
                   "stakeRate": [
                     [
                       1772236800000,
-                      184012
+                      184012.0
                     ],
                     [
                       1772264714000,
-                      184047
+                      184047.0
                     ]
                   ],
                   "unstakeRate": [
                     [
                       1772236800000,
-                      183998
+                      183998.0
                     ],
                     [
                       1772264714000,
-                      184033
+                      184033.0
                     ]
                   ],
                   "withdrawals": [
@@ -1463,13 +1463,13 @@
                       "pools": [
                         {
                           "apy": 0.0595,
-                          "cap": 20000,
-                          "days": 31,
+                          "cap": 20000.0,
+                          "days": 31.0,
                           "end": 1793491200000,
                           "flows": {
-                            "burned": 17,
+                            "burned": 17.0,
                             "inTok": 2280.7,
-                            "minted": 1217,
+                            "minted": 1217.0,
                             "nIn": 19,
                             "nOut": 7,
                             "outTok": 31.9,
@@ -1483,8 +1483,8 @@
                           "receipt": "ySOL",
                           "ret": 0.004922,
                           "running": false,
-                          "s0": 11300,
-                          "s1": 12500,
+                          "s0": 11300.0,
+                          "s1": 12500.0,
                           "stake": "SOL",
                           "tvl0": 21120.83,
                           "tvl1": 23478.75,
@@ -1510,13 +1510,13 @@
                           "pools": [
                             {
                               "apy": 0.0595,
-                              "cap": 20000,
-                              "days": 31,
+                              "cap": 20000.0,
+                              "days": 31.0,
                               "end": 1793491200000,
                               "flows": {
-                                "burned": 17,
+                                "burned": 17.0,
                                 "inTok": 2280.7,
-                                "minted": 1217,
+                                "minted": 1217.0,
                                 "nIn": 19,
                                 "nOut": 7,
                                 "outTok": 31.9,
@@ -1530,8 +1530,8 @@
                               "receipt": "ySOL",
                               "ret": 0.004922,
                               "running": false,
-                              "s0": 11300,
-                              "s1": 12500,
+                              "s0": 11300.0,
+                              "s1": 12500.0,
                               "stake": "SOL",
                               "tvl0": 21120.83,
                               "tvl1": 23478.75,
@@ -1848,7 +1848,7 @@
                         "prices": {
                           "sol": 128.1
                         },
-                        "supply": 12500,
+                        "supply": 12500.0,
                         "timestamp": 1772265900000
                       }
                     ]
@@ -1876,7 +1876,7 @@
                             "ticker": "sol",
                             "type": "*",
                             "wallet": "*",
-                            "weight": 1
+                            "weight": 1.0
                           }
                         ],
                         "date": 1772265900000,
@@ -1885,7 +1885,7 @@
                           {
                             "address": "So11111111111111111111111111111111111111112",
                             "amount": 18829.6,
-                            "apr": 0,
+                            "apr": 0.0,
                             "class": "token",
                             "decimals": 9,
                             "price": 128.1,
@@ -1897,9 +1897,9 @@
                         ],
                         "prices": {
                           "sol": 128.1,
-                          "usdc": 1
+                          "usdc": 1.0
                         },
-                        "supply": 12500,
+                        "supply": 12500.0,
                         "wallets": [
                           "DvR5w3upTVS3HmaHRNJTjruyfCgxHPuPhnreALa8w9CQ"
                         ]
@@ -1963,7 +1963,7 @@
                       "prices": {
                         "sol": 128.1
                       },
-                      "supply": 12500,
+                      "supply": 12500.0,
                       "timestamp": 1772265900000
                     }
                   },
@@ -1989,7 +1989,7 @@
                           "ticker": "sol",
                           "type": "*",
                           "wallet": "*",
-                          "weight": 1
+                          "weight": 1.0
                         }
                       ],
                       "date": 1772265900000,
@@ -1998,7 +1998,7 @@
                         {
                           "address": "So11111111111111111111111111111111111111112",
                           "amount": 18829.6,
-                          "apr": 0,
+                          "apr": 0.0,
                           "class": "token",
                           "decimals": 9,
                           "price": 128.1,
@@ -2010,9 +2010,9 @@
                       ],
                       "prices": {
                         "sol": 128.1,
-                        "usdc": 1
+                        "usdc": 1.0
                       },
-                      "supply": 12500,
+                      "supply": 12500.0,
                       "wallets": [
                         "DvR5w3upTVS3HmaHRNJTjruyfCgxHPuPhnreALa8w9CQ"
                       ]
@@ -2807,7 +2807,7 @@
           "WebSocket"
         ],
         "summary": "Live feed: every change the API serves, as it happens",
-        "description": "Everything the API serves that changes, as it changes. Connect to `wss://api.synatra.xyz/ws`, subscribe, and keep one handler: for each collection in a message's `data`, upsert its rows by key. Every message the server sends is a `LiveMessage`, and its `type` is the one switch a client needs.\n\n## Commands\n\nSend JSON. Nothing arrives until a subscription is active.\n\n```json\n{\"subscribe\": [\"staking\", \"prices\"], \"snapshot\": true, \"id\": 1}\n{\"subscribe\": [\"staking\", \"transfers\", \"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"snapshot\": true, \"id\": \"w1\"}\n{\"unsubscribe\": [\"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"id\": 2}\n```\n\n- `subscribe` or `unsubscribe`: a channel name, or a list of them.\n- `user` (optional): narrows `staking`, `transfers` and `positions` to the messages that wallet is party to: the signer or claim owner, the sender or receiver, the position owner. `prices` takes no `user`. Subscribing to a channel both wide and for a wallet delivers each message once.\n\n  An `update` has no `user`: it doesn't say which subscription it matched, and every subscriber gets the same `data` (a batch fulfil carries every wallet's claims). To find a wallet's rows, check each row: `user` on transactions, claims and transfers, `address` on positions.\n- `snapshot` (optional, default `false`): send each channel's current state before `subscribed`.\n- `id` (optional): an integer, or a string of 1 to 64 characters. It is echoed on the snapshots, the reply or the error the command causes.\n\nAn unsubscribe names exactly what was subscribed, including the `user`. A connection holds at most 32 subscriptions and takes at most 10 snapshots a minute. A command is at most 4 KiB.\n\n## Connections\n\n- Subscribe as soon as the socket opens. A connection that holds no subscription for 60 seconds, from when it opens or since its last unsubscribe, is closed with code `4408` and reason `no subscription`.\n- One address may hold 32 connections, and the server 1024 in all. Past either, the handshake is refused before a socket opens: `429` when this address holds its share, `503` when the server is full. A browser reports both as a failed connection (close code `1006`): reconnect with a backoff.\n\n## Messages\n\n| `type` | Sent | Fields |\n|---|---|---|\n| `snapshot` | after a subscribe with `snapshot: true`, one per channel that has state, before `subscribed` | `channel`, `user`, `id`, `data` |\n| `subscribed` | after a subscribe and its snapshots; from here the client is current | `channels`, `user`, `id` |\n| `unsubscribed` | after an unsubscribe | `channels`, `user`, `id` |\n| `update` | something changed | `channel`, `action`, `data` |\n| `heartbeat` | every 30 seconds | `at` (unix milliseconds) |\n| `lagged` | messages were dropped before reaching this client | `dropped` |\n| `error` | a command failed and changed nothing | `code`, `message`, `id` |\n\n`data` is keyed by REST collection, and a key is present only when there are rows for it. The rows are exactly what the route serves: `transactions` as `/transactions`, `claims` as `/claims`, `pools` as `/pools`, `transfers` as `/transfers/users/{address}`, `positions` as one entry of `/holders`, `prices` as `/prices`.\n\n```json\n{\"type\": \"update\", \"channel\": \"staking\", \"action\": \"unstake\", \"data\": {\"transactions\": [], \"claims\": [], \"pools\": []}}\n```\n\n## Channels\n\n| Channel | Actions | Data | Published when | Snapshot |\n|---|---|---|---|---|\n| `staking` | `stake` `unstake` `fulfill` `claim` `withdraw` `set-rates` `update-limit` `update-pool-roles` `create-pool` `migrate-pool` `update-admin` | `transactions` `claims` `pools` | A program transaction is indexed. One message per method the transaction carried: a batch fulfil is one message with every claim. | Wide: every pool. With `user`: that wallet's claims. |\n| `transfers` | `transfer` | `transfers` `positions` | A receipt-token transfer lands: its ledger rows, and the holdings of the wallets it moved. | None. The ledger is history: read `/transfers/users/{address}`. |\n| `prices` | `mark` | `prices` | A pool rate changes or the four-hour price job writes marks. | The newest mark of every pair. |\n| `positions` | `repair` | `positions` | A rate change or historical correction rebuilds positions. One message per wallet. | With `user`: that wallet's holdings. Wide: none, read `/holders`. |\n\nEach `positions` row matches `/holders`. The wallet and every pool position include `firstSeenAt` and `lastSeenAt` in Unix seconds. Only receipt-token movements set these dates. Claims and price repairs do not advance them.\n\nResyncs and backfills publish nothing.\n\n## Order and staying current\n\nFor one subscribe the server sends its snapshots, then `subscribed`, then updates. Updates that happen while a snapshot is read follow it, so a client that upserts by key always ends on current state.\n\n- Treat 60 seconds without any message as a dead socket. Reconnect and subscribe again with `snapshot: true`.\n- On `lagged`, subscribe again with `snapshot: true`. Subscribing to a channel you already hold re-sends its snapshot and changes nothing else.\n- History stays on REST: transaction pages, the transfer ledger, price history, the portfolio series and every holder's positions. Frames are not compressed, and REST responses are compressed and cached.\n\n## Rules\n\nThese hold for every future version of this feed.\n\n1. Ignore anything you don't know: a `type`, `channel`, `action`, collection or field. The feed only grows.\n2. A breaking change gets a new path, `/ws/v2`. This one never changes incompatibly.\n3. Rows are upserted by key: transactions `signature` + `index`, claims `address`, pools `id`, transfers `key`, positions `address`, prices `pair`.\n4. Rows are never deleted. A change is a new version of the row, so an upsert is always right, snapshots included.\n5. `channel` and `action` are for notices, such as a toast on `fulfill`. State comes only from `data`.\n\n## Errors\n\n`code` is one of `invalid_json`, `unknown_command`, `invalid_id`, `invalid_channels`, `unknown_channel`, `invalid_user`, `invalid_snapshot`, `user_not_allowed`, `too_many_subscriptions`, `rate_limited` and `snapshot_failed`. `message` says what went wrong in words.\n\n## Example (JavaScript)\n\n```javascript\nconst keyOf = {\n  transactions: (r) => `${r.signature}:${r.index}`,\n  claims: (r) => r.address,\n  pools: (r) => r.id,\n  transfers: (r) => r.key,\n  positions: (r) => r.address,\n  prices: (r) => r.pair,\n};\nconst store = Object.fromEntries(Object.keys(keyOf).map((k) => [k, new Map()]));\n\nfunction connect(wallet) {\n  const ws = new WebSocket(\"wss://api.synatra.xyz/ws\");\n  let heard = Date.now();\n  const watchdog = setInterval(() => {\n    if (Date.now() - heard > 60000) ws.close();\n  }, 15000);\n  const subscribe = () => {\n    ws.send(JSON.stringify({ subscribe: [\"staking\", \"prices\"], snapshot: true, id: \"wide\" }));\n    if (wallet) {\n      ws.send(JSON.stringify({ subscribe: [\"staking\", \"transfers\", \"positions\"], user: wallet, snapshot: true, id: \"wallet\" }));\n    }\n  };\n  ws.onopen = subscribe;\n  ws.onmessage = (e) => {\n    heard = Date.now();\n    const msg = JSON.parse(e.data);\n    switch (msg.type) {\n      case \"snapshot\":\n      case \"update\":\n        for (const [collection, rows] of Object.entries(msg.data)) {\n          if (!keyOf[collection]) continue; // a collection added later\n          for (const row of rows) store[collection].set(keyOf[collection](row), row);\n        }\n        if (msg.type === \"update\" && msg.action === \"fulfill\" && msg.data.claims?.some((c) => c.user === wallet)) {\n          toast(\"Withdrawal fulfilled\");\n        }\n        break;\n      case \"lagged\":\n        subscribe();\n        break;\n      case \"error\":\n        console.warn(msg.code, msg.message, msg.id);\n        break;\n      // subscribed, unsubscribed, heartbeat, and any type added later: nothing to do\n    }\n  };\n  ws.onclose = () => {\n    clearInterval(watchdog);\n    setTimeout(() => connect(wallet), 3000);\n  };\n}\n```\n",
+        "description": "Everything the API serves that changes, as it changes. Connect to `wss://api.synatra.xyz/ws`, subscribe, and keep one handler: for each collection in a message's `data`, upsert its rows by key. Every message the server sends is a `LiveMessage`, and its `type` is the one switch a client needs.\n\n## Commands\n\nSend JSON. Nothing arrives until a subscription is active.\n\n```json\n{\"subscribe\": [\"staking\", \"prices\"], \"snapshot\": true, \"id\": 1}\n{\"subscribe\": [\"staking\", \"transfers\", \"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"snapshot\": true, \"id\": \"w1\"}\n{\"unsubscribe\": [\"positions\"], \"user\": \"7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU\", \"id\": 2}\n```\n\n- `subscribe` or `unsubscribe`: a channel name, or a list of them.\n- `user` (optional): narrows `staking`, `transfers` and `positions` to the messages that wallet is party to: the signer or claim owner, the sender or receiver, the position owner. `prices` takes no `user`. Subscribing to a channel both wide and for a wallet delivers each message once.\n\n  An `update` has no `user`: it doesn't say which subscription it matched, and every subscriber gets the same `data` (a batch fulfil carries every wallet's claims). To find a wallet's rows, check each row: `user` on transactions, claims and transfers, `address` on positions.\n- `snapshot` (optional, default `false`): send each channel's current state before `subscribed`.\n- `id` (optional): an integer, or a string of 1 to 64 characters. It is echoed on the snapshots, the reply or the error the command causes.\n\nAn unsubscribe names exactly what was subscribed, including the `user`. A connection holds at most 32 subscriptions and takes at most 10 snapshots a minute. A command is at most 4 KiB.\n\n## Connections\n\n- Subscribe as soon as the socket opens. A connection that holds no subscription for 60 seconds, from when it opens or since its last unsubscribe, is closed with code `4408` and reason `no subscription`.\n- One address may hold 32 connections, and the server 1024 in all. Past either, the handshake is refused before a socket opens: `429` when this address holds its share, `503` when the server is full. A browser reports both as a failed connection (close code `1006`): reconnect with a backoff.\n\n## Messages\n\n| `type` | Sent | Fields |\n|---|---|---|\n| `snapshot` | after a subscribe with `snapshot: true`, one per channel that has state, before `subscribed` | `channel`, `user`, `id`, `data` |\n| `subscribed` | after a subscribe and its snapshots; from here the client is current | `channels`, `user`, `id` |\n| `unsubscribed` | after an unsubscribe | `channels`, `user`, `id` |\n| `update` | something changed | `channel`, `action`, `data` |\n| `heartbeat` | every 30 seconds | `at` (unix milliseconds) |\n| `lagged` | messages were dropped before reaching this client | `dropped` |\n| `error` | a command failed and changed nothing | `code`, `message`, `id` |\n\n`data` is keyed by REST collection, and a key is present only when there are rows for it. The rows are exactly what the route serves: `transactions` as `/transactions`, `claims` as `/claims`, `pools` as `/pools`, `transfers` as `/transfers/users/{address}`, `positions` as one entry of `/holders`, `prices` as `/prices`.\n\n```json\n{\"type\": \"update\", \"channel\": \"staking\", \"action\": \"unstake\", \"data\": {\"transactions\": [], \"claims\": [], \"pools\": []}}\n```\n\n## Channels\n\n| Channel | Actions | Data | Published when | Snapshot |\n|---|---|---|---|---|\n| `staking` | `stake` `unstake` `fulfill` `claim` `withdraw` `set-rates` `update-limit` `update-pool-roles` `create-pool` `migrate-pool` `update-admin` | `transactions` `claims` `pools` | A program transaction is applied, as it lands or by the 15-minute catch-up. One message per method the transaction carried: a batch fulfil is one message with every claim. | Wide: every pool. With `user`: that wallet's claims. |\n| `transfers` | `transfer` | `transfers` `positions` | A receipt-token transfer lands: its ledger rows, and the holdings of the wallets it moved. | None. The ledger is history: read `/transfers/users/{address}`. |\n| `prices` | `mark` | `prices` | A pool rate changes or the four-hour price job writes marks. | The newest mark of every pair. |\n| `positions` | `repair` | `positions` | A rate change or historical correction rebuilds positions. One message per wallet. | With `user`: that wallet's holdings. Wide: none, read `/holders`. |\n\nEach `positions` row matches `/holders`. The wallet and every pool position include `firstSeenAt` and `lastSeenAt` in Unix seconds. Only receipt-token movements set these dates. Claims and price repairs do not advance them.\n\nResyncs and backfills publish nothing.\n\n## Order and staying current\n\nFor one subscribe the server sends its snapshots, then `subscribed`, then updates. Updates that happen while a snapshot is read follow it, so a client that upserts by key always ends on current state.\n\n- Treat 60 seconds without any message as a dead socket. Reconnect and subscribe again with `snapshot: true`.\n- On `lagged`, subscribe again with `snapshot: true`. Subscribing to a channel you already hold re-sends its snapshot and changes nothing else.\n- History stays on REST: transaction pages, the transfer ledger, price history, the portfolio series and every holder's positions. Frames are not compressed, and REST responses are compressed and cached.\n\n## Rules\n\nThese hold for every future version of this feed.\n\n1. Ignore anything you don't know: a `type`, `channel`, `action`, collection or field. The feed only grows.\n2. A breaking change gets a new path, `/ws/v2`. This one never changes incompatibly.\n3. Rows are upserted by key: transactions `signature` + `index`, claims `address`, pools `id`, transfers `key`, positions `address`, prices `pair`.\n4. Rows are never deleted. A change is a new version of the row, so an upsert is always right, snapshots included.\n5. `channel` and `action` are for notices, such as a toast on `fulfill`. State comes only from `data`.\n\n## Errors\n\n`code` is one of `invalid_json`, `unknown_command`, `invalid_id`, `invalid_channels`, `unknown_channel`, `invalid_user`, `invalid_snapshot`, `user_not_allowed`, `too_many_subscriptions`, `rate_limited` and `snapshot_failed`. `message` says what went wrong in words.\n\n## Example (JavaScript)\n\n```javascript\nconst keyOf = {\n  transactions: (r) => `${r.signature}:${r.index}`,\n  claims: (r) => r.address,\n  pools: (r) => r.id,\n  transfers: (r) => r.key,\n  positions: (r) => r.address,\n  prices: (r) => r.pair,\n};\nconst store = Object.fromEntries(Object.keys(keyOf).map((k) => [k, new Map()]));\n\nfunction connect(wallet) {\n  const ws = new WebSocket(\"wss://api.synatra.xyz/ws\");\n  let heard = Date.now();\n  const watchdog = setInterval(() => {\n    if (Date.now() - heard > 60000) ws.close();\n  }, 15000);\n  const subscribe = () => {\n    ws.send(JSON.stringify({ subscribe: [\"staking\", \"prices\"], snapshot: true, id: \"wide\" }));\n    if (wallet) {\n      ws.send(JSON.stringify({ subscribe: [\"staking\", \"transfers\", \"positions\"], user: wallet, snapshot: true, id: \"wallet\" }));\n    }\n  };\n  ws.onopen = subscribe;\n  ws.onmessage = (e) => {\n    heard = Date.now();\n    const msg = JSON.parse(e.data);\n    switch (msg.type) {\n      case \"snapshot\":\n      case \"update\":\n        for (const [collection, rows] of Object.entries(msg.data)) {\n          if (!keyOf[collection]) continue; // a collection added later\n          for (const row of rows) store[collection].set(keyOf[collection](row), row);\n        }\n        if (msg.type === \"update\" && msg.action === \"fulfill\" && msg.data.claims?.some((c) => c.user === wallet)) {\n          toast(\"Withdrawal fulfilled\");\n        }\n        break;\n      case \"lagged\":\n        subscribe();\n        break;\n      case \"error\":\n        console.warn(msg.code, msg.message, msg.id);\n        break;\n      // subscribed, unsubscribed, heartbeat, and any type added later: nothing to do\n    }\n  };\n  ws.onclose = () => {\n    clearInterval(watchdog);\n    setTimeout(() => connect(wallet), 3000);\n  };\n}\n```\n",
         "operationId": "ws_events",
         "responses": {
           "101": {

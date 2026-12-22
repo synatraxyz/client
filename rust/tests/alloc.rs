@@ -16,9 +16,9 @@ use base64::Engine as _;
 use serde_json::Value;
 use synatra_client::{
     admin::{self, CreatePoolParams},
-    associated_token_address, claim_address, create_program_address, find_program_address,
-    global_address, pool_address, preview_stake, preview_unstake, program_id, stake_sol,
-    stake_token, unstake, ClaimRecord, Global, Pool, Pubkey, RATE_SCALE,
+    associated_token_address, claim_address, claim_v2_address, create_program_address,
+    find_program_address, global_address, pool_address, preview_stake, preview_unstake,
+    program_id, stake_sol, stake_token, unstake, ClaimRecord, Global, Pool, Pubkey, RATE_SCALE,
 };
 
 struct CountingAlloc;
@@ -124,6 +124,9 @@ fn check_zero_allocation_hot_paths() {
 
     let (_, allocs) = measure(|| claim_address(1, 42));
     assert_eq!(allocs, 0, "claim_address must be 0 allocs");
+
+    let (_, allocs) = measure(|| claim_v2_address(1, &user, 42));
+    assert_eq!(allocs, 0, "claim_v2_address must be 0 allocs");
 
     let (_, allocs) = measure(|| associated_token_address(&user, &mint));
     assert_eq!(allocs, 0, "associated_token_address must be 0 allocs");

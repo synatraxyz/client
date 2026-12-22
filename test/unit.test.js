@@ -204,8 +204,8 @@ describe("SynatraClient", () => {
       return { data, owner: TOKEN_PROGRAM_ID, lamports: 1, executable: false };
     }
 
-    async function makePoolAccountInfo(client, { id, stakeToken, receiptToken, stakeRate = 105_000, unstakeRate = 104_500, nonce = 7 }) {
-      const data = await client.program.coder.accounts.encode('pool', {
+    async function makePoolAccountInfo(client, { id, stakeToken, receiptToken, stakeRate = 105_000, unstakeRate = 104_500, nonce = 7, lifecycleByte = 0 }) {
+      const encoded = await client.program.coder.accounts.encode('pool', {
         id: new BN(id),
         manager: testKeypair.publicKey,
         oracle: testKeypair.publicKey,
@@ -217,6 +217,9 @@ describe("SynatraClient", () => {
         nonce: new BN(nonce),
         withdrawer: testKeypair.publicKey,
       });
+      const data = Buffer.alloc(336);
+      data.set(encoded, 0);
+      data[324] = lifecycleByte;
       return { data, owner: client.programPublicKey, lamports: 1, executable: false };
     }
 

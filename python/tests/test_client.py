@@ -44,7 +44,16 @@ class IdlTest(unittest.TestCase):
 
         dev_idl = sc.resolve_idl(target='latest', surface='admin', program_id=VECTORS['devnetProgramId'])
         self.assertEqual(dev_idl['address'], VECTORS['devnetProgramId'])
-        self.assertEqual(len(dev_idl['instructions']), 16)
+        self.assertEqual(len(dev_idl['instructions']), 27)
+        for admin_fn in (
+            'pause_instruction',
+            'restart_instruction',
+            'trigger_unwind_instruction',
+            'propose_admin_instruction',
+            'accept_admin_instruction',
+            'cancel_admin_proposal_instruction',
+        ):
+            self.assertFalse(hasattr(sc, admin_fn))
 
         # Public top-level module must not expose admin mutators
         self.assertFalse(hasattr(sc, 'set_rates_instruction'))
@@ -233,6 +242,80 @@ class PublicInstructionTest(unittest.TestCase):
             sc.unstake_instruction(USER, 1, yusd, 42, 1_000_000_000, idl_target='latest'),
             by_name['unstake'],
         )
+        self.check(
+            sc.unstake_v2_instruction(
+                USER,
+                1,
+                yusd,
+                1_000_000_000,
+                int(by_name['unstake_v2']['claimSeed']),
+                payer=payer,
+                idl_target='latest',
+            ),
+            by_name['unstake_v2'],
+        )
+        self.check(
+            sc.instant_unstake_sol_instruction(
+                USER,
+                0,
+                ysol,
+                1_000_000_000,
+                int(by_name['instant_unstake_sol']['minPayoutOut']),
+                idl_target='latest',
+            ),
+            by_name['instant_unstake_sol'],
+        )
+        self.check(
+            sc.instant_unstake_token_instruction(
+                USER,
+                1,
+                usdc,
+                yusd,
+                1_000_000_000,
+                int(by_name['instant_unstake_token']['minPayoutOut']),
+                payer=payer,
+                idl_target='latest',
+            ),
+            by_name['instant_unstake_token'],
+        )
+        self.check(
+            sc.fulfill_sol_from_treasury_instruction(
+                by_name['fulfill_sol_from_treasury']['signer'],
+                0,
+                by_name['fulfill_sol_from_treasury']['claimRecord'],
+                by_name['fulfill_sol_from_treasury']['claimer'],
+                idl_target='latest',
+            ),
+            by_name['fulfill_sol_from_treasury'],
+        )
+        self.check(
+            sc.fulfill_token_from_treasury_instruction(
+                by_name['fulfill_token_from_treasury']['signer'],
+                1,
+                by_name['fulfill_token_from_treasury']['claimRecord'],
+                by_name['fulfill_token_from_treasury']['stakeToken'],
+                by_name['fulfill_token_from_treasury']['claimer'],
+                idl_target='latest',
+            ),
+            by_name['fulfill_token_from_treasury'],
+        )
+        # All new public instructions reject idl_target='deployed'.
+        for fn, args in [
+            (sc.unstake_v2_instruction, (USER, 1, yusd, 1_000, 42)),
+            (sc.instant_unstake_sol_instruction, (USER, 0, ysol, 1_000, 900)),
+            (sc.instant_unstake_token_instruction, (USER, 1, usdc, yusd, 1_000, 900)),
+            (sc.fulfill_sol_from_treasury_instruction, (USER, 0, ysol, USER)),
+            (sc.fulfill_token_from_treasury_instruction, (USER, 1, yusd, usdc, USER)),
+        ]:
+            with self.assertRaisesRegex(ValueError, 'latest'):
+                fn(*args, idl_target='deployed')
+
+        # claim_v2_address matches vectors.
+        for c in VECTORS['claimV2Pdas']:
+            self.assertEqual(
+                str(sc.claim_v2_address(int(c['poolId']), c['signer'], int(c['claimSeed']))),
+                c['address'],
+            )
 
     def test_large_u64_public_instructions(self):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
@@ -395,6 +478,25 @@ class AdminInstructionTest(unittest.TestCase):
                 ix = sc_admin.update_oracle_instruction(
                     p['signer'], p['pool_id'], p['new_oracle'], idl_target=target
                 )
+            elif name == 'pause':
+                ix = sc_admin.pause_instruction(p['signer'], p['pool_id'], idl_target=target)
+            elif name == 'restart':
+                ix = sc_admin.restart_instruction(p['signer'], p['pool_id'], idl_target=target)
+            elif name == 'trigger_unwind':
+                ix = sc_admin.trigger_unwind_instruction(
+                    p['signer'],
+                    p['pool_id'],
+                    include_global=bool(p.get('include_global', False)),
+                    idl_target=target,
+                )
+            elif name == 'propose_admin':
+                ix = sc_admin.propose_admin_instruction(
+                    p['signer'], p['new_admin'], int(p['delay_secs']), idl_target=target
+                )
+            elif name == 'accept_admin':
+                ix = sc_admin.accept_admin_instruction(p['signer'], idl_target=target)
+            elif name == 'cancel_admin_proposal':
+                ix = sc_admin.cancel_admin_proposal_instruction(p['signer'], idl_target=target)
             elif name == 'update_withdrawer':
                 ix = sc_admin.update_withdrawer_instruction(
                     p['signer'], p['pool_id'], p['new_withdrawer'], idl_target=target
@@ -577,38 +679,59 @@ class AdminInstructionTest(unittest.TestCase):
 
 class AccountAndMathTest(unittest.TestCase):
     def test_decode_all_accounts(self):
+        def expected_field(key, val):
+            if isinstance(val, (bool, int)) or key == 'lifecycle':
+                return val
+            return int(val) if len(val) < 32 else sc.Pubkey(val)
+
         for v in VECTORS['accounts']:
             decoded = sc.decode_account(v['name'], base64.b64decode(v['data']))
-            expected = {
-                k: val if isinstance(val, bool) else int(val) if len(val) < 32 else sc.Pubkey(val)
-                for k, val in v['fields'].items()
-            }
+            expected = {k: expected_field(k, val) for k, val in v['fields'].items()}
             self.assertEqual(decoded, expected, v['name'])
         global_vec = next(a for a in VECTORS['accounts'] if a['name'] == 'Global')
         self.assertEqual(sc_admin.decode_global(base64.b64decode(global_vec['data']))['count'], 6)
 
         for v in VECTORS['latestAccounts']:
             decoded = sc.decode_account(v['name'], base64.b64decode(v['data']), idl_target='latest')
-            expected = {
-                k: val if isinstance(val, bool) else int(val) if len(val) < 32 else sc.Pubkey(val)
-                for k, val in v['fields'].items()
-            }
+            expected = {k: expected_field(k, val) for k, val in v['fields'].items()}
             self.assertEqual(decoded, expected, f'latest:{v["name"]}')
 
-        # 176-byte legacy Pool decodes on both `deployed` and `latest` with withdrawer = 11111111..., while 177..207 fails closed
+        # 176-byte legacy Pool decodes on both `deployed` and `latest` with withdrawer = 11111111...
+        # and lifecycle = 'active'; 177..324 and unknown lifecycle bytes >= 3 fail closed.
         full_pool_bytes = base64.b64decode(VECTORS['accounts'][0]['data'])
-        self.assertEqual(len(full_pool_bytes), 208)
+        self.assertEqual(len(full_pool_bytes), 336)
         legacy_pool_bytes = full_pool_bytes[:176]
         for target in ('deployed', 'latest'):
             decoded_legacy = sc.decode_account('Pool', legacy_pool_bytes, idl_target=target)
             self.assertEqual(decoded_legacy['withdrawer'], sc.Pubkey(b'\x00' * 32))
-            for bad_len in (175, 177, 195, 207):
+            self.assertEqual(decoded_legacy['lifecycle'], 'active')
+            for bad_len in (175, 177, 195, 207, 208, 324):
                 with self.assertRaises(ValueError):
-                    sc.decode_account('Pool', (full_pool_bytes + b'\x00' * 40)[:bad_len], idl_target=target)
-            self.assertEqual(
-                sc.decode_account('Pool', full_pool_bytes + b'\xa5' * (336 - len(full_pool_bytes)), idl_target=target),
-                sc.decode_account('Pool', full_pool_bytes, idl_target=target),
-            )
+                    sc.decode_account('Pool', full_pool_bytes[:bad_len], idl_target=target)
+            for wire_byte, expected_lifecycle in ((0, 'active'), (1, 'paused'), (2, 'unwinding')):
+                mutated = bytearray(full_pool_bytes)
+                mutated[324] = wire_byte
+                self.assertEqual(
+                    sc.decode_account('Pool', bytes(mutated), idl_target=target)['lifecycle'],
+                    expected_lifecycle,
+                )
+            for bad_byte in (3, 0x7F, 0xFF):
+                mutated = bytearray(full_pool_bytes)
+                mutated[324] = bad_byte
+                with self.assertRaisesRegex(ValueError, 'PoolLifecycle'):
+                    sc.decode_account('Pool', bytes(mutated), idl_target=target)
+
+        # New admin builders reject idl_target='deployed'.
+        for fn, args in [
+            (sc_admin.pause_instruction, (USER, 0)),
+            (sc_admin.restart_instruction, (USER, 0)),
+            (sc_admin.trigger_unwind_instruction, (USER, 0)),
+            (sc_admin.propose_admin_instruction, (USER, VECTORS['manager'], 86400)),
+            (sc_admin.accept_admin_instruction, (USER,)),
+            (sc_admin.cancel_admin_proposal_instruction, (USER,)),
+        ]:
+            with self.assertRaisesRegex(ValueError, 'latest'):
+                fn(*args, idl_target='deployed')
 
     def test_rate_math(self):
         for v in VECTORS['rateMath']:
@@ -622,7 +745,7 @@ class AccountAndMathTest(unittest.TestCase):
 
     def test_rejects_short_data(self):
         data = base64.b64decode(VECTORS['accounts'][0]['data'])
-        for cut in [12, 40, len(data) - 1]:
+        for cut in [12, 40, 175, 177, 208, 324]:
             with self.assertRaises(ValueError):
                 sc.decode_account('Pool', data[:cut])
 

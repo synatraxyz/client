@@ -8,8 +8,11 @@ import { fileURLToPath } from 'node:url'
 import * as anchor from '@coral-xyz/anchor'
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  POOL_ACCOUNT_SIZE,
+  POOL_LIFECYCLE_OFFSET,
   SYNATRA_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ID,
+  getClaimRecordV2Pda,
   previewStake,
   previewUnstake,
 } from '../src/core.js'
@@ -82,6 +85,23 @@ export const buildVectors = async () => {
       PROGRAM_ID
     )
     return { poolId, nonce, address: address.toBase58(), bump }
+  })
+  const claimV2Pdas = [
+    ['0', USER, '0'],
+    ['1', USER, '42'],
+    ['5', PAYER, '18446744073709551615'],
+  ].map(([poolId, signer, claimSeed]) => {
+    const pool = pda(`pool-${poolId}`)[0]
+    const seedBytes = Buffer.alloc(8)
+    seedBytes.writeBigUInt64LE(BigInt(claimSeed), 0)
+    const [address, bump] = PublicKey.findProgramAddressSync(
+      [Buffer.from('claim-v2'), pool.toBuffer(), signer.toBuffer(), seedBytes],
+      PROGRAM_ID
+    )
+    if (!address.equals(getClaimRecordV2Pda(PROGRAM_ID, poolId, signer, claimSeed))) {
+      throw new Error(`getClaimRecordV2Pda mismatch for pool=${poolId}, seed=${claimSeed}`)
+    }
+    return { poolId, signer: signer.toBase58(), claimSeed, address: address.toBase58(), bump }
   })
   const atas = [
     [USER, SOL],
@@ -195,6 +215,99 @@ export const buildVectors = async () => {
         claim_record: claim1_42,
       }),
       data: latestIxCoder.encode('unstake', { receipt_amount: new BN(amount) }).toString('hex'),
+    },
+    {
+      name: 'unstake_v2',
+      poolId: 1,
+      claimSeed: '42',
+      amount,
+      payer: PAYER.toBase58(),
+      keys: buildKeysFromIdl(latestAdminIdl, 'unstake_v2', {
+        signer: USER,
+        payer: PAYER,
+        pool: pool1,
+        receipt_token: RECEIPTS[1],
+        user_receipt_ata: ata(USER, RECEIPTS[1]),
+        claim_record: getClaimRecordV2Pda(PROGRAM_ID, 1, USER, '42'),
+      }),
+      data: latestIxCoder
+        .encode('unstake_v2', { receipt_amount: new BN(amount), claim_seed: new BN('42') })
+        .toString('hex'),
+    },
+    {
+      name: 'instant_unstake_sol',
+      poolId: 0,
+      amount,
+      minPayoutOut: '999000000',
+      keys: buildKeysFromIdl(latestAdminIdl, 'instant_unstake_sol', {
+        signer: USER,
+        pool: pool0,
+        receipt_token: RECEIPTS[0],
+        user_receipt_ata: ata(USER, RECEIPTS[0]),
+      }),
+      data: latestIxCoder
+        .encode('instant_unstake_sol', {
+          receipt_amount: new BN(amount),
+          min_payout_out: new BN('999000000'),
+        })
+        .toString('hex'),
+    },
+    {
+      name: 'instant_unstake_token',
+      poolId: 1,
+      amount,
+      minPayoutOut: '999000000',
+      payer: PAYER.toBase58(),
+      keys: buildKeysFromIdl(latestAdminIdl, 'instant_unstake_token', {
+        signer: USER,
+        payer: PAYER,
+        pool: pool1,
+        stake_token: USDC,
+        receipt_token: RECEIPTS[1],
+        user_receipt_ata: ata(USER, RECEIPTS[1]),
+        pool_stake_ata: ata(pool1, USDC),
+        user_stake_ata: ata(USER, USDC),
+      }),
+      data: latestIxCoder
+        .encode('instant_unstake_token', {
+          receipt_amount: new BN(amount),
+          min_payout_out: new BN('999000000'),
+        })
+        .toString('hex'),
+    },
+    {
+      name: 'fulfill_sol_from_treasury',
+      poolId: 0,
+      nonce: '4',
+      signer: PAYER.toBase58(),
+      claimer: USER.toBase58(),
+      claimRecord: claim0_4.toBase58(),
+      keys: buildKeysFromIdl(latestAdminIdl, 'fulfill_sol_from_treasury', {
+        signer: PAYER,
+        pool: pool0,
+        claim_record: claim0_4,
+        claimer: USER,
+      }),
+      data: latestIxCoder.encode('fulfill_sol_from_treasury', {}).toString('hex'),
+    },
+    {
+      name: 'fulfill_token_from_treasury',
+      poolId: 1,
+      nonce: '42',
+      signer: PAYER.toBase58(),
+      claimer: USER.toBase58(),
+      stakeToken: USDC.toBase58(),
+      claimRecord: claim1_42.toBase58(),
+      keys: buildKeysFromIdl(latestAdminIdl, 'fulfill_token_from_treasury', {
+        signer: PAYER,
+        pool: pool1,
+        claim_record: claim1_42,
+        stake_token: USDC,
+        claimer: USER,
+        pool_stake_ata: ata(pool1, USDC),
+        claimer_stake_ata: ata(USER, USDC),
+      }),
+      data: latestIxCoder.encode('fulfill_token_from_treasury', {}).toString('hex'),
     },
   ]
 
@@ -614,6 +727,112 @@ export const buildVectors = async () => {
         }
       )
 
+    if (target === 'latest') {
+      cases.push(
+        {
+          target,
+          name: 'pause',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+          },
+          keys: buildKeysFromIdl(idl, 'pause', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('pause', {}).toString('hex'),
+        },
+        {
+          target,
+          name: 'restart',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+          },
+          keys: buildKeysFromIdl(idl, 'restart', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+          }),
+          data: coder.encode('restart', {}).toString('hex'),
+        },
+        {
+          target,
+          name: 'trigger_unwind',
+          variant: 'manager',
+          params: {
+            signer: MANAGER.toBase58(),
+            pool_id: 0,
+            include_global: false,
+          },
+          keys: buildKeysFromIdl(idl, 'trigger_unwind', {
+            signer: MANAGER,
+            pool: pool0,
+          }),
+          data: coder.encode('trigger_unwind', {}).toString('hex'),
+        },
+        {
+          target,
+          name: 'trigger_unwind',
+          variant: 'as_admin',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+            include_global: true,
+          },
+          keys: [
+            ...buildKeysFromIdl(idl, 'trigger_unwind', {
+              signer: USER,
+              pool: pool0,
+            }),
+            meta(globalPda, false, false),
+          ],
+          data: coder.encode('trigger_unwind', {}).toString('hex'),
+        },
+        {
+          target,
+          name: 'propose_admin',
+          params: {
+            signer: USER.toBase58(),
+            new_admin: MANAGER.toBase58(),
+            delay_secs: '86400',
+          },
+          keys: buildKeysFromIdl(idl, 'propose_admin', {
+            signer: USER,
+            global: globalPda,
+          }),
+          data: coder
+            .encode('propose_admin', { new_admin: MANAGER, delay_secs: new BN('86400') })
+            .toString('hex'),
+        },
+        {
+          target,
+          name: 'accept_admin',
+          params: {
+            signer: MANAGER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'accept_admin', {
+            signer: MANAGER,
+            global: globalPda,
+          }),
+          data: coder.encode('accept_admin', {}).toString('hex'),
+        },
+        {
+          target,
+          name: 'cancel_admin_proposal',
+          params: {
+            signer: USER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'cancel_admin_proposal', {
+            signer: USER,
+            global: globalPda,
+          }),
+          data: coder.encode('cancel_admin_proposal', {}).toString('hex'),
+        }
+      )
+    }
+
     return cases
   }
 
@@ -650,14 +869,25 @@ export const buildVectors = async () => {
     Object.fromEntries(
       Object.entries(o).map(([k, v]) => [
         k,
-        typeof v === 'boolean' ? v : v.length < 32 ? new BN(v) : new PublicKey(v),
+        typeof v === 'boolean' || typeof v === 'number'
+          ? v
+          : v.length < 32
+            ? new BN(v)
+            : new PublicKey(v),
       ])
     )
+  const padPool336 = (encoded208, lifecycleByte = 0) => {
+    const buf = Buffer.alloc(POOL_ACCOUNT_SIZE)
+    buf.set(encoded208, 0)
+    buf[POOL_LIFECYCLE_OFFSET] = lifecycleByte
+    return buf
+  }
+  const poolFields = { ...pool, lifecycle: 'active' }
   const accounts = [
     {
       name: 'Pool',
-      fields: pool,
-      data: (await accountsCoder.encode('Pool', toBn(pool))).toString('base64'),
+      fields: poolFields,
+      data: padPool336(await accountsCoder.encode('Pool', toBn(pool)), 0).toString('base64'),
     },
     {
       name: 'ClaimRecord',
@@ -674,15 +904,21 @@ export const buildVectors = async () => {
   const latestPool = {
     ...pool,
   }
+  const latestPoolFields = { ...latestPool, lifecycle: 'active' }
   const latestGlobalAccount = {
     admin: MANAGER.toBase58(),
     count: '6',
+    legacy_reserved: 0,
+    pending_admin: ORACLE.toBase58(),
+    pending_admin_ready_at: '1760000000',
   }
   const latestAccounts = [
     {
       name: 'Pool',
-      fields: latestPool,
-      data: (await latestAccountsCoder.encode('Pool', toBn(latestPool))).toString('base64'),
+      fields: latestPoolFields,
+      data: padPool336(await latestAccountsCoder.encode('Pool', toBn(latestPool)), 0).toString(
+        'base64'
+      ),
     },
     {
       name: 'ClaimRecord',
@@ -807,6 +1043,7 @@ export const buildVectors = async () => {
     pdas,
     customProgramPdas,
     claimPdas,
+    claimV2Pdas,
     atas,
     instructions,
     latestPublicInstructions,

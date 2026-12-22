@@ -1,12 +1,15 @@
 //! Rust client for the Synatra staking program on Solana.
 //!
 //! Public surface (crate root): derives program addresses, builds public instructions
-//! (`stake_sol`, `stake_token`, `unstake`, `stake`), previews fixed-point rates (`RATE_SCALE`),
-//! and decodes accounts (`Pool`, `ClaimRecord`, `Global`).
+//! (`stake_sol`, `stake_token`, `unstake`, `unstake_v2`, `instant_unstake_sol`,
+//! `instant_unstake_token`, `fulfill_sol_from_treasury`, `fulfill_token_from_treasury`, `stake`,
+//! `instant_unstake`), previews fixed-point rates (`RATE_SCALE`), and decodes accounts (`Pool`
+//! including [`PoolLifecycle`], `ClaimRecord`, `Global`).
 //!
 //! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders (`initialize`,
 //! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, `update_admin`,
-//! `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+//! `propose_admin`, `accept_admin`, `cancel_admin_proposal`, `update_manager`, `update_oracle`,
+//! `update_withdrawer`, `migrate_pool`, `pause`, `restart`, and `trigger_unwind`).
 //!
 //! Everything comes from the canonical cluster-agnostic IDL pipeline
 //! (`idl/{deployed,deployed-public,latest,latest-public}.json`): discriminators, account order
@@ -49,6 +52,16 @@ pub const NATIVE_SOL_MINT: &str = "So11111111111111111111111111111111111111111";
 /// Fixed-point rate denominator (`100_000`).
 pub const RATE_SCALE: u64 = 100_000;
 
+/// Legacy un-migrated `Pool` account byte length.
+pub const LEGACY_POOL_ACCOUNT_SIZE: usize = 176;
+/// Byte offset of the 1-byte [`PoolLifecycle`] discriminant inside extended `Pool` accounts
+/// (`176 + 32 (withdrawer) + 58 * 2 (rolling windows)`).
+pub const POOL_LIFECYCLE_OFFSET: usize = 324;
+/// Minimum extended `Pool` account byte length containing [`PoolLifecycle`].
+pub const EXTENDED_POOL_ACCOUNT_SIZE: usize = 325;
+/// Full on-chain `Pool` account byte length (`POOL_SPACE = 176 + 32 + 128`).
+pub const POOL_ACCOUNT_SIZE: usize = 336;
+
 const MAX_SEEDS: usize = 16;
 const MAX_SEED_LEN: usize = 32;
 const PDA_MARKER: &[u8] = b"ProgramDerivedAddress";
@@ -72,6 +85,11 @@ pub(crate) const SYSTEM_PROGRAM_ID: Pubkey = Pubkey(
 const STAKE_SOL_DISC: [u8; 8] = [200, 38, 157, 155, 245, 57, 236, 168];
 const STAKE_TOKEN_DISC: [u8; 8] = [191, 127, 193, 101, 37, 96, 87, 211];
 const UNSTAKE_DISC: [u8; 8] = [90, 95, 107, 42, 205, 124, 50, 225];
+const UNSTAKE_V2_DISC: [u8; 8] = [88, 53, 113, 37, 217, 40, 248, 41];
+const INSTANT_UNSTAKE_SOL_DISC: [u8; 8] = [155, 248, 91, 59, 203, 27, 239, 45];
+const INSTANT_UNSTAKE_TOKEN_DISC: [u8; 8] = [66, 102, 238, 84, 246, 3, 110, 163];
+const FULFILL_SOL_FROM_TREASURY_DISC: [u8; 8] = [159, 202, 238, 117, 30, 208, 111, 47];
+const FULFILL_TOKEN_FROM_TREASURY_DISC: [u8; 8] = [58, 15, 184, 246, 89, 209, 46, 112];
 
 const GLOBAL_DISCRIMINATOR: [u8; 8] = [167, 232, 232, 177, 200, 108, 114, 127];
 const POOL_DISCRIMINATOR: [u8; 8] = [241, 154, 109, 4, 17, 177, 109, 188];
@@ -157,6 +175,59 @@ impl ClientConfig {
     }
 }
 
+/// Pool lifecycle state stored at byte offset 324 on 336-byte `Pool` accounts.
+///
+/// Intentionally does not implement [`Default`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PoolLifecycle {
+    Active = 0,
+    Paused = 1,
+    Unwinding = 2,
+}
+
+impl PoolLifecycle {
+    /// Decode a wire discriminant byte into [`PoolLifecycle`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidPoolLifecycle`] for any byte outside `0..=2`.
+    pub const fn from_wire(byte: u8) -> Result<Self, Error> {
+        match byte {
+            0 => Ok(Self::Active),
+            1 => Ok(Self::Paused),
+            2 => Ok(Self::Unwinding),
+            other => Err(Error::InvalidPoolLifecycle(other)),
+        }
+    }
+
+    /// Encode this lifecycle state to its 1-byte wire discriminant.
+    #[must_use]
+    pub const fn to_wire(self) -> u8 {
+        match self {
+            Self::Active => 0,
+            Self::Paused => 1,
+            Self::Unwinding => 2,
+        }
+    }
+
+    /// Canonical lowercase string label matching the JS/TS and Python SDKs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Unwinding => "unwinding",
+        }
+    }
+}
+
+impl fmt::Display for PoolLifecycle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Errors returned by offline encoding, decoding, validation, and PDA helpers.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +244,7 @@ pub enum Error {
     UnsupportedInstruction { name: String, target: IdlTarget },
     ArithmeticOverflow,
     InvalidBool(u8),
+    InvalidPoolLifecycle(u8),
     InvalidAccountData(String),
     ClaimAlreadyFulfilled,
     ClaimPoolMismatch { pool_id: u64, claim_pool_id: u64 },
@@ -180,6 +252,7 @@ pub enum Error {
     ClaimCounterExhausted,
     DefaultPubkey(&'static str),
     PoolTypeMismatch(&'static str),
+    SeparatePayerUnsupported(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -206,6 +279,9 @@ impl fmt::Display for Error {
             }
             Self::ArithmeticOverflow => f.write_str("arithmetic overflow"),
             Self::InvalidBool(b) => write!(f, "invalid boolean byte {b:#04x}; expected 0 or 1"),
+            Self::InvalidPoolLifecycle(b) => {
+                write!(f, "unknown PoolLifecycle byte {b}; expected 0, 1, or 2")
+            }
             Self::InvalidAccountData(msg) => write!(f, "invalid account data: {msg}"),
             Self::ClaimAlreadyFulfilled => f.write_str("claim has already been fulfilled"),
             Self::ClaimPoolMismatch {
@@ -229,6 +305,9 @@ impl fmt::Display for Error {
                 f,
                 "{field} cannot be NATIVE_SOL_MINT in a token instruction; use the SOL instruction instead"
             ),
+            Self::SeparatePayerUnsupported(name) => {
+                write!(f, "{name} does not accept a separate payer account")
+            }
         }
     }
 }
@@ -537,6 +616,25 @@ pub fn claim_address(pool_id: u64, nonce: u64) -> Pubkey {
     claim_address_for(&PROGRAM_ID, pool_id, nonce)
 }
 
+/// Derive a per-user `ClaimRecord` v2 PDA (`["claim-v2", pool, signer, claim_seed_le]`) for `program`.
+#[must_use]
+pub fn claim_v2_address_for(
+    program: &Pubkey,
+    pool_id: u64,
+    signer: &Pubkey,
+    claim_seed: u64,
+) -> Pubkey {
+    let pool = pool_address_for(program, pool_id);
+    let seed_bytes = claim_seed.to_le_bytes();
+    must_find_pda(&[b"claim-v2", &pool.0, &signer.0, &seed_bytes], program)
+}
+
+/// Derive a per-user `ClaimRecord` v2 PDA for [`program_id()`].
+#[must_use]
+pub fn claim_v2_address(pool_id: u64, signer: &Pubkey, claim_seed: u64) -> Pubkey {
+    claim_v2_address_for(&PROGRAM_ID, pool_id, signer, claim_seed)
+}
+
 /// Derive the canonical SPL Associated Token Account for `owner` and `mint`.
 #[must_use]
 pub fn associated_token_address(owner: &Pubkey, mint: &Pubkey) -> Pubkey {
@@ -628,6 +726,16 @@ pub(crate) fn reject_default_pubkey(key: &Pubkey, field: &'static str) -> Result
 pub(crate) fn reject_native_sol_mint(mint: &Pubkey, field: &'static str) -> Result<(), Error> {
     if *mint == NATIVE_SOL_MINT_KEY {
         return Err(Error::PoolTypeMismatch(field));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_latest_target(name: &'static str, config: &ClientConfig) -> Result<(), Error> {
+    if config.idl_target == IdlTarget::Deployed {
+        return Err(Error::UnsupportedInstruction {
+            name: name.to_owned(),
+            target: IdlTarget::Deployed,
+        });
     }
     Ok(())
 }
@@ -872,12 +980,404 @@ pub fn stake(pool: &Pool, user: &Pubkey, amount: u64) -> Result<Instruction, Err
     stake_with_config(pool, user, amount, None, &ClientConfig::deployed())
 }
 
+/// Build an unsigned `unstake_v2` instruction targeting a per-user `claim-v2` PDA (`IdlTarget::Latest`).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`], [`Error::ZeroAmount`]
+/// if `receipt_amount == 0`, or [`Error::DefaultPubkey`] if `receipt_mint` is the default pubkey.
+pub fn unstake_v2_with_config(
+    user: &Pubkey,
+    pool_id: u64,
+    receipt_mint: &Pubkey,
+    receipt_amount: u64,
+    claim_seed: u64,
+    payer: Option<&Pubkey>,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("unstake_v2", config)?;
+    if receipt_amount == 0 {
+        return Err(Error::ZeroAmount);
+    }
+    reject_default_pubkey(receipt_mint, "receipt_mint")?;
+    let fee_payer = match payer {
+        Some(p) => *p,
+        None => *user,
+    };
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let user_receipt_ata = associated_token_address(user, receipt_mint);
+    let claim_record = claim_v2_address_for(&config.program_id, pool_id, user, claim_seed);
+    let accounts = vec![
+        meta(*user, true, false),
+        meta(fee_payer, true, true),
+        meta(pool, false, false),
+        meta(*receipt_mint, false, true),
+        meta(user_receipt_ata, false, true),
+        meta(claim_record, false, true),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&UNSTAKE_V2_DISC);
+    data.extend_from_slice(&receipt_amount.to_le_bytes());
+    data.extend_from_slice(&claim_seed.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `unstake_v2` instruction targeting [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`unstake_v2_with_config`].
+pub fn unstake_v2(
+    user: &Pubkey,
+    pool_id: u64,
+    receipt_mint: &Pubkey,
+    receipt_amount: u64,
+    claim_seed: u64,
+) -> Result<Instruction, Error> {
+    unstake_v2_with_config(
+        user,
+        pool_id,
+        receipt_mint,
+        receipt_amount,
+        claim_seed,
+        None,
+        &ClientConfig::latest(),
+    )
+}
+
+/// Build an unsigned `instant_unstake_sol` instruction (`Unwinding`-only, `IdlTarget::Latest`).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`], [`Error::ZeroAmount`]
+/// if `receipt_amount == 0`, or [`Error::DefaultPubkey`] if `receipt_mint` is the default pubkey.
+pub fn instant_unstake_sol_with_config(
+    user: &Pubkey,
+    pool_id: u64,
+    receipt_mint: &Pubkey,
+    receipt_amount: u64,
+    min_payout_out: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("instant_unstake_sol", config)?;
+    if receipt_amount == 0 {
+        return Err(Error::ZeroAmount);
+    }
+    reject_default_pubkey(receipt_mint, "receipt_mint")?;
+    let accounts = vec![
+        meta(*user, true, true),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+        meta(*receipt_mint, false, true),
+        meta(associated_token_address(user, receipt_mint), false, true),
+        meta(TOKEN_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&INSTANT_UNSTAKE_SOL_DISC);
+    data.extend_from_slice(&receipt_amount.to_le_bytes());
+    data.extend_from_slice(&min_payout_out.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `instant_unstake_sol` instruction targeting [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`instant_unstake_sol_with_config`].
+pub fn instant_unstake_sol(
+    user: &Pubkey,
+    pool_id: u64,
+    receipt_mint: &Pubkey,
+    receipt_amount: u64,
+    min_payout_out: u64,
+) -> Result<Instruction, Error> {
+    instant_unstake_sol_with_config(
+        user,
+        pool_id,
+        receipt_mint,
+        receipt_amount,
+        min_payout_out,
+        &ClientConfig::latest(),
+    )
+}
+
+/// Build an unsigned `instant_unstake_token` instruction (`Unwinding`-only, `IdlTarget::Latest`).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`], [`Error::ZeroAmount`]
+/// if `receipt_amount == 0`, [`Error::DefaultPubkey`] if either mint is the default pubkey,
+/// [`Error::PoolTypeMismatch`] if `stake_mint` is [`NATIVE_SOL_MINT`], or
+/// [`Error::InvalidStakeToken`] if `stake_mint == receipt_mint`.
+// Mirrors the 7-parameter Solana instruction signature alongside explicit ClientConfig.
+#[allow(clippy::too_many_arguments)]
+pub fn instant_unstake_token_with_config(
+    user: &Pubkey,
+    pool_id: u64,
+    stake_mint: &Pubkey,
+    receipt_mint: &Pubkey,
+    receipt_amount: u64,
+    min_payout_out: u64,
+    payer: Option<&Pubkey>,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("instant_unstake_token", config)?;
+    if receipt_amount == 0 {
+        return Err(Error::ZeroAmount);
+    }
+    reject_default_pubkey(stake_mint, "stake_mint")?;
+    reject_native_sol_mint(stake_mint, "stake_mint")?;
+    reject_default_pubkey(receipt_mint, "receipt_mint")?;
+    if stake_mint == receipt_mint {
+        return Err(Error::InvalidStakeToken);
+    }
+    let fee_payer = match payer {
+        Some(p) => *p,
+        None => *user,
+    };
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let accounts = vec![
+        meta(*user, true, false),
+        meta(fee_payer, true, true),
+        meta(pool, false, false),
+        meta(*stake_mint, false, false),
+        meta(*receipt_mint, false, true),
+        meta(associated_token_address(user, receipt_mint), false, true),
+        meta(associated_token_address(&pool, stake_mint), false, true),
+        meta(associated_token_address(user, stake_mint), false, true),
+        meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(24);
+    data.extend_from_slice(&INSTANT_UNSTAKE_TOKEN_DISC);
+    data.extend_from_slice(&receipt_amount.to_le_bytes());
+    data.extend_from_slice(&min_payout_out.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `instant_unstake_token` instruction targeting [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`instant_unstake_token_with_config`].
+pub fn instant_unstake_token(
+    user: &Pubkey,
+    pool_id: u64,
+    stake_mint: &Pubkey,
+    receipt_mint: &Pubkey,
+    receipt_amount: u64,
+    min_payout_out: u64,
+) -> Result<Instruction, Error> {
+    instant_unstake_token_with_config(
+        user,
+        pool_id,
+        stake_mint,
+        receipt_mint,
+        receipt_amount,
+        min_payout_out,
+        None,
+        &ClientConfig::latest(),
+    )
+}
+
+/// Build an unsigned instant unstake instruction for a decoded [`Pool`].
+///
+/// # Errors
+///
+/// Returns [`Error::SeparatePayerUnsupported`] if a different `payer` is passed for a native SOL
+/// pool, or propagates validation errors from [`instant_unstake_sol_with_config`] /
+/// [`instant_unstake_token_with_config`].
+pub fn instant_unstake_with_config(
+    pool: &Pool,
+    user: &Pubkey,
+    receipt_amount: u64,
+    min_payout_out: u64,
+    payer: Option<&Pubkey>,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    if pool.stake_token == NATIVE_SOL_MINT_KEY {
+        if let Some(fee_payer) = payer {
+            if fee_payer != user {
+                return Err(Error::SeparatePayerUnsupported("instant_unstake_sol"));
+            }
+        }
+        instant_unstake_sol_with_config(
+            user,
+            pool.id,
+            &pool.receipt_token,
+            receipt_amount,
+            min_payout_out,
+            config,
+        )
+    } else {
+        instant_unstake_token_with_config(
+            user,
+            pool.id,
+            &pool.stake_token,
+            &pool.receipt_token,
+            receipt_amount,
+            min_payout_out,
+            payer,
+            config,
+        )
+    }
+}
+
+/// Build an unsigned instant unstake instruction targeting [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`instant_unstake_with_config`].
+pub fn instant_unstake(
+    pool: &Pool,
+    user: &Pubkey,
+    receipt_amount: u64,
+    min_payout_out: u64,
+) -> Result<Instruction, Error> {
+    instant_unstake_with_config(
+        pool,
+        user,
+        receipt_amount,
+        min_payout_out,
+        None,
+        &ClientConfig::latest(),
+    )
+}
+
+/// Build an unsigned permissionless `fulfill_sol_from_treasury` instruction (`IdlTarget::Latest`).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`] or [`Error::DefaultPubkey`]
+/// if `claim_record` or `claimer` is the default pubkey.
+pub fn fulfill_sol_from_treasury_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    claim_record: &Pubkey,
+    claimer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("fulfill_sol_from_treasury", config)?;
+    reject_default_pubkey(claim_record, "claim_record")?;
+    reject_default_pubkey(claimer, "claimer")?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+        meta(*claim_record, false, true),
+        meta(*claimer, false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: FULFILL_SOL_FROM_TREASURY_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned permissionless `fulfill_sol_from_treasury` instruction targeting [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`fulfill_sol_from_treasury_with_config`].
+pub fn fulfill_sol_from_treasury(
+    signer: &Pubkey,
+    pool_id: u64,
+    claim_record: &Pubkey,
+    claimer: &Pubkey,
+) -> Result<Instruction, Error> {
+    fulfill_sol_from_treasury_with_config(
+        signer,
+        pool_id,
+        claim_record,
+        claimer,
+        &ClientConfig::latest(),
+    )
+}
+
+/// Build an unsigned permissionless `fulfill_token_from_treasury` instruction (`IdlTarget::Latest`).
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`IdlTarget::Deployed`], [`Error::DefaultPubkey`]
+/// if `claim_record`, `stake_token`, or `claimer` is the default pubkey, or
+/// [`Error::PoolTypeMismatch`] if `stake_token` is [`NATIVE_SOL_MINT`].
+pub fn fulfill_token_from_treasury_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    claim_record: &Pubkey,
+    stake_token: &Pubkey,
+    claimer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("fulfill_token_from_treasury", config)?;
+    reject_default_pubkey(claim_record, "claim_record")?;
+    reject_default_pubkey(stake_token, "stake_token")?;
+    reject_native_sol_mint(stake_token, "stake_token")?;
+    reject_default_pubkey(claimer, "claimer")?;
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(pool, false, false),
+        meta(*claim_record, false, true),
+        meta(*stake_token, false, false),
+        meta(*claimer, false, false),
+        meta(associated_token_address(&pool, stake_token), false, true),
+        meta(associated_token_address(claimer, stake_token), false, true),
+        meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: FULFILL_TOKEN_FROM_TREASURY_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned permissionless `fulfill_token_from_treasury` instruction targeting [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`fulfill_token_from_treasury_with_config`].
+pub fn fulfill_token_from_treasury(
+    signer: &Pubkey,
+    pool_id: u64,
+    claim_record: &Pubkey,
+    stake_token: &Pubkey,
+    claimer: &Pubkey,
+) -> Result<Instruction, Error> {
+    fulfill_token_from_treasury_with_config(
+        signer,
+        pool_id,
+        claim_record,
+        stake_token,
+        claimer,
+        &ClientConfig::latest(),
+    )
+}
+
 /// A decoded account field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
+    U8(u8),
     U64(u64),
+    I64(i64),
     Pubkey(Pubkey),
     Bool(bool),
+    PoolLifecycle(PoolLifecycle),
 }
 
 const fn decode_bool(byte: u8) -> Result<bool, Error> {
@@ -909,8 +1409,17 @@ impl<'a> Cursor<'a> {
             .map_err(|_| Error::TooShort(account.to_owned()))
     }
 
+    fn read_u8(&mut self, account: &str) -> Result<u8, Error> {
+        let [byte] = self.take::<1>(account)?;
+        Ok(byte)
+    }
+
     fn read_u64(&mut self, account: &str) -> Result<u64, Error> {
         Ok(u64::from_le_bytes(self.take::<8>(account)?))
+    }
+
+    fn read_i64(&mut self, account: &str) -> Result<i64, Error> {
+        Ok(i64::from_le_bytes(self.take::<8>(account)?))
     }
 
     fn read_pubkey(&mut self, account: &str) -> Result<Pubkey, Error> {
@@ -988,6 +1497,12 @@ pub fn decode_account_for(
     if disc != discriminator {
         return Err(Error::WrongDiscriminator(name.to_owned()));
     }
+    if name == "Pool"
+        && data.len() != LEGACY_POOL_ACCOUNT_SIZE
+        && data.len() < EXTENDED_POOL_ACCOUNT_SIZE
+    {
+        return Err(Error::TooShort("Pool".to_owned()));
+    }
     let rest = data.get(8..).unwrap_or(&[]);
     let mut cursor = Cursor::new(rest);
     let mut out = BTreeMap::new();
@@ -996,7 +1511,7 @@ pub fn decode_account_for(
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing field name")))?;
-        if name == "Pool" && field_name == "withdrawer" && data.len() == 176 {
+        if name == "Pool" && field_name == "withdrawer" && data.len() == LEGACY_POOL_ACCOUNT_SIZE {
             out.insert(field_name.to_owned(), Field::Pubkey(SYSTEM_PROGRAM_ID));
             continue;
         }
@@ -1004,7 +1519,9 @@ pub fn decode_account_for(
             Error::InvalidAccountData(format!("{name}.{field_name}: missing field type"))
         })?;
         let value = match kind {
+            "u8" => Field::U8(cursor.read_u8(name)?),
             "u64" => Field::U64(cursor.read_u64(name)?),
+            "i64" => Field::I64(cursor.read_i64(name)?),
             "pubkey" => Field::Pubkey(cursor.read_pubkey(name)?),
             "bool" => Field::Bool(cursor.read_bool(name)?),
             other => {
@@ -1014,6 +1531,17 @@ pub fn decode_account_for(
             }
         };
         out.insert(field_name.to_owned(), value);
+    }
+    if name == "Pool" {
+        let lifecycle = if data.len() == LEGACY_POOL_ACCOUNT_SIZE {
+            PoolLifecycle::Active
+        } else {
+            let Some(&lifecycle_byte) = data.get(POOL_LIFECYCLE_OFFSET) else {
+                return Err(Error::TooShort("Pool".to_owned()));
+            };
+            PoolLifecycle::from_wire(lifecycle_byte)?
+        };
+        out.insert("lifecycle".to_owned(), Field::PoolLifecycle(lifecycle));
     }
     Ok(out)
 }
@@ -1039,7 +1567,9 @@ pub struct Global {
 /// A Synatra pool account. Rates are integers scaled by 100000 (`RATE_SCALE`).
 ///
 /// Legacy un-migrated `176`-byte pools decode with `withdrawer` set to the default pubkey
-/// (`11111111111111111111111111111111`), matching on-chain semantics.
+/// (`11111111111111111111111111111111`) and `lifecycle` set to [`PoolLifecycle::Active`],
+/// matching on-chain semantics. Extended `>= 325`-byte accounts decode `lifecycle` at byte
+/// offset `324` (`176 + 32 + 58 * 2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pool {
     pub id: u64,
@@ -1052,6 +1582,7 @@ pub struct Pool {
     pub receipt_max_supply: u64,
     pub nonce: u64,
     pub withdrawer: Pubkey,
+    pub lifecycle: PoolLifecycle,
 }
 
 /// A claim opened by an unstake; `fulfilled` means it has been paid.
@@ -1105,13 +1636,15 @@ impl Pool {
     /// [`IdlTarget`] without heap allocation.
     ///
     /// Both [`IdlTarget::Deployed`] and [`IdlTarget::Latest`] accept `176`-byte legacy pools
-    /// (`withdrawer` defaults to `11111111111111111111111111111111`) and `>= 208`-byte
-    /// migrated/new pools (decoding `withdrawer` and ignoring trailing internal rolling-window
-    /// bytes), while rejecting truncated `< 176` or partial `177..=207` buffers.
+    /// (`withdrawer` = `11111111111111111111111111111111`, `lifecycle` = [`PoolLifecycle::Active`])
+    /// and `>= 325`-byte migrated/new pools (decoding `withdrawer` and 1-byte `lifecycle` at
+    /// offset `324`), while rejecting truncated `< 176` or partial `177..=324` buffers and unknown
+    /// lifecycle bytes `>= 3`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or
+    /// [`Error::InvalidPoolLifecycle`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
@@ -1129,10 +1662,15 @@ impl Pool {
         let unstake_rate = cursor.read_u64("Pool")?;
         let receipt_max_supply = cursor.read_u64("Pool")?;
         let nonce = cursor.read_u64("Pool")?;
-        let withdrawer = if cursor.bytes.is_empty() {
-            SYSTEM_PROGRAM_ID
+        let (withdrawer, lifecycle) = if data.len() == LEGACY_POOL_ACCOUNT_SIZE {
+            (SYSTEM_PROGRAM_ID, PoolLifecycle::Active)
         } else {
-            cursor.read_pubkey("Pool")?
+            let Some(&lifecycle_byte) = data.get(POOL_LIFECYCLE_OFFSET) else {
+                return Err(Error::TooShort("Pool".to_owned()));
+            };
+            let withdrawer = cursor.read_pubkey("Pool")?;
+            let lifecycle = PoolLifecycle::from_wire(lifecycle_byte)?;
+            (withdrawer, lifecycle)
         };
         Ok(Self {
             id,
@@ -1145,16 +1683,18 @@ impl Pool {
             receipt_max_supply,
             nonce,
             withdrawer,
+            lifecycle,
         })
     }
 
     /// Decode a [`Pool`] account directly from raw Borsh account bytes without heap allocation
-    /// (accepts `176`-byte legacy and `>= 208`-byte migrated pools, rejects partial `177..=207`
-    /// buffers).
+    /// (accepts `176`-byte legacy and `>= 325`-byte migrated pools, rejects partial `177..=324`
+    /// buffers and unknown lifecycle bytes).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or
+    /// [`Error::InvalidPoolLifecycle`].
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
         Self::decode_for(data, IdlTarget::Latest)
     }
