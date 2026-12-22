@@ -406,23 +406,50 @@ fn admin_instructions() {
                     .unwrap()
                 }
             }
-            "fulfill_sol" => admin::fulfill_sol_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["nonce"].as_u64().unwrap(),
-                &key(&p["claimer"]),
-                &cfg,
-            )
-            .unwrap(),
-            "fulfill_token" => admin::fulfill_token_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["nonce"].as_u64().unwrap(),
-                &key(&p["stake_token"]),
-                &key(&p["claimer"]),
-                &cfg,
-            )
-            .unwrap(),
+            "fulfill_sol" => {
+                if let Some(seed) = p.get("claim_seed").and_then(Value::as_str) {
+                    admin::fulfill_sol_target_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        ClaimTarget::V2Seed(seed.parse().unwrap()),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::fulfill_sol_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["nonce"].as_u64().unwrap(),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
+            "fulfill_token" => {
+                if let Some(seed) = p.get("claim_seed").and_then(Value::as_str) {
+                    admin::fulfill_token_target_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        ClaimTarget::V2Seed(seed.parse().unwrap()),
+                        &key(&p["stake_token"]),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::fulfill_token_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["nonce"].as_u64().unwrap(),
+                        &key(&p["stake_token"]),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
             "withdraw_sol" => {
                 if p.get("include_global").and_then(Value::as_bool) == Some(true) {
                     admin::withdraw_sol_as_admin_with_config(
@@ -671,6 +698,19 @@ fn accounts_and_math() {
     let global = Global::decode(&data(&v["accounts"][2]["data"])).unwrap();
     assert_eq!(global.count, 6);
     assert!(!global.allow_public_pool_creation);
+    assert_eq!(global.pending_admin, system_program_id());
+    assert_eq!(global.pending_admin_ready_at, 0);
+
+    let latest_global = Global::decode_for(
+        &data(&v["latestAccounts"][2]["data"]),
+        IdlTarget::Latest,
+    )
+    .unwrap();
+    assert_eq!(latest_global.admin, key(&v["manager"]));
+    assert_eq!(latest_global.count, 6);
+    assert!(!latest_global.allow_public_pool_creation);
+    assert_eq!(latest_global.pending_admin, key(&v["oracle"]));
+    assert_eq!(latest_global.pending_admin_ready_at, 1_760_000_000);
 
     for m in v["rateMath"].as_array().unwrap() {
         let amount: u64 = m["amount"].as_str().unwrap().parse().unwrap();

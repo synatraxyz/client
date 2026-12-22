@@ -65,6 +65,7 @@
     "typecheck": "node scripts/typecheck.mjs",
     "release:cert": "node scripts/release-cert.mjs",
     "release:verify": "node scripts/release-cert.mjs verify",
+    "release:publish": "node scripts/publish-release.mjs",
     "mcp": "node mcp/server.js",
     "vectors": "node test/vectors.js"
   },
@@ -120,6 +121,7 @@
     ]
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   }
 }

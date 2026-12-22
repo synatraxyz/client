@@ -442,13 +442,34 @@ class AdminInstructionTest(unittest.TestCase):
                     idl_target=target,
                 )
             elif name == 'fulfill_sol':
-                ix = sc_admin.fulfill_sol_instruction(
-                    p['signer'], p['pool_id'], p['nonce'], p['claimer'], idl_target=target
-                )
+                if 'claim_seed' in p:
+                    ix = sc_admin.fulfill_sol_instruction(
+                        p['signer'],
+                        p['pool_id'],
+                        None,
+                        p['claimer'],
+                        claim_seed=int(p['claim_seed']),
+                        idl_target=target,
+                    )
+                else:
+                    ix = sc_admin.fulfill_sol_instruction(
+                        p['signer'], p['pool_id'], p['nonce'], p['claimer'], idl_target=target
+                    )
             elif name == 'fulfill_token':
-                ix = sc_admin.fulfill_token_instruction(
-                    p['signer'], p['pool_id'], p['nonce'], p['stake_token'], p['claimer'], idl_target=target
-                )
+                if 'claim_seed' in p:
+                    ix = sc_admin.fulfill_token_instruction(
+                        p['signer'],
+                        p['pool_id'],
+                        None,
+                        p['stake_token'],
+                        p['claimer'],
+                        claim_seed=int(p['claim_seed']),
+                        idl_target=target,
+                    )
+                else:
+                    ix = sc_admin.fulfill_token_instruction(
+                        p['signer'], p['pool_id'], p['nonce'], p['stake_token'], p['claimer'], idl_target=target
+                    )
             elif name == 'withdraw_sol':
                 ix = sc_admin.withdraw_sol_instruction(
                     p['manager'],
@@ -599,6 +620,105 @@ class AdminInstructionTest(unittest.TestCase):
             self.assertEqual(
                 sc_admin.withdraw_instruction(USER, tok_pool, 500_000, USER, idl_target=target),
                 sc_admin.withdraw_token_instruction(USER, 1, 500_000, usdc, USER, idl_target=target),
+            )
+
+    def test_create_pool_remaining_stake_mint_and_claim_v2_fulfill(self):
+        usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
+        ysol, yusd = (sc.Pubkey(m) for m in VECTORS['receiptMints'])
+        zero = sc.Pubkey(b'\x00' * 32)
+        explicit_claim = sc.Pubkey(VECTORS['destination'])
+
+        # create_pool: 6 accounts for SOL/deployed, SPL/deployed, SOL/latest; 7 accounts for SPL/latest
+        dep_sol = sc_admin.create_pool_instruction(
+            USER, 0, USER, None, sc.NATIVE_SOL_MINT, ysol, 100_000, 99_999, 1_000_000, idl_target='deployed'
+        )
+        dep_spl = sc_admin.create_pool_instruction(
+            USER, 1, USER, None, usdc, yusd, 100_000, 99_999, 1_000_000, idl_target='deployed'
+        )
+        lat_sol = sc_admin.create_pool_instruction(
+            USER, 0, USER, None, sc.NATIVE_SOL_MINT, ysol, 100_000, 99_999, 1_000_000, idl_target='latest'
+        )
+        lat_spl = sc_admin.create_pool_instruction(
+            USER, 1, USER, None, usdc, yusd, 100_000, 99_999, 1_000_000, idl_target='latest'
+        )
+        self.assertEqual(len(dep_sol.accounts), 6)
+        self.assertEqual(len(dep_spl.accounts), 6)
+        self.assertEqual(len(lat_sol.accounts), 6)
+        self.assertEqual(len(lat_spl.accounts), 7)
+        self.assertEqual(lat_spl.accounts[6], sc.AccountMeta(usdc, False, False))
+
+        # Active-mode fulfill_sol / fulfill_token / fulfill for claim-v2 and explicit claim_record
+        sol_pool = {'id': 0, 'stake_token': sc.NATIVE_SOL_MINT}
+        tok_pool = {'id': 1, 'stake_token': usdc}
+        v2_sol_pda = sc.claim_v2_address(0, USER, 99)
+        v2_tok_pda = sc.claim_v2_address(1, USER, 77)
+
+        ix_sol_v2 = sc_admin.fulfill_sol_instruction(USER, 0, None, USER, claim_seed=99, idl_target='latest')
+        self.assertEqual(ix_sol_v2.accounts[2].pubkey, v2_sol_pda)
+        self.assertEqual(
+            sc_admin.fulfill_instruction(
+                USER,
+                sol_pool,
+                {'pool_id': 0, 'nonce': 99, 'claimer': USER, 'fulfilled': False},
+                claim_seed=99,
+                idl_target='latest',
+            ),
+            ix_sol_v2,
+        )
+
+        ix_tok_v2 = sc_admin.fulfill_token_instruction(
+            USER, 1, None, usdc, USER, claim_seed=77, idl_target='latest'
+        )
+        self.assertEqual(ix_tok_v2.accounts[2].pubkey, v2_tok_pda)
+        self.assertEqual(
+            sc_admin.fulfill_instruction(
+                USER,
+                tok_pool,
+                {'pool_id': 1, 'nonce': 77, 'claimer': USER, 'fulfilled': False},
+                claim_seed=77,
+                idl_target='latest',
+            ),
+            ix_tok_v2,
+        )
+
+        ix_sol_explicit = sc_admin.fulfill_sol_instruction(
+            USER, 0, None, USER, claim_record=explicit_claim, idl_target='latest'
+        )
+        self.assertEqual(ix_sol_explicit.accounts[2].pubkey, explicit_claim)
+        self.assertEqual(
+            sc_admin.fulfill_instruction(
+                USER,
+                sol_pool,
+                {'pool_id': 0, 'nonce': 99, 'claimer': USER, 'fulfilled': False},
+                claim_record_address=explicit_claim,
+                idl_target='latest',
+            ),
+            ix_sol_explicit,
+        )
+
+        # Reject ambiguous, missing, default, or mismatched targets
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_sol_instruction(USER, 0, None, USER)
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_sol_instruction(USER, 0, 1, USER, claim_seed=99)
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_sol_instruction(USER, 0, None, USER, claim_seed=99, claim_record=explicit_claim)
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_sol_instruction(USER, 0, None, USER, claim_record=zero)
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_instruction(
+                USER,
+                sol_pool,
+                {'pool_id': 0, 'nonce': 98, 'claimer': USER, 'fulfilled': False},
+                claim_seed=99,
+            )
+        with self.assertRaises(ValueError):
+            sc_admin.fulfill_instruction(
+                USER,
+                sol_pool,
+                {'pool_id': 0, 'nonce': 99, 'claimer': USER, 'fulfilled': False},
+                claim_seed=99,
+                claim_record_address=explicit_claim,
             )
 
     def test_admin_instruction_program_id_overrides(self):

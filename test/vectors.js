@@ -313,6 +313,16 @@ export const buildVectors = async () => {
 
   // Admin instructions across both `deployed` and `latest` targets
   const buildAdminCases = (idl, coder, target) => {
+    const createPoolUnstakeRate = target === 'latest' ? '99999' : '100000'
+    const splCreatePoolKeys = [
+      ...buildKeysFromIdl(idl, 'create_pool', {
+        signer: USER,
+        global: globalPda,
+        pool: pool2,
+        receipt_token: RECEIPTS[1],
+      }),
+      ...(target === 'latest' ? [meta(USDC, false, false)] : []),
+    ]
     const cases = [
       {
         target,
@@ -343,22 +353,17 @@ export const buildVectors = async () => {
           stake_token: USDC.toBase58(),
           receipt_token: RECEIPTS[1].toBase58(),
           stake_rate: '100000',
-          unstake_rate: '100000',
+          unstake_rate: createPoolUnstakeRate,
           receipt_max_supply: '1000000000000',
           nonce: '0',
         },
-        keys: buildKeysFromIdl(idl, 'create_pool', {
-          signer: USER,
-          global: globalPda,
-          pool: pool2,
-          receipt_token: RECEIPTS[1],
-        }),
+        keys: splCreatePoolKeys,
         data: coder
           .encode('create_pool', {
             manager: MANAGER,
             stake_token: USDC,
             stake_rate: new BN(100_000),
-            unstake_rate: new BN(100_000),
+            unstake_rate: new BN(createPoolUnstakeRate),
             receipt_max_supply: new BN('1000000000000'),
             nonce: new BN(0),
             oracle: ORACLE,
@@ -513,22 +518,17 @@ export const buildVectors = async () => {
             stake_token: USDC.toBase58(),
             receipt_token: RECEIPTS[1].toBase58(),
             stake_rate: '100000',
-            unstake_rate: '100000',
+            unstake_rate: createPoolUnstakeRate,
             receipt_max_supply: '1000000000000',
             nonce: '0',
           },
-          keys: buildKeysFromIdl(idl, 'create_pool', {
-            signer: USER,
-            global: globalPda,
-            pool: pool2,
-            receipt_token: RECEIPTS[1],
-          }),
+          keys: splCreatePoolKeys,
           data: coder
             .encode('create_pool', {
               manager: MANAGER,
               stake_token: USDC,
               stake_rate: new BN(100_000),
-              unstake_rate: new BN(100_000),
+              unstake_rate: new BN(createPoolUnstakeRate),
               receipt_max_supply: new BN('1000000000000'),
               nonce: new BN(0),
               oracle: null,
@@ -729,6 +729,82 @@ export const buildVectors = async () => {
 
     if (target === 'latest') {
       cases.push(
+        {
+          target,
+          name: 'create_pool',
+          variant: 'native_sol',
+          params: {
+            signer: USER.toBase58(),
+            pool_id: 0,
+            manager: MANAGER.toBase58(),
+            oracle: ORACLE.toBase58(),
+            withdrawer: PAYER.toBase58(),
+            stake_token: SOL.toBase58(),
+            receipt_token: RECEIPTS[0].toBase58(),
+            stake_rate: '100000',
+            unstake_rate: '99999',
+            receipt_max_supply: '1000000000000',
+            nonce: '0',
+          },
+          keys: buildKeysFromIdl(idl, 'create_pool', {
+            signer: USER,
+            global: globalPda,
+            pool: pool0,
+            receipt_token: RECEIPTS[0],
+          }),
+          data: coder
+            .encode('create_pool', {
+              manager: MANAGER,
+              stake_token: SOL,
+              stake_rate: new BN(100_000),
+              unstake_rate: new BN(99_999),
+              receipt_max_supply: new BN('1000000000000'),
+              nonce: new BN(0),
+              oracle: ORACLE,
+              withdrawer: PAYER,
+            })
+            .toString('hex'),
+        },
+        {
+          target,
+          name: 'fulfill_sol',
+          variant: 'claim_v2',
+          params: {
+            signer: MANAGER.toBase58(),
+            pool_id: 0,
+            claim_seed: '99',
+            claimer: USER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'fulfill_sol', {
+            signer: MANAGER,
+            pool: pool0,
+            claim_record: getClaimRecordV2Pda(PROGRAM_ID, 0, USER, '99'),
+            claimer: USER,
+          }),
+          data: coder.encode('fulfill_sol', {}).toString('hex'),
+        },
+        {
+          target,
+          name: 'fulfill_token',
+          variant: 'claim_v2',
+          params: {
+            signer: MANAGER.toBase58(),
+            pool_id: 1,
+            claim_seed: '77',
+            stake_token: USDC.toBase58(),
+            claimer: USER.toBase58(),
+          },
+          keys: buildKeysFromIdl(idl, 'fulfill_token', {
+            signer: MANAGER,
+            pool: pool1,
+            claim_record: getClaimRecordV2Pda(PROGRAM_ID, 1, USER, '77'),
+            stake_token: USDC,
+            claimer: USER,
+            fulfiller_stake_ata: ata(MANAGER, USDC),
+            claimer_stake_ata: ata(USER, USDC),
+          }),
+          data: coder.encode('fulfill_token', {}).toString('hex'),
+        },
         {
           target,
           name: 'pause',

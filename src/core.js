@@ -1373,7 +1373,7 @@ export class SynatraCore {
     return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
   }
 
-  async _resolveTreasuryClaimTarget(poolId, nonce, opts = {}) {
+  _parseClaimTarget(poolId, nonce, opts = {}) {
     const hasAddress = opts.claimRecordAddress !== undefined && opts.claimRecordAddress !== null
     const hasSeed = opts.claimSeed !== undefined && opts.claimSeed !== null
     const hasNonce = nonce !== undefined && nonce !== null
@@ -1385,40 +1385,94 @@ export class SynatraCore {
       throw new Error('Pass nonce=null/undefined when targeting a claim by claimRecordAddress or claimSeed')
     }
 
-    let claimRecordPublicKey
-    let expectedNonce = nonce
-    let checkNonce = false
     if (hasAddress) {
-      claimRecordPublicKey = asPublicKey(opts.claimRecordAddress, 'claimRecordAddress')
+      const claimRecordPublicKey = asPublicKey(opts.claimRecordAddress, 'claimRecordAddress')
       if (claimRecordPublicKey.equals(PublicKey.default)) {
         throw new Error('claimRecordAddress cannot be the default public key')
       }
-    } else if (hasSeed) {
+      return {
+        kind: 'address',
+        claimRecordPublicKey,
+        expectedNonce: nonce,
+        checkNonce: false,
+      }
+    }
+    if (hasSeed) {
       const parsedSeed = parseNonNegativeU64(opts.claimSeed, 'claimSeed')
-      const rawClaimer = opts.claimRecord?.claimer ?? opts.claimer
-      const claimerKey = asPublicKey(rawClaimer, 'claimer')
+      const recordClaimer =
+        opts.claimRecord?.claimer !== undefined && opts.claimRecord?.claimer !== null
+          ? asPublicKey(opts.claimRecord.claimer, 'claimer')
+          : null
+      const optClaimer =
+        opts.claimer !== undefined && opts.claimer !== null
+          ? asPublicKey(opts.claimer, 'claimer')
+          : null
+      if (recordClaimer && optClaimer && !recordClaimer.equals(optClaimer)) {
+        throw new Error('Claimer mismatch: opts.claimer does not match claimRecord.claimer')
+      }
+      const claimerKey = recordClaimer ?? optClaimer ?? asPublicKey(undefined, 'claimer')
       if (claimerKey.equals(PublicKey.default)) {
         throw new Error('claimer cannot be the default public key')
       }
-      claimRecordPublicKey = this._getClaimRecordV2PublicKey(poolId, claimerKey, parsedSeed)
-      expectedNonce = parsedSeed
-      checkNonce = true
-    } else if (hasNonce) {
-      const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
-      claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
-      expectedNonce = parsedNonce
-      checkNonce = true
-    } else {
-      throw new Error('Provide nonce, claimSeed (with claimer), or claimRecordAddress')
+      return {
+        kind: 'v2',
+        claimRecordPublicKey: this._getClaimRecordV2PublicKey(poolId, claimerKey, parsedSeed),
+        claimerKey,
+        parsedSeed,
+        expectedNonce: parsedSeed,
+        checkNonce: true,
+      }
     }
+    if (hasNonce) {
+      const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
+      return {
+        kind: 'legacy',
+        claimRecordPublicKey: this._getClaimRecordPublicKey(poolId, parsedNonce),
+        parsedNonce,
+        expectedNonce: parsedNonce,
+        checkNonce: true,
+      }
+    }
+    throw new Error('Provide nonce, claimSeed (with claimer), or claimRecordAddress')
+  }
 
-    const record = opts.claimRecord || (await this._fetchClaimRecordByKey(claimRecordPublicKey))
-    this._validateClaimRecord(record, poolId, expectedNonce, { checkNonce })
+  _fetchClaimRecordForTarget(poolId, target) {
+    switch (target.kind) {
+      case 'legacy':
+        return this.getClaimRecord(poolId, target.parsedNonce)
+      case 'v2':
+        return this.getClaimRecordV2(poolId, target.claimerKey, target.parsedSeed)
+      case 'address':
+        return this._fetchClaimRecordByKey(target.claimRecordPublicKey)
+      default:
+        throw new Error(`Unsupported claim target kind: ${String(target.kind)}`)
+    }
+  }
+
+  _finalizeClaimTarget(poolId, target, record) {
+    this._validateClaimRecord(record, poolId, target.expectedNonce, {
+      checkNonce: target.checkNonce,
+    })
     const claimer = asPublicKey(record.claimer, 'claimer')
     if (claimer.equals(PublicKey.default)) {
       throw new Error('claimer cannot be the default public key')
     }
-    return { claimRecordPublicKey, claimer }
+    if (target.kind === 'v2' && !claimer.equals(target.claimerKey)) {
+      throw new Error(
+        'Claim record claimer mismatch: claimRecord.claimer does not match claimSeed claimer'
+      )
+    }
+    return { claimRecordPublicKey: target.claimRecordPublicKey, claimer }
+  }
+
+  async _resolveClaimTarget(poolId, nonce, opts = {}) {
+    const target = this._parseClaimTarget(poolId, nonce, opts)
+    const record = opts.claimRecord || (await this._fetchClaimRecordForTarget(poolId, target))
+    return this._finalizeClaimTarget(poolId, target, record)
+  }
+
+  async _resolveTreasuryClaimTarget(poolId, nonce, opts = {}) {
+    return this._resolveClaimTarget(poolId, nonce, opts)
   }
 
   /**

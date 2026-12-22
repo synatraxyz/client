@@ -2366,4 +2366,208 @@ describe('ADR-010 PoolLifecycle, Unwind/V2 Public & Admin Builders', () => {
     expect(cancelIx.keys).toHaveLength(2)
     expect(coder.decode(cancelIx.data).name).toBe('cancel_admin_proposal')
   })
+
+  test('create_pool appends readonly stake_mint remaining account only for SPL pools on latest (ADR-010 M2/L3)', async () => {
+    const deployedAdmin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
+      idlTarget: 'deployed',
+    })
+    const latestAdmin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
+      idlTarget: 'latest',
+    })
+    const signer = Keypair.generate().publicKey
+    const manager = Keypair.generate().publicKey
+    const stakeMint = Keypair.generate().publicKey
+    const receiptMint = Keypair.generate().publicKey
+
+    const baseParams = {
+      poolId: 2,
+      manager,
+      oracle: null,
+      withdrawer: null,
+      receiptToken: receiptMint,
+      stakeRate: 100_000,
+      unstakeRate: 99_999,
+      receiptMaxSupply: 1_000_000,
+      nonce: 0,
+    }
+
+    const deployedSol = await deployedAdmin.buildCreatePoolInstruction(
+      { ...baseParams, stakeToken: SOL_MINT },
+      { signer }
+    )
+    const deployedSpl = await deployedAdmin.buildCreatePoolInstruction(
+      { ...baseParams, stakeToken: stakeMint },
+      { signer }
+    )
+    const latestSol = await latestAdmin.buildCreatePoolInstruction(
+      { ...baseParams, stakeToken: SOL_MINT },
+      { signer }
+    )
+    const latestSpl = await latestAdmin.buildCreatePoolInstruction(
+      { ...baseParams, stakeToken: stakeMint },
+      { signer }
+    )
+
+    expect(deployedSol.keys).toHaveLength(6)
+    expect(deployedSpl.keys).toHaveLength(6)
+    expect(latestSol.keys).toHaveLength(6)
+    expect(latestSpl.keys).toHaveLength(7)
+    expect(latestSpl.keys[6]).toEqual({
+      pubkey: stakeMint,
+      isSigner: false,
+      isWritable: false,
+    })
+  })
+
+  test('Active-mode fulfillSol / fulfillToken / fulfill support claim-v2 PDAs and explicit claimRecordAddress (ADR-010 M1)', async () => {
+    const signerKp = Keypair.generate()
+    const signer = signerKp.publicKey
+    const claimer = Keypair.generate().publicKey
+    const otherClaimer = Keypair.generate().publicKey
+    const stakeMint = Keypair.generate().publicKey
+    const explicitClaim = Keypair.generate().publicKey
+    const admin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
+      idlTarget: 'latest',
+    })
+
+    const v2SolPda = getClaimRecordV2Pda(admin.programPublicKey, 0, claimer, 99)
+    const v2SplPda = getClaimRecordV2Pda(admin.programPublicKey, 1, claimer, 77)
+    const solPool = { id: 0, stakeToken: SOL_MINT }
+    const splPool = { id: 1, stakeToken: stakeMint }
+    const solV2Record = { poolId: 0, nonce: 99, claimer, fulfilled: false }
+    const splV2Record = { poolId: 1, nonce: 77, claimer, fulfilled: false }
+
+    const solV2Ix = await admin.buildFulfillSolInstruction(0, null, {
+      signer,
+      pool: solPool,
+      claimSeed: 99,
+      claimRecord: solV2Record,
+    })
+    expect(solV2Ix.keys).toHaveLength(5)
+    expect(solV2Ix.keys[2].pubkey.equals(v2SolPda)).toBe(true)
+    expect(solV2Ix.keys[3].pubkey.equals(claimer)).toBe(true)
+
+    const solExplicitIx = await admin.buildFulfillSolInstruction(0, undefined, {
+      signer,
+      pool: solPool,
+      claimRecordAddress: explicitClaim,
+      claimRecord: solV2Record,
+    })
+    expect(solExplicitIx.keys[2].pubkey.equals(explicitClaim)).toBe(true)
+
+    const splV2Ix = await admin.buildFulfillTokenInstruction(1, null, {
+      signer,
+      pool: splPool,
+      claimSeed: 77,
+      claimRecord: splV2Record,
+    })
+    expect(splV2Ix.keys).toHaveLength(10)
+    expect(splV2Ix.keys[2].pubkey.equals(v2SplPda)).toBe(true)
+    expect(splV2Ix.keys[4].pubkey.equals(claimer)).toBe(true)
+
+    const dispatchSolV2 = await admin.buildFulfillInstruction(0, null, {
+      signer,
+      pool: solPool,
+      claimSeed: 99,
+      claimRecord: solV2Record,
+    })
+    expect(dispatchSolV2).toEqual(solV2Ix)
+
+    const dispatchSplV2 = await admin.buildFulfillInstruction(1, null, {
+      signer,
+      pool: splPool,
+      claimSeed: 77,
+      claimRecord: splV2Record,
+    })
+    expect(dispatchSplV2).toEqual(splV2Ix)
+
+    // Fetching via getClaimRecordV2 when only claimSeed + claimer are supplied
+    const fetchedAdmin = new SynatraAdminClient(RPC_URL, signerKp, undefined, 0, false, {
+      idlTarget: 'latest',
+    })
+    let v2FetchCalls = 0
+    fetchedAdmin.getClaimRecordV2 = async (poolId, who, seed) => {
+      v2FetchCalls += 1
+      expect(poolId).toBe(0)
+      expect(who.equals(claimer)).toBe(true)
+      expect(seed).toBe(99n)
+      return solV2Record
+    }
+    const fetchedSolIx = await fetchedAdmin.buildFulfillSolInstruction(0, null, {
+      signer,
+      claimSeed: 99,
+      claimer,
+    })
+    expect(v2FetchCalls).toBe(1)
+    expect(fetchedSolIx.keys[2].pubkey.equals(v2SolPda)).toBe(true)
+
+    // Direct RPC helpers forward opts (claimSeed / claimRecordAddress)
+    const sent = []
+    fetchedAdmin._sendInstruction = async (ix) => {
+      sent.push(ix)
+      return `sig-${sent.length}`
+    }
+    fetchedAdmin.getPool = async (id) => (id === 0 ? solPool : splPool)
+    expect(
+      await fetchedAdmin.fulfillSol(0, null, { claimSeed: 99, claimRecord: solV2Record })
+    ).toBe('sig-1')
+    expect(
+      await fetchedAdmin.fulfillToken(1, null, { claimSeed: 77, claimRecord: splV2Record })
+    ).toBe('sig-2')
+    expect(
+      await fetchedAdmin.fulfill(0, null, {
+        claimRecordAddress: explicitClaim,
+        claimRecord: solV2Record,
+      })
+    ).toBe('sig-3')
+    expect(sent[0].keys[2].pubkey.equals(v2SolPda)).toBe(true)
+    expect(sent[1].keys[2].pubkey.equals(v2SplPda)).toBe(true)
+    expect(sent[2].keys[2].pubkey.equals(explicitClaim)).toBe(true)
+
+    // Fail-closed validation on ambiguous/conflicting/missing targets
+    await expect(
+      admin.buildFulfillSolInstruction(0, 1, {
+        signer,
+        claimSeed: 99,
+        claimRecord: solV2Record,
+      })
+    ).rejects.toThrow(/nonce=null/)
+    await expect(
+      admin.buildFulfillSolInstruction(0, null, {
+        signer,
+        claimSeed: 99,
+        claimRecordAddress: explicitClaim,
+        claimRecord: solV2Record,
+      })
+    ).rejects.toThrow(/not both/)
+    await expect(
+      admin.buildFulfillSolInstruction(0, null, {
+        signer,
+        claimRecord: solV2Record,
+      })
+    ).rejects.toThrow(/Provide nonce/)
+    await expect(
+      admin.buildFulfillSolInstruction(0, null, {
+        signer,
+        claimSeed: 99,
+        claimer: otherClaimer,
+        claimRecord: solV2Record,
+      })
+    ).rejects.toThrow(/Claimer mismatch/)
+    await expect(
+      admin.buildFulfillSolInstruction(0, null, {
+        signer,
+        claimRecordAddress: PublicKey.default,
+        claimRecord: solV2Record,
+      })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildFulfillTokenInstruction(1, null, {
+        signer,
+        pool: splPool,
+        claimSeed: 78,
+        claimRecord: splV2Record,
+      })
+    ).rejects.toThrow(/nonce mismatch/)
+  })
 })

@@ -21,6 +21,7 @@ from .client import (
     _reject_native_sol,
     _uint,
     claim_address,
+    claim_v2_address,
     decode_account,
     get_associated_token_address,
     global_address,
@@ -121,6 +122,12 @@ def create_pool_instruction(
         'withdrawer': opt_withdrawer,
     }
 
+    remaining = (
+        [AccountMeta(stake_key, False, False)]
+        if idl_target == 'latest' and stake_key != NATIVE_SOL_MINT
+        else None
+    )
+
     return _build_instruction(
         'create_pool',
         {
@@ -130,6 +137,7 @@ def create_pool_instruction(
             'receipt_token': receipt_key,
         },
         args,
+        remaining_accounts=remaining,
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -188,23 +196,58 @@ def update_limit_instruction(
     )
 
 
+def _resolve_claim_record_pubkey(
+    pool_id: int,
+    nonce: Optional[int],
+    claimer: Pubkey,
+    *,
+    claim_record: Optional[Union[Pubkey, str]] = None,
+    claim_seed: Optional[int] = None,
+    program_id: Pubkey = PROGRAM_ID,
+) -> Pubkey:
+    target_count = (
+        int(nonce is not None)
+        + int(claim_record is not None)
+        + int(claim_seed is not None)
+    )
+    if target_count != 1:
+        raise ValueError('Specify exactly one of nonce, claim_seed, or claim_record')
+    if claim_record is not None:
+        return _reject_default(_as_pubkey(claim_record), 'claim_record')
+    if claim_seed is not None:
+        return claim_v2_address(pool_id, claimer, claim_seed, program_id)
+    assert nonce is not None
+    return claim_address(pool_id, nonce, program_id)
+
+
 def fulfill_sol_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
-    nonce: int,
+    nonce: Optional[int],
     claimer: Union[Pubkey, str],
     *,
+    claim_record: Optional[Union[Pubkey, str]] = None,
+    claim_seed: Optional[int] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `fulfill_sol` instruction."""
+    """Build an unsigned `fulfill_sol` instruction for a legacy nonce, v2 claim_seed, or explicit claim_record."""
+    claimer_key = _reject_default(_as_pubkey(claimer), 'claimer')
+    claim_key = _resolve_claim_record_pubkey(
+        pool_id,
+        nonce,
+        claimer_key,
+        claim_record=claim_record,
+        claim_seed=claim_seed,
+        program_id=program_id,
+    )
     return _build_instruction(
         'fulfill_sol',
         {
             'signer': _as_pubkey(signer),
             'pool': pool_address(pool_id, program_id),
-            'claim_record': claim_address(pool_id, nonce, program_id),
-            'claimer': _reject_default(_as_pubkey(claimer), 'claimer'),
+            'claim_record': claim_key,
+            'claimer': claimer_key,
         },
         {},
         idl_target=idl_target,
@@ -216,26 +259,36 @@ def fulfill_sol_instruction(
 def fulfill_token_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
-    nonce: int,
+    nonce: Optional[int],
     stake_token: Union[Pubkey, str],
     claimer: Union[Pubkey, str],
     *,
+    claim_record: Optional[Union[Pubkey, str]] = None,
+    claim_seed: Optional[int] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `fulfill_token` instruction."""
+    """Build an unsigned `fulfill_token` instruction for a legacy nonce, v2 claim_seed, or explicit claim_record."""
     signer_key = _as_pubkey(signer)
     stake_mint = _reject_native_sol(
         _reject_default(_as_pubkey(stake_token), 'stake_token'),
         'stake_token',
     )
     claimer_key = _reject_default(_as_pubkey(claimer), 'claimer')
+    claim_key = _resolve_claim_record_pubkey(
+        pool_id,
+        nonce,
+        claimer_key,
+        claim_record=claim_record,
+        claim_seed=claim_seed,
+        program_id=program_id,
+    )
     return _build_instruction(
         'fulfill_token',
         {
             'signer': signer_key,
             'pool': pool_address(pool_id, program_id),
-            'claim_record': claim_address(pool_id, nonce, program_id),
+            'claim_record': claim_key,
             'stake_token': stake_mint,
             'claimer': claimer_key,
             'fulfiller_stake_ata': get_associated_token_address(signer_key, stake_mint),
@@ -253,30 +306,46 @@ def fulfill_instruction(
     pool: dict,
     claim_record: dict,
     *,
+    claim_record_address: Optional[Union[Pubkey, str]] = None,
+    claim_seed: Optional[int] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned fulfill instruction, picking `fulfill_sol` or `fulfill_token`."""
+    if claim_record_address is not None and claim_seed is not None:
+        raise ValueError('Specify either claim_record_address or claim_seed, not both')
     if claim_record.get('fulfilled') is True:
         raise ValueError('claim record is already fulfilled')
     if 'pool_id' in claim_record and claim_record['pool_id'] is not None:
         if _uint(claim_record['pool_id']) != _uint(pool['id']):
             raise ValueError('claim record pool_id does not match pool id')
+    if claim_seed is not None and 'nonce' in claim_record and claim_record['nonce'] is not None:
+        if _uint(claim_record['nonce']) != _uint(claim_seed):
+            raise ValueError('claim record nonce does not match claim_seed')
+    nonce_arg = (
+        None
+        if (claim_record_address is not None or claim_seed is not None)
+        else claim_record['nonce']
+    )
     if _as_pubkey(pool['stake_token']) == NATIVE_SOL_MINT:
         return fulfill_sol_instruction(
             signer,
             pool['id'],
-            claim_record['nonce'],
+            nonce_arg,
             claim_record['claimer'],
+            claim_record=claim_record_address,
+            claim_seed=claim_seed,
             idl_target=idl_target,
             program_id=program_id,
         )
     return fulfill_token_instruction(
         signer,
         pool['id'],
-        claim_record['nonce'],
+        nonce_arg,
         pool['stake_token'],
         claim_record['claimer'],
+        claim_record=claim_record_address,
+        claim_seed=claim_seed,
         idl_target=idl_target,
         program_id=program_id,
     )

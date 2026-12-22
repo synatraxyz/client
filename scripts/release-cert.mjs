@@ -98,13 +98,28 @@ function stableSortValue(value) {
   if (Array.isArray(value)) return value.map(stableSortValue)
   if (isRecord(value)) {
     /** @type {Record<string, unknown>} */
-    const out = {}
+    const out = Object.create(null)
     for (const key of Object.keys(value).sort()) {
       out[key] = stableSortValue(value[key])
     }
     return out
   }
   return value
+}
+
+/**
+ * Ensures all three SDK package formats (`.tgz`, `.whl`, `.crate`) are present.
+ * @param {readonly string[]} keys
+ */
+export function assertRequiredPackageTypes(keys) {
+  const lowerKeys = keys.map((k) => k.toLowerCase())
+  const missing = []
+  if (!lowerKeys.some((k) => k.endsWith('.tgz'))) missing.push('.tgz (npm tarball)')
+  if (!lowerKeys.some((k) => k.endsWith('.whl'))) missing.push('.whl (Python wheel)')
+  if (!lowerKeys.some((k) => k.endsWith('.crate'))) missing.push('.crate (Rust crate)')
+  if (missing.length > 0) {
+    throw new Error(`Missing required package artifact types: ${missing.join(', ')}.`)
+  }
 }
 
 /**
@@ -351,7 +366,10 @@ export function collectClientArtifacts({
         throw new Error(`Refusing symlink or non-regular artifact file: ${full}`)
       }
       const key = path.basename(full)
-      if (key in artifacts) {
+      if (!key || FORBIDDEN_MAP_KEYS.has(key)) {
+        throw new Error(`Invalid artifact filename: ${key}`)
+      }
+      if (Object.hasOwn(artifacts, key)) {
         throw new Error(`Duplicate artifact filename: ${key}`)
       }
       if (strictExtensions && !hasAllowedArtifactExtension(key)) {
@@ -368,14 +386,7 @@ export function collectClientArtifacts({
     throw new Error('Cannot collect release certificate with zero artifacts.')
   }
   if (requireAllPackages) {
-    const lowerKeys = keys.map((k) => k.toLowerCase())
-    const missing = []
-    if (!lowerKeys.some((k) => k.endsWith('.tgz'))) missing.push('.tgz (npm tarball)')
-    if (!lowerKeys.some((k) => k.endsWith('.whl'))) missing.push('.whl (Python wheel)')
-    if (!lowerKeys.some((k) => k.endsWith('.crate'))) missing.push('.crate (Rust crate)')
-    if (missing.length > 0) {
-      throw new Error(`Missing required package artifact types: ${missing.join(', ')}.`)
-    }
+    assertRequiredPackageTypes(keys)
   }
 
   /** @type {Record<string, string>} */
@@ -533,7 +544,7 @@ export function verifySignature({
 /**
  * Verifies a `synatra-release-cert-v1` certificate, signature bundle, signer policy,
  * and optional on-disk artifact map. Enforces at least 2 distinct trusted keys (ADR-013).
- * @param {{ cert: unknown; sig: unknown; authorities: unknown; expectedRepo?: string; expectedCommit?: string; actualArtifacts?: Record<string, string> }} input
+ * @param {{ cert: unknown; sig: unknown; authorities: unknown; expectedRepo?: string; expectedCommit?: string; actualArtifacts?: Record<string, string>; requireAllPackages?: boolean }} input
  * @returns {{ ok: boolean; errors: string[]; validSigners: string[]; certSha256: string | null }}
  */
 export function verifyReleaseCert({
@@ -543,6 +554,7 @@ export function verifyReleaseCert({
   expectedRepo = REPO,
   expectedCommit,
   actualArtifacts,
+  requireAllPackages = false,
 }) {
   /** @type {string[]} */
   const errors = []
@@ -589,17 +601,28 @@ export function verifyReleaseCert({
     return { ok: false, errors, validSigners: [], certSha256: null }
   }
   /** @type {Record<string, string>} */
-  const artifactMap = {}
+  const artifactMap = Object.create(null)
   const certKeys = Object.keys(cert.artifact_sha256_map).sort()
   if (certKeys.length === 0) {
     errors.push('artifact_sha256_map must contain at least one artifact.')
   }
   for (const key of certKeys) {
+    if (!key || FORBIDDEN_MAP_KEYS.has(key)) {
+      errors.push(`Forbidden artifact key in certificate: ${String(key)}.`)
+      continue
+    }
     const val = cert.artifact_sha256_map[key]
     if (typeof val !== 'string' || !SHA256_HEX_RE.test(val)) {
       errors.push(`Invalid SHA-256 hex digest for artifact ${key}: ${String(val)}.`)
     } else {
       artifactMap[key] = val
+    }
+  }
+  if (requireAllPackages) {
+    try {
+      assertRequiredPackageTypes(certKeys)
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -725,8 +748,14 @@ export function verifyReleaseCert({
 
   if (actualArtifacts) {
     const actualKeys = Object.keys(actualArtifacts).sort()
+    for (const key of actualKeys) {
+      if (!key || FORBIDDEN_MAP_KEYS.has(key)) {
+        errors.push(`Forbidden artifact key in actualArtifacts: ${String(key)}.`)
+      }
+    }
     for (const key of certKeys) {
-      if (!(key in actualArtifacts)) {
+      if (!key || FORBIDDEN_MAP_KEYS.has(key)) continue
+      if (!Object.hasOwn(actualArtifacts, key)) {
         errors.push(`Missing artifact on disk: ${key}.`)
       } else if (actualArtifacts[key] !== artifactMap[key]) {
         errors.push(
@@ -735,7 +764,8 @@ export function verifyReleaseCert({
       }
     }
     for (const key of actualKeys) {
-      if (!(key in cert.artifact_sha256_map)) {
+      if (!key || FORBIDDEN_MAP_KEYS.has(key)) continue
+      if (!Object.hasOwn(cert.artifact_sha256_map, key)) {
         errors.push(`Unexpected extra artifact not in certificate: ${key}.`)
       }
     }
@@ -892,7 +922,7 @@ function main() {
   if (opts.cmd === 'verify') {
     if (!opts.cert || !opts.sig || !opts.authorities) {
       throw new Error(
-        'Usage: release-cert.mjs verify --cert <path> --sig <path> --authorities <path> [--root <dir> | --artifacts-dir <dir> | --artifact <file>... | --checksums <path> | --no-artifact-check] [--commit <sha>]'
+        'Usage: release-cert.mjs verify --cert <path> --sig <path> --authorities <path> [--root <dir> | --artifacts-dir <dir> | --artifact <file>... | --checksums <path> | --no-artifact-check] [--commit <sha>] [--require-all-packages]'
       )
     }
     /** @type {unknown} */
@@ -912,6 +942,9 @@ function main() {
         '--no-artifact-check cannot be combined with --root, --artifacts-dir, --artifact, or --checksums.'
       )
     }
+    if (!opts.checkArtifacts && opts.requireAllPackages) {
+      throw new Error('--require-all-packages cannot be combined with --no-artifact-check.')
+    }
     if (opts.checkArtifacts && verifySources !== 1) {
       throw new Error(
         'Specify exactly one artifact verification source (--root, --artifacts-dir, --artifact, or --checksums), or pass --no-artifact-check.'
@@ -923,11 +956,15 @@ function main() {
       if (opts.checksums !== null) {
         assertRegularFile(opts.checksums, 'checksums')
         actualArtifacts = parseChecksumMap(fs.readFileSync(opts.checksums, 'utf8'))
+        if (opts.requireAllPackages) {
+          assertRequiredPackageTypes(Object.keys(actualArtifacts))
+        }
       } else {
         actualArtifacts = collectClientArtifacts({
           rootDir: opts.sourceRoot ?? undefined,
           artifactsDir: opts.artifactsDir ?? undefined,
           artifactFiles: opts.artifactFiles.length > 0 ? opts.artifactFiles : undefined,
+          requireAllPackages: opts.requireAllPackages,
         })
       }
     }
@@ -937,6 +974,7 @@ function main() {
       authorities,
       expectedCommit: opts.commit ?? undefined,
       actualArtifacts,
+      requireAllPackages: opts.requireAllPackages,
     })
     if (!res.ok) {
       console.error('RELEASE CERTIFICATE VERIFICATION FAILED:')

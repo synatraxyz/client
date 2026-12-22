@@ -11,6 +11,7 @@ import {
   DOMAIN_SEPARATOR,
   REPO,
   SUPPORTED_SIG_ALGS,
+  assertRequiredPackageTypes,
   buildReleaseCert,
   canonicalizeReleaseCert,
   collectClientArtifacts,
@@ -21,6 +22,7 @@ import {
   verifyReleaseCert,
   verifySignature,
 } from '../scripts/release-cert.mjs'
+import { parsePublishArgs, verifyAndPreparePublish } from '../scripts/publish-release.mjs'
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const COMMIT_A = 'a'.repeat(40)
@@ -734,5 +736,376 @@ describe('ADR-013 client release certificates (synatra-release-cert-v1)', () => 
     expect(() => parseChecksumMap(`${h1}  dup.tgz\n${h2}  dup.tgz\n`)).toThrow(/Duplicate/)
     expect(() => parseChecksumMap(JSON.stringify({ 'bad.tgz': 'short' }))).toThrow(/Invalid SHA-256/)
     expect(() => parseChecksumMap(`{"__proto__":"${h1}"}`)).toThrow(/Invalid artifact name/)
+  })
+
+  test('verify --require-all-packages fails closed across --artifacts-dir and --checksums, and verifyReleaseCert blocks prototype/forbidden keys', () => {
+    const dir = makeArtifactsDir()
+    const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'client-release-req-'))
+    const script = path.join(ROOT, 'scripts', 'release-cert.mjs')
+    try {
+      // Remove .crate so only .tgz and .whl remain
+      fs.rmSync(path.join(dir, 'synatra-client-0.3.0.crate'))
+      const cert = buildReleaseCert({
+        artifactsDir: dir,
+        version: 'v2.3.0',
+        gitCommitSha: COMMIT_A,
+        issuedAt: ISSUED_AT,
+        requireAllPackages: false,
+      })
+      const { authorities, signCert, certHash } = makeSigners()
+      const sig = {
+        cert_sha256: certHash(cert),
+        signatures: [signCert(cert, 'release-key-1'), signCert(cert, 'release-key-2')],
+      }
+      const certPath = path.join(metaDir, 'release-cert.json')
+      const sigPath = path.join(metaDir, 'release.sig')
+      const authPath = path.join(metaDir, 'authorities.json')
+      const sumsPath = path.join(metaDir, 'SHA256SUMS.txt')
+      fs.writeFileSync(certPath, JSON.stringify(cert, null, 2))
+      fs.writeFileSync(sigPath, JSON.stringify(sig, null, 2))
+      fs.writeFileSync(authPath, JSON.stringify(authorities, null, 2))
+      fs.writeFileSync(
+        sumsPath,
+        Object.entries(cert.artifact_sha256_map)
+          .map(([name, digest]) => `${digest}  ${name}`)
+          .join('\n') + '\n'
+      )
+
+      // Without --require-all-packages, verify succeeds
+      const okWithoutFlag = spawnSync(
+        process.execPath,
+        [
+          script,
+          'verify',
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--artifacts-dir',
+          dir,
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(okWithoutFlag.status).toBe(0)
+
+      // With --require-all-packages, both --artifacts-dir and --checksums fail closed!
+      for (const flagPair of [
+        ['--artifacts-dir', dir],
+        ['--checksums', sumsPath],
+      ]) {
+        const res = spawnSync(
+          process.execPath,
+          [
+            script,
+            'verify',
+            '--cert',
+            certPath,
+            '--sig',
+            sigPath,
+            '--authorities',
+            authPath,
+            ...flagPair,
+            '--require-all-packages',
+          ],
+          { encoding: 'utf8' }
+        )
+        expect(res.status).not.toBe(0)
+        expect(res.stderr).toContain('.crate')
+      }
+
+      // --require-all-packages + --no-artifact-check fails closed
+      const noArtConflict = spawnSync(
+        process.execPath,
+        [
+          script,
+          'verify',
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--no-artifact-check',
+          '--require-all-packages',
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(noArtConflict.status).not.toBe(0)
+      expect(noArtConflict.stderr).toContain('--require-all-packages')
+
+      // Direct verifyReleaseCert with requireAllPackages=true fails closed
+      const missingRes = verifyReleaseCert({
+        cert,
+        sig,
+        authorities,
+        actualArtifacts: cert.artifact_sha256_map,
+        requireAllPackages: true,
+      })
+      expect(missingRes.ok).toBe(false)
+      expect(missingRes.errors.some((e) => e.includes('.crate'))).toBe(true)
+
+      expect(() => assertRequiredPackageTypes(['a.tgz', 'b.whl'])).toThrow(/\.crate/)
+
+      // Forbidden keys (__proto__, constructor, prototype) are rejected in cert and actualArtifacts
+      const h = '1'.repeat(64)
+      for (const badKey of ['__proto__', 'constructor', 'prototype']) {
+        const craftedCert = JSON.parse(
+          JSON.stringify({
+            ...cert,
+            artifact_sha256_map: { 'synatra-client-2.3.0.tgz': h },
+          }).replace('"synatra-client-2.3.0.tgz"', `"${badKey}"`)
+        )
+        const craftedSig = {
+          cert_sha256: certHash(craftedCert),
+          signatures: [signCert(craftedCert, 'release-key-1'), signCert(craftedCert, 'release-key-2')],
+        }
+        const badCertRes = verifyReleaseCert({
+          cert: craftedCert,
+          sig: craftedSig,
+          authorities,
+        })
+        expect(badCertRes.ok).toBe(false)
+        expect(badCertRes.errors.some((e) => e.includes('Forbidden artifact key'))).toBe(true)
+
+        const craftedActual = JSON.parse(
+          `{"synatra-client-2.3.0.tgz":"${cert.artifact_sha256_map['synatra-client-2.3.0.tgz']}","synatra_client-0.3.0-py3-none-any.whl":"${cert.artifact_sha256_map['synatra_client-0.3.0-py3-none-any.whl']}","${badKey}":"${h}"}`
+        )
+        const badActualRes = verifyReleaseCert({
+          cert,
+          sig,
+          authorities,
+          actualArtifacts: craftedActual,
+        })
+        expect(badActualRes.ok).toBe(false)
+        expect(badActualRes.errors.some((e) => e.includes('Forbidden artifact key'))).toBe(true)
+      }
+
+      // Inherited Object.prototype property names (e.g. toString) are never treated as present artifacts
+      const protoCert = {
+        ...cert,
+        artifact_sha256_map: { ...cert.artifact_sha256_map, toString: h },
+      }
+      const protoSig = {
+        cert_sha256: certHash(protoCert),
+        signatures: [signCert(protoCert, 'release-key-1'), signCert(protoCert, 'release-key-2')],
+      }
+      const protoRes = verifyReleaseCert({
+        cert: protoCert,
+        sig: protoSig,
+        authorities,
+        actualArtifacts: { ...cert.artifact_sha256_map },
+      })
+      expect(protoRes.ok).toBe(false)
+      expect(protoRes.errors.some((e) => e.includes('Missing artifact on disk: toString'))).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+      fs.rmSync(metaDir, { recursive: true, force: true })
+    }
+  })
+
+  test('package.json enables npm provenance and scripts/publish-release.mjs enforces 2-of-2 cert gate (ADR-013/014)', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+    expect(pkg.publishConfig).toEqual({ access: 'public', provenance: true })
+    expect(pkg.scripts['release:publish']).toBe('node scripts/publish-release.mjs')
+
+    expect(() => parsePublishArgs(['--bogus'])).toThrow(/Unknown or incomplete/)
+    expect(() => parsePublishArgs(['--registry', 'http://registry.npmjs.org'])).toThrow(/https:\/\//)
+    expect(() => parsePublishArgs(['--tag', 'bad tag!'])).toThrow(/Invalid npm dist-tag/)
+
+    const dir = makeArtifactsDir()
+    const metaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'client-publish-gate-'))
+    const script = path.join(ROOT, 'scripts', 'publish-release.mjs')
+    try {
+      const cert = buildReleaseCert({
+        artifactsDir: dir,
+        version: `v${pkg.version}`,
+        gitCommitSha: COMMIT_A,
+        issuedAt: ISSUED_AT,
+        requireAllPackages: true,
+      })
+      const { authorities, signCert, certHash } = makeSigners()
+      const sig = {
+        cert_sha256: certHash(cert),
+        signatures: [signCert(cert, 'release-key-1'), signCert(cert, 'release-key-2')],
+      }
+      const certPath = path.join(metaDir, 'release-cert.json')
+      const sigPath = path.join(metaDir, 'release.sig')
+      const authPath = path.join(metaDir, 'authorities.json')
+      fs.writeFileSync(certPath, JSON.stringify(cert, null, 2))
+      fs.writeFileSync(sigPath, JSON.stringify(sig, null, 2))
+      fs.writeFileSync(authPath, JSON.stringify(authorities, null, 2))
+
+      // Programmatic check + CLI --dry-run pass end-to-end
+      const plan = verifyAndPreparePublish(
+        parsePublishArgs([
+          '--root',
+          ROOT,
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--artifacts-dir',
+          dir,
+          '--commit',
+          COMMIT_A,
+          '--tag',
+          'latest',
+          '--registry',
+          'https://registry.npmjs.org',
+          '--dry-run',
+        ])
+      )
+      expect(plan.version).toBe(pkg.version)
+      expect(plan.tarballName).toBe(`synatra-client-${pkg.version}.tgz`)
+      expect(plan.validSigners).toEqual(['release-key-1', 'release-key-2'])
+      expect(plan.npmArgs).toEqual([
+        'publish',
+        path.join(dir, `synatra-client-${pkg.version}.tgz`),
+        '--access',
+        'public',
+        '--provenance',
+        '--tag',
+        'latest',
+        '--registry',
+        'https://registry.npmjs.org',
+      ])
+
+      const cliOut = execFileSync(
+        process.execPath,
+        [
+          script,
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--artifacts-dir',
+          dir,
+          '--commit',
+          COMMIT_A,
+          '--dry-run',
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(cliOut).toContain('DRY-RUN OK: verified 2 signatures')
+      expect(cliOut).toContain('--provenance')
+
+      // 1-of-2 signature fails closed
+      const oneSigPath = path.join(metaDir, 'one.sig')
+      fs.writeFileSync(
+        oneSigPath,
+        JSON.stringify({ cert_sha256: certHash(cert), signatures: [signCert(cert, 'release-key-1')] })
+      )
+      const oneSigRes = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--cert',
+          certPath,
+          '--sig',
+          oneSigPath,
+          '--authorities',
+          authPath,
+          '--artifacts-dir',
+          dir,
+          '--dry-run',
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(oneSigRes.status).not.toBe(0)
+      expect(oneSigRes.stderr).toContain('Insufficient valid signatures')
+
+      // Version mismatch fails closed
+      const wrongVerCert = buildReleaseCert({
+        artifactsDir: dir,
+        version: 'v9.9.9',
+        gitCommitSha: COMMIT_A,
+        issuedAt: ISSUED_AT,
+        requireAllPackages: true,
+      })
+      const wrongVerCertPath = path.join(metaDir, 'wrong-ver-cert.json')
+      const wrongVerSigPath = path.join(metaDir, 'wrong-ver.sig')
+      fs.writeFileSync(wrongVerCertPath, JSON.stringify(wrongVerCert, null, 2))
+      fs.writeFileSync(
+        wrongVerSigPath,
+        JSON.stringify({
+          cert_sha256: certHash(wrongVerCert),
+          signatures: [signCert(wrongVerCert, 'release-key-1'), signCert(wrongVerCert, 'release-key-2')],
+        })
+      )
+      expect(() =>
+        verifyAndPreparePublish(
+          parsePublishArgs([
+            '--root',
+            ROOT,
+            '--cert',
+            wrongVerCertPath,
+            '--sig',
+            wrongVerSigPath,
+            '--authorities',
+            authPath,
+            '--artifacts-dir',
+            dir,
+            '--dry-run',
+          ])
+        )
+      ).toThrow(/version mismatch/i)
+
+      // Tampered tarball fails closed
+      const tgzPath = path.join(dir, `synatra-client-${pkg.version}.tgz`)
+      const origTgz = fs.readFileSync(tgzPath)
+      fs.writeFileSync(tgzPath, `${origTgz.toString('utf8')}tamper`)
+      expect(() =>
+        verifyAndPreparePublish(
+          parsePublishArgs([
+            '--root',
+            ROOT,
+            '--cert',
+            certPath,
+            '--sig',
+            sigPath,
+            '--authorities',
+            authPath,
+            '--artifacts-dir',
+            dir,
+            '--dry-run',
+          ])
+        )
+      ).toThrow(/SHA-256 mismatch/)
+      fs.writeFileSync(tgzPath, origTgz)
+
+      // Missing provenance in package.json fails closed
+      const badPkgRoot = path.join(metaDir, 'no-prov-root')
+      fs.mkdirSync(badPkgRoot)
+      fs.writeFileSync(
+        path.join(badPkgRoot, 'package.json'),
+        JSON.stringify({ name: 'synatra-client', version: pkg.version, publishConfig: { access: 'public' } })
+      )
+      expect(() =>
+        verifyAndPreparePublish(
+          parsePublishArgs([
+            '--root',
+            badPkgRoot,
+            '--cert',
+            certPath,
+            '--sig',
+            sigPath,
+            '--authorities',
+            authPath,
+            '--artifacts-dir',
+            dir,
+            '--dry-run',
+          ])
+        )
+      ).toThrow(/provenance must be true/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+      fs.rmSync(metaDir, { recursive: true, force: true })
+    }
   })
 })

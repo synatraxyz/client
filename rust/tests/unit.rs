@@ -25,9 +25,10 @@ use synatra_client::{
     pool_address_for, preview_stake, preview_unstake, program_id, stake, stake_sol,
     stake_sol_with_config, stake_token, stake_token_with_config, stake_with_config,
     system_program_id, token_program_id, unstake, unstake_v2_with_config, unstake_with_config,
-    AccountMeta, ClaimRecord, ClientConfig, Error, Field, Global, IdlSurface, IdlTarget,
-    Instruction, Pool, PoolLifecycle, Pubkey, DEFAULT_PROGRAM_ID, IDL_DEPLOYED_JSON,
-    IDL_LATEST_JSON, NATIVE_SOL_MINT, POOL_LIFECYCLE_OFFSET, RATE_SCALE,
+    AccountMeta, ClaimRecord, ClaimTarget, ClientConfig, Error, Field, Global, IdlSurface,
+    IdlTarget, Instruction, Pool, PoolLifecycle, Pubkey, DEFAULT_PROGRAM_ID, GLOBAL_ACCOUNT_SIZE,
+    IDL_DEPLOYED_JSON, IDL_LATEST_JSON, LEGACY_GLOBAL_ACCOUNT_SIZE, NATIVE_SOL_MINT,
+    POOL_LIFECYCLE_OFFSET, RATE_SCALE,
 };
 
 // Compile-time layout and Copy trait guards.
@@ -37,7 +38,7 @@ const _: () = {
     assert!(size_of::<ClientConfig>() == 33);
     assert!(size_of::<AccountMeta>() == 34);
     assert!(size_of::<Field>() == 40);
-    assert!(size_of::<Global>() == 48);
+    assert!(size_of::<Global>() == 88);
     assert!(size_of::<ClaimRecord>() == 72);
     assert!(size_of::<Pool>() == 208);
     assert!(size_of::<PoolLifecycle>() == 1);
@@ -54,6 +55,7 @@ const _: () = {
     assert_copy::<Pool>();
     assert_copy::<PoolLifecycle>();
     assert_copy::<ClaimRecord>();
+    assert_copy::<ClaimTarget>();
     assert_copy::<IdlTarget>();
     assert_copy::<IdlSurface>();
 };
@@ -188,6 +190,7 @@ fn static_builders_match_all_canonical_idl_instructions() {
     let receipt_mint = non_default_key(7);
     let claimer = non_default_key(8);
     let destination = non_default_key(9);
+    let sol_mint: Pubkey = NATIVE_SOL_MINT.parse().unwrap();
 
     for (target, surface) in [
         (IdlTarget::Deployed, IdlSurface::Admin),
@@ -228,10 +231,10 @@ fn static_builders_match_all_canonical_idl_instructions() {
                         manager,
                         oracle: Some(oracle),
                         withdrawer: Some(destination),
-                        stake_token: stake_mint,
+                        stake_token: sol_mint,
                         receipt_token: receipt_mint,
                         stake_rate: RATE_SCALE,
-                        unstake_rate: RATE_SCALE,
+                        unstake_rate: 99_999,
                         receipt_max_supply: 1_000_000,
                         nonce: 0,
                     },
@@ -376,12 +379,32 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                         assert_eq!(Field::Bool(got.fulfilled), map["fulfilled"]);
                     }
                     "Global" => {
+                        if target == IdlTarget::Deployed && payload.len() != LEGACY_GLOBAL_ACCOUNT_SIZE {
+                            assert!(matches!(
+                                Global::decode_for(payload, target),
+                                Err(Error::TooShort(_))
+                            ));
+                            continue;
+                        }
                         let got = Global::decode_for(payload, target).unwrap();
                         let map = decode_account_for("Global", payload, target, IdlSurface::Admin)
                             .unwrap();
                         assert_eq!(Field::Pubkey(got.admin), map["admin"]);
                         assert_eq!(Field::U64(got.count), map["count"]);
                         assert!(!got.allow_public_pool_creation);
+                        match target {
+                            IdlTarget::Deployed => {
+                                assert_eq!(got.pending_admin, system_program_id());
+                                assert_eq!(got.pending_admin_ready_at, 0);
+                            }
+                            IdlTarget::Latest => {
+                                assert_eq!(Field::Pubkey(got.pending_admin), map["pending_admin"]);
+                                assert_eq!(
+                                    Field::I64(got.pending_admin_ready_at),
+                                    map["pending_admin_ready_at"]
+                                );
+                            }
+                        }
                     }
                     other => panic!("unexpected account {other}"),
                 }
@@ -442,6 +465,37 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
             assert_eq!(
                 decode_account_for("Pool", &mutated, target, IdlSurface::Public),
                 Err(Error::InvalidPoolLifecycle(bad_byte))
+            );
+        }
+    }
+
+    // Global layout checks: 48-byte legacy defaults to (SYSTEM_PROGRAM_ID, 0), >= 89-byte decodes
+    // pending_admin (49..81) and pending_admin_ready_at (81..89), and partial 49..=88 fail closed.
+    let legacy_global = b64(&v["accounts"][2]["data"]);
+    let latest_global = b64(&v["latestAccounts"][2]["data"]);
+    assert_eq!(legacy_global.len(), LEGACY_GLOBAL_ACCOUNT_SIZE);
+    assert_eq!(latest_global.len(), GLOBAL_ACCOUNT_SIZE);
+
+    for target in [IdlTarget::Deployed, IdlTarget::Latest] {
+        let dec_legacy = Global::decode_for(&legacy_global, target).unwrap();
+        assert_eq!(dec_legacy.pending_admin, system_program_id());
+        assert_eq!(dec_legacy.pending_admin_ready_at, 0);
+
+        let dec_latest = Global::decode_for(&latest_global, target).unwrap();
+        assert_eq!(dec_latest.pending_admin, v["oracle"].as_str().unwrap().parse().unwrap());
+        assert_eq!(dec_latest.pending_admin_ready_at, 1_760_000_000);
+
+        let mut padded_latest = latest_global.clone();
+        padded_latest.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]);
+        assert_eq!(Global::decode_for(&padded_latest, target).unwrap(), dec_latest);
+
+        for bad_len in [47usize, 49, 50, 80, 81, 88] {
+            assert!(
+                matches!(
+                    Global::decode_for(&latest_global[..bad_len], target),
+                    Err(Error::TooShort(_))
+                ),
+                "expected TooShort for Global len {bad_len} on {target}"
             );
         }
     }
@@ -1123,6 +1177,10 @@ fn error_display_messages_are_accurate() {
             pool_id: 1,
             claim_pool_id: 2,
         },
+        Error::ClaimNonceMismatch {
+            expected: 1,
+            claim_nonce: 2,
+        },
         Error::InvalidStakeToken,
         Error::ClaimCounterExhausted,
         Error::DefaultPubkey("admin"),
@@ -1208,5 +1266,190 @@ fn latest_idl_is_superset_of_deployed_and_new_builders_reject_deployed() {
     assert_eq!(
         PoolLifecycle::Unwinding.to_string(),
         "unwinding"
+    );
+}
+
+#[test]
+fn create_pool_remaining_stake_mint_and_claim_target_fulfill() {
+    let signer = non_default_key(1);
+    let manager = non_default_key(2);
+    let stake_mint = non_default_key(3);
+    let receipt_mint = non_default_key(4);
+    let claimer = non_default_key(5);
+    let explicit_claim = non_default_key(6);
+    let sol_mint: Pubkey = NATIVE_SOL_MINT.parse().unwrap();
+
+    // ADR-010 M2/L3: 6 accounts for SOL/deployed, SPL/deployed, SOL/latest; 7 accounts for SPL/latest
+    let sol_params = CreatePoolParams {
+        pool_id: 0,
+        manager,
+        oracle: None,
+        withdrawer: None,
+        stake_token: sol_mint,
+        receipt_token: receipt_mint,
+        stake_rate: RATE_SCALE,
+        unstake_rate: 99_999,
+        receipt_max_supply: 1_000_000,
+        nonce: 0,
+    };
+    let spl_params = CreatePoolParams {
+        pool_id: 1,
+        stake_token: stake_mint,
+        ..sol_params
+    };
+
+    assert_eq!(
+        admin::create_pool_with_config(&signer, &sol_params, &ClientConfig::deployed())
+            .unwrap()
+            .accounts
+            .len(),
+        6
+    );
+    assert_eq!(
+        admin::create_pool_with_config(&signer, &spl_params, &ClientConfig::deployed())
+            .unwrap()
+            .accounts
+            .len(),
+        6
+    );
+    assert_eq!(
+        admin::create_pool_with_config(&signer, &sol_params, &ClientConfig::latest())
+            .unwrap()
+            .accounts
+            .len(),
+        6
+    );
+    let latest_spl =
+        admin::create_pool_with_config(&signer, &spl_params, &ClientConfig::latest()).unwrap();
+    assert_eq!(latest_spl.accounts.len(), 7);
+    assert_eq!(
+        latest_spl.accounts[6],
+        AccountMeta {
+            pubkey: stake_mint,
+            is_signer: false,
+            is_writable: false,
+        }
+    );
+
+    // ADR-010 M1: ClaimTarget (LegacyNonce, V2Seed, Address) for fulfill_sol / fulfill_token / fulfill
+    let latest_cfg = ClientConfig::latest();
+    let v2_sol_pda = synatra_client::claim_v2_address(0, &claimer, 99);
+    let v2_spl_pda = synatra_client::claim_v2_address(1, &claimer, 77);
+
+    let sol_v2 = admin::fulfill_sol_target_with_config(
+        &signer,
+        0,
+        ClaimTarget::V2Seed(99),
+        &claimer,
+        &latest_cfg,
+    )
+    .unwrap();
+    assert_eq!(sol_v2.accounts[2].pubkey, v2_sol_pda);
+    assert_eq!(
+        admin::fulfill_sol_target(&signer, 0, ClaimTarget::V2Seed(99), &claimer).unwrap(),
+        sol_v2
+    );
+
+    let spl_v2 = admin::fulfill_token_target_with_config(
+        &signer,
+        1,
+        ClaimTarget::V2Seed(77),
+        &stake_mint,
+        &claimer,
+        &latest_cfg,
+    )
+    .unwrap();
+    assert_eq!(spl_v2.accounts[2].pubkey, v2_spl_pda);
+    assert_eq!(
+        admin::fulfill_token_target(&signer, 1, ClaimTarget::V2Seed(77), &stake_mint, &claimer)
+            .unwrap(),
+        spl_v2
+    );
+
+    let sol_explicit = admin::fulfill_sol_target_with_config(
+        &signer,
+        0,
+        ClaimTarget::Address(explicit_claim),
+        &claimer,
+        &latest_cfg,
+    )
+    .unwrap();
+    assert_eq!(sol_explicit.accounts[2].pubkey, explicit_claim);
+
+    let sol_pool = Pool {
+        id: 0,
+        ..sample_pool(sol_mint)
+    };
+    let spl_pool = Pool {
+        id: 1,
+        ..sample_pool(stake_mint)
+    };
+    let sol_claim = ClaimRecord {
+        pool_id: 0,
+        claimer,
+        nonce: 99,
+        receipt_amount: 100,
+        unstake_rate: 99_999,
+        fulfilled: false,
+    };
+    let spl_claim = ClaimRecord {
+        pool_id: 1,
+        claimer,
+        nonce: 77,
+        receipt_amount: 100,
+        unstake_rate: 99_999,
+        fulfilled: false,
+    };
+
+    assert_eq!(
+        admin::fulfill_target_with_config(
+            &signer,
+            &sol_pool,
+            &sol_claim,
+            ClaimTarget::V2Seed(99),
+            &latest_cfg
+        )
+        .unwrap(),
+        sol_v2
+    );
+    assert_eq!(
+        admin::fulfill_target(&signer, &spl_pool, &spl_claim, ClaimTarget::V2Seed(77)).unwrap(),
+        spl_v2
+    );
+    assert_eq!(
+        admin::fulfill_target_with_config(
+            &signer,
+            &sol_pool,
+            &sol_claim,
+            ClaimTarget::Address(explicit_claim),
+            &latest_cfg
+        )
+        .unwrap(),
+        sol_explicit
+    );
+
+    // Fail-closed guards: default claim_record address & mismatched seed/nonce
+    assert_eq!(
+        admin::fulfill_sol_target_with_config(
+            &signer,
+            0,
+            ClaimTarget::Address(system_program_id()),
+            &claimer,
+            &latest_cfg
+        ),
+        Err(Error::DefaultPubkey("claim_record"))
+    );
+    assert_eq!(
+        admin::fulfill_target_with_config(
+            &signer,
+            &sol_pool,
+            &sol_claim,
+            ClaimTarget::V2Seed(100),
+            &latest_cfg
+        ),
+        Err(Error::ClaimNonceMismatch {
+            expected: 100,
+            claim_nonce: 99,
+        })
     );
 }

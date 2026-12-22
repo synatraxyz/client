@@ -52,6 +52,10 @@ pub const NATIVE_SOL_MINT: &str = "So11111111111111111111111111111111111111111";
 /// Fixed-point rate denominator (`100_000`).
 pub const RATE_SCALE: u64 = 100_000;
 
+/// Legacy `Global` account byte length (`8`-byte discriminator + `32`-byte `admin` + `8`-byte `count`).
+pub const LEGACY_GLOBAL_ACCOUNT_SIZE: usize = 48;
+/// Extended `Global` account byte length (`48` + `1`-byte legacy reserved + `32`-byte `pending_admin` + `8`-byte `pending_admin_ready_at`).
+pub const GLOBAL_ACCOUNT_SIZE: usize = 89;
 /// Legacy un-migrated `Pool` account byte length.
 pub const LEGACY_POOL_ACCOUNT_SIZE: usize = 176;
 /// Byte offset of the 1-byte [`PoolLifecycle`] discriminant inside extended `Pool` accounts
@@ -248,6 +252,7 @@ pub enum Error {
     InvalidAccountData(String),
     ClaimAlreadyFulfilled,
     ClaimPoolMismatch { pool_id: u64, claim_pool_id: u64 },
+    ClaimNonceMismatch { expected: u64, claim_nonce: u64 },
     InvalidStakeToken,
     ClaimCounterExhausted,
     DefaultPubkey(&'static str),
@@ -290,6 +295,13 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "claim record belongs to pool {claim_pool_id}, not pool {pool_id}"
+            ),
+            Self::ClaimNonceMismatch {
+                expected,
+                claim_nonce,
+            } => write!(
+                f,
+                "claim record nonce {claim_nonce} does not match expected {expected}"
             ),
             Self::InvalidStakeToken => {
                 f.write_str("stake_token cannot equal receipt_token")
@@ -641,6 +653,42 @@ pub fn claim_v2_address_for(
 #[must_use]
 pub fn claim_v2_address(pool_id: u64, signer: &Pubkey, claim_seed: u64) -> Pubkey {
     claim_v2_address_for(&PROGRAM_ID, pool_id, signer, claim_seed)
+}
+
+/// Target PDA resolution mode for fulfilling a [`ClaimRecord`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimTarget {
+    /// Legacy pool-scoped PDA: `["claim-{pool_id}-", "{nonce}"]`.
+    LegacyNonce(u64),
+    /// Per-user v2 PDA (`unstake_v2`): `["claim-v2", pool, claimer, claim_seed_le]`.
+    V2Seed(u64),
+    /// Explicit pre-resolved `ClaimRecord` account address.
+    Address(Pubkey),
+}
+
+impl ClaimTarget {
+    /// Resolve the `ClaimRecord` PDA or explicit address for `(program_id, pool_id, claimer)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DefaultPubkey`] if `Self::Address` is the default pubkey.
+    pub fn resolve(
+        self,
+        program_id: &Pubkey,
+        pool_id: u64,
+        claimer: &Pubkey,
+    ) -> Result<Pubkey, Error> {
+        match self {
+            Self::LegacyNonce(nonce) => Ok(claim_address_for(program_id, pool_id, nonce)),
+            Self::V2Seed(claim_seed) => {
+                Ok(claim_v2_address_for(program_id, pool_id, claimer, claim_seed))
+            }
+            Self::Address(address) => {
+                reject_default_pubkey(&address, "claim_record")?;
+                Ok(address)
+            }
+        }
+    }
 }
 
 /// Derive the canonical SPL Associated Token Account for `owner` and `mint`.
@@ -1574,12 +1622,20 @@ pub fn decode_account(name: &str, data: &[u8]) -> Result<BTreeMap<String, Field>
 }
 
 /// Global protocol configuration account.
+///
+/// Legacy `48`-byte accounts decode with `pending_admin` set to the default pubkey
+/// (`11111111111111111111111111111111`) and `pending_admin_ready_at` set to `0`.
+/// Extended `>= 89`-byte accounts decode `pending_admin` at bytes `49..81` and
+/// `pending_admin_ready_at` at bytes `81..89` (skipping the retired byte at offset `48`).
+/// Partial `49..=88`-byte buffers fail closed with [`Error::TooShort`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Global {
     pub admin: Pubkey,
     pub count: u64,
     /// Deprecated: removed from the on-chain `Global` layout; always decodes as `false`.
     pub allow_public_pool_creation: bool,
+    pub pending_admin: Pubkey,
+    pub pending_admin_ready_at: i64,
 }
 
 /// A Synatra pool account. Rates are integers scaled by 100000 (`RATE_SCALE`).
@@ -1615,13 +1671,18 @@ pub struct ClaimRecord {
 }
 
 impl Global {
-    /// Decode a [`Global`] account (`48` bytes: `8`-byte discriminator + `32`-byte `admin` +
-    /// `8`-byte `count`) directly from raw Borsh account bytes for [`IdlTarget::Deployed`] or
-    /// [`IdlTarget::Latest`] without heap allocation.
+    /// Decode a [`Global`] account (`48`-byte legacy or `>= 89`-byte extended layout) directly
+    /// from raw Borsh account bytes for [`IdlTarget::Deployed`] or [`IdlTarget::Latest`] without
+    /// heap allocation.
+    ///
+    /// Legacy `48`-byte accounts decode with `pending_admin = 11111111111111111111111111111111`
+    /// and `pending_admin_ready_at = 0`. Extended `>= 89`-byte accounts decode bytes `49..81`
+    /// (`pending_admin`) and `81..89` (`pending_admin_ready_at`). Partial `49..=88`-byte buffers
+    /// fail closed with [`Error::TooShort`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
+    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
         let Some((disc, rest)) = data.split_at_checked(8) else {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
@@ -1629,13 +1690,26 @@ impl Global {
         if disc != GLOBAL_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         }
+        if data.len() > LEGACY_GLOBAL_ACCOUNT_SIZE && data.len() < GLOBAL_ACCOUNT_SIZE {
+            return Err(Error::TooShort("Global".to_owned()));
+        }
         let mut cursor = Cursor::new(rest);
         let admin = cursor.read_pubkey("Global")?;
         let count = cursor.read_u64("Global")?;
+        let (pending_admin, pending_admin_ready_at) = if data.len() == LEGACY_GLOBAL_ACCOUNT_SIZE {
+            (SYSTEM_PROGRAM_ID, 0)
+        } else {
+            let _legacy_reserved = cursor.read_u8("Global")?;
+            let pending_admin = cursor.read_pubkey("Global")?;
+            let pending_admin_ready_at = cursor.read_i64("Global")?;
+            (pending_admin, pending_admin_ready_at)
+        };
         Ok(Self {
             admin,
             count,
             allow_public_pool_creation: false,
+            pending_admin,
+            pending_admin_ready_at,
         })
     }
 
@@ -1643,7 +1717,7 @@ impl Global {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
+    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
         Self::decode_for(data, IdlTarget::Deployed)
     }

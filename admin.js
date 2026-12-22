@@ -310,7 +310,7 @@ export class SynatraAdminClient extends SynatraCore {
         'withdrawer cannot be the default public key; pass null or omit to leave unset'
       )
     }
-    const builder = this._requireMethod('createPool')(
+    let builder = this._requireMethod('createPool')(
       managerKey,
       stakeTokenKey,
       this._toBn(parsedStakeRate),
@@ -319,18 +319,22 @@ export class SynatraAdminClient extends SynatraCore {
       this._toBn(parsedNonce),
       oracleKey,
       withdrawerKey
-    )
+    ).accounts({
+      signer,
+      global: this.globalPublicKey,
+      pool: poolPublicKey,
+      receiptToken: receiptTokenKey,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    })
 
-    return builder
-      .accounts({
-        signer,
-        global: this.globalPublicKey,
-        pool: poolPublicKey,
-        receiptToken: receiptTokenKey,
-        tokenProgram: TOKEN_PROGRAM_ID,
-        systemProgram: SystemProgram.programId,
-      })
-      .instruction()
+    if (this.idlTarget === 'latest' && stakeTokenKey.toBase58() !== SOLANA_TOKEN_ADDRESS) {
+      builder = builder.remainingAccounts([
+        { pubkey: stakeTokenKey, isWritable: false, isSigner: false },
+      ])
+    }
+
+    return builder.instruction()
   }
 
   async createPool(params) {
@@ -389,7 +393,6 @@ export class SynatraAdminClient extends SynatraCore {
 
   async buildFulfillSolInstruction(poolId, nonce, opts = {}) {
     this._validatePoolId(poolId)
-    const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
     const signer = this._resolveAdminSigner(opts, { allowManager: true })
     if (opts.pool) {
       this._assertPoolIdMatches(opts.pool, poolId)
@@ -402,13 +405,7 @@ export class SynatraAdminClient extends SynatraCore {
       }
     }
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
-    const record = opts.claimRecord || (await this.getClaimRecord(poolId, parsedNonce))
-    this._validateClaimRecord(record, poolId, parsedNonce)
-    const claimer = asPublicKey(record.claimer, 'claimer')
-    if (claimer.equals(PublicKey.default)) {
-      throw new Error('claimer cannot be the default public key')
-    }
+    const { claimRecordPublicKey, claimer } = await this._resolveClaimTarget(poolId, nonce, opts)
     return this._requireMethod('fulfillSol')()
       .accounts({
         signer,
@@ -420,19 +417,24 @@ export class SynatraAdminClient extends SynatraCore {
       .instruction()
   }
 
-  async fulfillSol(poolId, nonce) {
+  async fulfillSol(poolId, nonce, opts = {}) {
     const ctx = this._snapshotSigningContext()
-    const ix = await this.buildFulfillSolInstruction(poolId, nonce, { signer: ctx.signer })
+    const ix = await this.buildFulfillSolInstruction(poolId, nonce, {
+      ...opts,
+      signer: ctx.signer,
+    })
     return this._sendInstruction(ix, ctx)
   }
 
   async buildFulfillTokenInstruction(poolId, nonce, opts = {}) {
     this._validatePoolId(poolId)
-    const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
     const signer = this._resolveAdminSigner(opts, { allowManager: true })
+    const target = this._parseClaimTarget(poolId, nonce, opts)
     const [pool, record] = await Promise.all([
       opts.pool ? Promise.resolve(opts.pool) : this.getPool(poolId),
-      opts.claimRecord ? Promise.resolve(opts.claimRecord) : this.getClaimRecord(poolId, parsedNonce),
+      opts.claimRecord
+        ? Promise.resolve(opts.claimRecord)
+        : this._fetchClaimRecordForTarget(poolId, target),
     ])
     if (!pool) throw new Error('Pool not found')
     this._assertPoolIdMatches(pool, poolId)
@@ -443,14 +445,8 @@ export class SynatraAdminClient extends SynatraCore {
     if (isNativeSol) {
       throw new Error('Pool type mismatch: fulfillToken requires an SPL token pool')
     }
-    this._validateClaimRecord(record, poolId, parsedNonce)
-
+    const { claimRecordPublicKey, claimer } = this._finalizeClaimTarget(poolId, target, record)
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
-    const claimer = asPublicKey(record.claimer, 'claimer')
-    if (claimer.equals(PublicKey.default)) {
-      throw new Error('claimer cannot be the default public key')
-    }
 
     return this._requireMethod('fulfillToken')()
       .accounts({
@@ -468,9 +464,12 @@ export class SynatraAdminClient extends SynatraCore {
       .instruction()
   }
 
-  async fulfillToken(poolId, nonce) {
+  async fulfillToken(poolId, nonce, opts = {}) {
     const ctx = this._snapshotSigningContext()
-    const ix = await this.buildFulfillTokenInstruction(poolId, nonce, { signer: ctx.signer })
+    const ix = await this.buildFulfillTokenInstruction(poolId, nonce, {
+      ...opts,
+      signer: ctx.signer,
+    })
     return this._sendInstruction(ix, ctx)
   }
 
@@ -489,9 +488,12 @@ export class SynatraAdminClient extends SynatraCore {
     return this.buildFulfillTokenInstruction(poolId, nonce, { ...opts, pool })
   }
 
-  async fulfill(poolId, nonce) {
+  async fulfill(poolId, nonce, opts = {}) {
     const ctx = this._snapshotSigningContext()
-    const ix = await this.buildFulfillInstruction(poolId, nonce, { signer: ctx.signer })
+    const ix = await this.buildFulfillInstruction(poolId, nonce, {
+      ...opts,
+      signer: ctx.signer,
+    })
     return this._sendInstruction(ix, ctx)
   }
 

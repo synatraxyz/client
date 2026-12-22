@@ -86,6 +86,14 @@ export interface AdminRemainingOptions {
 // remain accepted, including the receipt mint when a full pool is available.
 type AdminPoolInput = Omit<PoolLike, 'receiptToken'> & { receiptToken?: PoolLike['receiptToken'] };
 
+export interface AdminFulfillOptions extends AdminSignerOptions {
+  pool?: AdminPoolInput;
+  claimRecord?: ClaimRecordLike;
+  claimRecordAddress?: PublicKey | string;
+  claimSeed?: U64Input;
+  claimer?: PublicKey | string;
+}
+
 export interface CreatePoolParams {
   poolId?: U64Input;
   manager: PublicKey | string;
@@ -157,24 +165,36 @@ export declare class SynatraAdminClient extends SynatraClient {
 
   buildFulfillSolInstruction(
     poolId: U64Input,
-    nonce: U64Input,
-    opts?: AdminSignerOptions & { claimRecord?: ClaimRecordLike }
+    nonce: U64Input | null | undefined,
+    opts?: AdminFulfillOptions
   ): Promise<TransactionInstruction>;
-  fulfillSol(poolId: U64Input, nonce: U64Input): Promise<string>;
+  fulfillSol(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: AdminFulfillOptions
+  ): Promise<string>;
 
   buildFulfillTokenInstruction(
     poolId: U64Input,
-    nonce: U64Input,
-    opts?: AdminSignerOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
+    nonce: U64Input | null | undefined,
+    opts?: AdminFulfillOptions
   ): Promise<TransactionInstruction>;
-  fulfillToken(poolId: U64Input, nonce: U64Input): Promise<string>;
+  fulfillToken(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: AdminFulfillOptions
+  ): Promise<string>;
 
   buildFulfillInstruction(
     poolId: U64Input,
-    nonce: U64Input,
-    opts?: AdminSignerOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
+    nonce: U64Input | null | undefined,
+    opts?: AdminFulfillOptions
   ): Promise<TransactionInstruction>;
-  fulfill(poolId: U64Input, nonce: U64Input): Promise<string>;
+  fulfill(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: AdminFulfillOptions
+  ): Promise<string>;
 
   buildWithdrawSolInstruction(
     poolId: U64Input,

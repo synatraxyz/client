@@ -59,7 +59,7 @@ import {
   getClaimRecordV2Pda,
   getPoolPda,
 } from 'synatra-client';
-import { SynatraAdminClient } from 'synatra-client/admin';
+import { SynatraAdminClient, type AdminFulfillOptions } from 'synatra-client/admin';
 import {
   SynatraApiClient,
   type Claim,
@@ -158,8 +158,20 @@ async function checkConsumer(
 
   const stakeOnly = { stakeToken: pk };
   const claimRecord = { claimer: pk };
+  const v2FulfillOpts: AdminFulfillOptions = {
+    signer: pk,
+    pool: stakeOnly,
+    claimSeed: 99n,
+    claimRecord,
+  };
   await admin.buildFulfillInstruction(0, 1, { signer: pk, pool: stakeOnly, claimRecord });
+  await admin.buildFulfillSolInstruction(0, null, { signer: pk, claimSeed: 99n, claimRecord });
   await admin.buildFulfillTokenInstruction(0, 1, { signer: pk, pool: { stakeToken: pk.toBase58() }, claimRecord });
+  await admin.buildFulfillTokenInstruction(1, null, v2FulfillOpts);
+  await admin.buildFulfillInstruction(1, null, { signer: pk, pool: stakeOnly, claimRecordAddress: pk, claimRecord });
+  await admin.fulfillSol(0, null, { claimSeed: 99n, claimer: pk });
+  await admin.fulfillToken(1, null, { claimRecordAddress: pk });
+  await admin.fulfill(1, null, { claimSeed: 99n, claimer: pk });
   await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: stakeOnly });
   await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: partialPool, includeGlobal: true });
   await admin.buildSetRatesInstruction(0, 100000, 100000, { signer: pk, includeGlobal: true });

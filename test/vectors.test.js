@@ -175,17 +175,42 @@ describe('cross-language vectors', () => {
             })
             break
           case 'fulfill_sol':
-            ix = await admin.buildFulfillSolInstruction(p.pool_id, p.nonce, {
-              signer: p.signer,
-              claimRecord: { claimer: p.claimer },
-            })
+            ix =
+              p.claim_seed !== undefined
+                ? await admin.buildFulfillSolInstruction(p.pool_id, null, {
+                    signer: p.signer,
+                    claimSeed: p.claim_seed,
+                    claimRecord: {
+                      poolId: p.pool_id,
+                      nonce: p.claim_seed,
+                      claimer: p.claimer,
+                      fulfilled: false,
+                    },
+                  })
+                : await admin.buildFulfillSolInstruction(p.pool_id, p.nonce, {
+                    signer: p.signer,
+                    claimRecord: { claimer: p.claimer },
+                  })
             break
           case 'fulfill_token':
-            ix = await admin.buildFulfillTokenInstruction(p.pool_id, p.nonce, {
-              signer: p.signer,
-              pool: { stakeToken: p.stake_token },
-              claimRecord: { claimer: p.claimer },
-            })
+            ix =
+              p.claim_seed !== undefined
+                ? await admin.buildFulfillTokenInstruction(p.pool_id, null, {
+                    signer: p.signer,
+                    pool: { stakeToken: p.stake_token },
+                    claimSeed: p.claim_seed,
+                    claimRecord: {
+                      poolId: p.pool_id,
+                      nonce: p.claim_seed,
+                      claimer: p.claimer,
+                      fulfilled: false,
+                    },
+                  })
+                : await admin.buildFulfillTokenInstruction(p.pool_id, p.nonce, {
+                    signer: p.signer,
+                    pool: { stakeToken: p.stake_token },
+                    claimRecord: { claimer: p.claimer },
+                  })
             break
           case 'withdraw_sol':
             ix = await admin.buildWithdrawSolInstruction(p.pool_id, p.amount, p.destination, {
