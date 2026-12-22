@@ -115,6 +115,15 @@ fn pdas() {
         claim_address(u64::MAX, u64::MAX).to_string(),
         "8kCdZAQduwNaKTuHFku53PzPFY1WucZn4wG1oRYBM113"
     );
+    for c in v["claimV2Pdas"].as_array().unwrap() {
+        let pool_id: u64 = c["poolId"].as_str().unwrap().parse().unwrap();
+        let signer = key(&c["signer"]);
+        let claim_seed: u64 = c["claimSeed"].as_str().unwrap().parse().unwrap();
+        assert_eq!(
+            claim_v2_address(pool_id, &signer, claim_seed),
+            key(&c["address"])
+        );
+    }
     assert!(key(&v["user"]).is_on_curve());
     assert!(!pool_address(0).is_on_curve());
 
@@ -206,6 +215,78 @@ fn public_instructions() {
         find(&v["latestPublicInstructions"], "unstake"),
         "latest:unstake",
     );
+    let unstake_v2_vec = find(&v["latestPublicInstructions"], "unstake_v2");
+    check_vec(
+        unstake_v2_with_config(
+            &user,
+            1,
+            &yusd,
+            1_000_000_000,
+            unstake_v2_vec["claimSeed"].as_str().unwrap().parse().unwrap(),
+            Some(&payer),
+            &latest,
+        )
+        .unwrap(),
+        unstake_v2_vec,
+        "latest:unstake_v2",
+    );
+    let instant_sol_vec = find(&v["latestPublicInstructions"], "instant_unstake_sol");
+    check_vec(
+        instant_unstake_sol_with_config(
+            &user,
+            0,
+            &ysol,
+            1_000_000_000,
+            instant_sol_vec["minPayoutOut"].as_str().unwrap().parse().unwrap(),
+            &latest,
+        )
+        .unwrap(),
+        instant_sol_vec,
+        "latest:instant_unstake_sol",
+    );
+    let instant_tok_vec = find(&v["latestPublicInstructions"], "instant_unstake_token");
+    check_vec(
+        instant_unstake_token_with_config(
+            &user,
+            1,
+            &usdc,
+            &yusd,
+            1_000_000_000,
+            instant_tok_vec["minPayoutOut"].as_str().unwrap().parse().unwrap(),
+            Some(&payer),
+            &latest,
+        )
+        .unwrap(),
+        instant_tok_vec,
+        "latest:instant_unstake_token",
+    );
+    let fsol_vec = find(&v["latestPublicInstructions"], "fulfill_sol_from_treasury");
+    check_vec(
+        fulfill_sol_from_treasury_with_config(
+            &key(&fsol_vec["signer"]),
+            0,
+            &key(&fsol_vec["claimRecord"]),
+            &key(&fsol_vec["claimer"]),
+            &latest,
+        )
+        .unwrap(),
+        fsol_vec,
+        "latest:fulfill_sol_from_treasury",
+    );
+    let ftok_vec = find(&v["latestPublicInstructions"], "fulfill_token_from_treasury");
+    check_vec(
+        fulfill_token_from_treasury_with_config(
+            &key(&ftok_vec["signer"]),
+            1,
+            &key(&ftok_vec["claimRecord"]),
+            &key(&ftok_vec["stakeToken"]),
+            &key(&ftok_vec["claimer"]),
+            &latest,
+        )
+        .unwrap(),
+        ftok_vec,
+        "latest:fulfill_token_from_treasury",
+    );
 
     let large_sol = find(&v["largeU64Instructions"], "stake_sol");
     check_vec(
@@ -286,7 +367,7 @@ fn admin_instructions() {
             )
             .unwrap(),
             "set_rates" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
+                if p.get("include_global").and_then(Value::as_bool) == Some(true) {
                     admin::set_rates_as_admin_with_config(
                         &key(&p["signer"]),
                         p["pool_id"].as_u64().unwrap(),
@@ -307,7 +388,7 @@ fn admin_instructions() {
                 }
             }
             "update_limit" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
+                if p.get("include_global").and_then(Value::as_bool) == Some(true) {
                     admin::update_limit_as_admin_with_config(
                         &key(&p["manager"]),
                         p["pool_id"].as_u64().unwrap(),
@@ -325,25 +406,52 @@ fn admin_instructions() {
                     .unwrap()
                 }
             }
-            "fulfill_sol" => admin::fulfill_sol_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["nonce"].as_u64().unwrap(),
-                &key(&p["claimer"]),
-                &cfg,
-            )
-            .unwrap(),
-            "fulfill_token" => admin::fulfill_token_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64().unwrap(),
-                p["nonce"].as_u64().unwrap(),
-                &key(&p["stake_token"]),
-                &key(&p["claimer"]),
-                &cfg,
-            )
-            .unwrap(),
+            "fulfill_sol" => {
+                if let Some(seed) = p.get("claim_seed").and_then(Value::as_str) {
+                    admin::fulfill_sol_target_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        ClaimTarget::V2Seed(seed.parse().unwrap()),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::fulfill_sol_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["nonce"].as_u64().unwrap(),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
+            "fulfill_token" => {
+                if let Some(seed) = p.get("claim_seed").and_then(Value::as_str) {
+                    admin::fulfill_token_target_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        ClaimTarget::V2Seed(seed.parse().unwrap()),
+                        &key(&p["stake_token"]),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::fulfill_token_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        p["nonce"].as_u64().unwrap(),
+                        &key(&p["stake_token"]),
+                        &key(&p["claimer"]),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
             "withdraw_sol" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
+                if p.get("include_global").and_then(Value::as_bool) == Some(true) {
                     admin::withdraw_sol_as_admin_with_config(
                         &key(&p["manager"]),
                         p["pool_id"].as_u64().unwrap(),
@@ -364,7 +472,7 @@ fn admin_instructions() {
                 }
             }
             "withdraw_token" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
+                if p.get("include_global").and_then(Value::as_bool) == Some(true) {
                     admin::withdraw_token_as_admin_with_config(
                         &key(&p["manager"]),
                         p["pool_id"].as_u64().unwrap(),
@@ -417,6 +525,46 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
+            "pause" => admin::pause_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64().unwrap(),
+                &cfg,
+            )
+            .unwrap(),
+            "restart" => admin::restart_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64().unwrap(),
+                &cfg,
+            )
+            .unwrap(),
+            "trigger_unwind" => {
+                if p.get("include_global").and_then(Value::as_bool) == Some(true) {
+                    admin::trigger_unwind_as_admin_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        &cfg,
+                    )
+                    .unwrap()
+                } else {
+                    admin::trigger_unwind_with_config(
+                        &key(&p["signer"]),
+                        p["pool_id"].as_u64().unwrap(),
+                        &cfg,
+                    )
+                    .unwrap()
+                }
+            }
+            "propose_admin" => admin::propose_admin_with_config(
+                &key(&p["signer"]),
+                &key(&p["new_admin"]),
+                p["delay_secs"].as_str().unwrap().parse().unwrap(),
+                &cfg,
+            )
+            .unwrap(),
+            "accept_admin" => admin::accept_admin_with_config(&key(&p["signer"]), &cfg).unwrap(),
+            "cancel_admin_proposal" => {
+                admin::cancel_admin_proposal_with_config(&key(&p["signer"]), &cfg).unwrap()
+            }
             other => panic!("unhandled admin vector {other}"),
         };
         check_vec(ix, item, &format!("{target_str}:{name}"));
@@ -487,6 +635,16 @@ fn accounts_and_math() {
             let got = &decoded[k];
             let expected = match want {
                 Value::Bool(b) => Field::Bool(*b),
+                Value::Number(n) => Field::U8(u8::try_from(n.as_u64().unwrap()).unwrap()),
+                Value::String(s) if k == "lifecycle" => match s.as_str() {
+                    "active" => Field::PoolLifecycle(PoolLifecycle::Active),
+                    "paused" => Field::PoolLifecycle(PoolLifecycle::Paused),
+                    "unwinding" => Field::PoolLifecycle(PoolLifecycle::Unwinding),
+                    other => panic!("unexpected lifecycle {other}"),
+                },
+                Value::String(s) if k == "pending_admin_ready_at" => {
+                    Field::I64(s.parse().unwrap())
+                }
                 Value::String(s) if s.len() < 32 => Field::U64(s.parse().unwrap()),
                 Value::String(s) => Field::Pubkey(s.parse().unwrap()),
                 _ => unreachable!(),
@@ -517,6 +675,16 @@ fn accounts_and_math() {
             let got = &decoded[k];
             let expected = match want {
                 Value::Bool(b) => Field::Bool(*b),
+                Value::Number(n) => Field::U8(u8::try_from(n.as_u64().unwrap()).unwrap()),
+                Value::String(s) if k == "lifecycle" => match s.as_str() {
+                    "active" => Field::PoolLifecycle(PoolLifecycle::Active),
+                    "paused" => Field::PoolLifecycle(PoolLifecycle::Paused),
+                    "unwinding" => Field::PoolLifecycle(PoolLifecycle::Unwinding),
+                    other => panic!("unexpected lifecycle {other}"),
+                },
+                Value::String(s) if k == "pending_admin_ready_at" => {
+                    Field::I64(s.parse().unwrap())
+                }
                 Value::String(s) if s.len() < 32 => Field::U64(s.parse().unwrap()),
                 Value::String(s) => Field::Pubkey(s.parse().unwrap()),
                 _ => unreachable!(),
@@ -530,6 +698,19 @@ fn accounts_and_math() {
     let global = Global::decode(&data(&v["accounts"][2]["data"])).unwrap();
     assert_eq!(global.count, 6);
     assert!(!global.allow_public_pool_creation);
+    assert_eq!(global.pending_admin, system_program_id());
+    assert_eq!(global.pending_admin_ready_at, 0);
+
+    let latest_global = Global::decode_for(
+        &data(&v["latestAccounts"][2]["data"]),
+        IdlTarget::Latest,
+    )
+    .unwrap();
+    assert_eq!(latest_global.admin, key(&v["manager"]));
+    assert_eq!(latest_global.count, 6);
+    assert!(!latest_global.allow_public_pool_creation);
+    assert_eq!(latest_global.pending_admin, key(&v["oracle"]));
+    assert_eq!(latest_global.pending_admin_ready_at, 1_760_000_000);
 
     for m in v["rateMath"].as_array().unwrap() {
         let amount: u64 = m["amount"].as_str().unwrap().parse().unwrap();
@@ -553,7 +734,7 @@ fn rejects_bad_account_data() {
         Pool::decode(&claim),
         Err(Error::WrongDiscriminator(_))
     ));
-    for cut in [4, 12, 40, pool.len() - 1] {
+    for cut in [4, 12, 40, 175, 177, 208, 324] {
         assert!(Pool::decode(&pool[..cut]).is_err(), "cut at {cut}");
     }
 }

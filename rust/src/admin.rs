@@ -5,11 +5,13 @@
 //! signers, operator tooling, or localnet/devnet tests.
 
 use crate::{
-    associated_token_address, claim_address_for, global_address_for, meta, pool_address_for,
-    reject_default_pubkey, reject_native_sol_mint, ClaimRecord, ClientConfig, Error, Instruction,
-    Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
+    associated_token_address, global_address_for, meta, pool_address_for, reject_default_pubkey,
+    reject_native_sol_mint, require_latest_target, ClaimRecord, ClientConfig, Error, IdlTarget,
+    Instruction, Pool, Pubkey, ASSOCIATED_TOKEN_PROGRAM_ID, NATIVE_SOL_MINT_KEY, SYSTEM_PROGRAM_ID,
     TOKEN_PROGRAM_ID,
 };
+
+pub use crate::ClaimTarget;
 
 const INITIALIZE_DISC: [u8; 8] = [175, 175, 109, 31, 13, 152, 155, 237];
 const CREATE_POOL_DISC: [u8; 8] = [233, 146, 209, 142, 207, 104, 64, 188];
@@ -24,6 +26,12 @@ const UPDATE_MANAGER_DISC: [u8; 8] = [122, 100, 48, 96, 37, 167, 205, 59];
 const UPDATE_ORACLE_DISC: [u8; 8] = [112, 41, 209, 18, 248, 226, 252, 188];
 const UPDATE_WITHDRAWER_DISC: [u8; 8] = [99, 229, 194, 123, 31, 218, 70, 48];
 const MIGRATE_POOL_DISC: [u8; 8] = [55, 170, 171, 123, 210, 69, 39, 172];
+const PAUSE_DISC: [u8; 8] = [211, 22, 221, 251, 74, 121, 193, 47];
+const RESTART_DISC: [u8; 8] = [29, 35, 207, 34, 51, 201, 132, 40];
+const TRIGGER_UNWIND_DISC: [u8; 8] = [88, 133, 250, 224, 116, 80, 144, 110];
+const PROPOSE_ADMIN_DISC: [u8; 8] = [121, 214, 199, 212, 87, 39, 117, 234];
+const ACCEPT_ADMIN_DISC: [u8; 8] = [112, 42, 45, 90, 116, 181, 13, 170];
+const CANCEL_ADMIN_PROPOSAL_DISC: [u8; 8] = [68, 6, 145, 131, 16, 73, 182, 229];
 
 /// Parameters for building a `create_pool` instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,18 +161,22 @@ pub fn create_pool_with_config(
     push_option_pubkey(&mut data, params.oracle);
     push_option_pubkey(&mut data, params.withdrawer);
 
-    let accounts = vec![
-        meta(*signer, true, true),
-        meta(global_address_for(&config.program_id), false, true),
-        meta(
-            pool_address_for(&config.program_id, params.pool_id),
-            false,
-            true,
-        ),
-        meta(params.receipt_token, false, true),
-        meta(TOKEN_PROGRAM_ID, false, false),
-        meta(SYSTEM_PROGRAM_ID, false, false),
-    ];
+    let needs_stake_mint =
+        config.idl_target == IdlTarget::Latest && params.stake_token != NATIVE_SOL_MINT_KEY;
+    let mut accounts = Vec::with_capacity(if needs_stake_mint { 7 } else { 6 });
+    accounts.push(meta(*signer, true, true));
+    accounts.push(meta(global_address_for(&config.program_id), false, true));
+    accounts.push(meta(
+        pool_address_for(&config.program_id, params.pool_id),
+        false,
+        true,
+    ));
+    accounts.push(meta(params.receipt_token, false, true));
+    accounts.push(meta(TOKEN_PROGRAM_ID, false, false));
+    accounts.push(meta(SYSTEM_PROGRAM_ID, false, false));
+    if needs_stake_mint {
+        accounts.push(meta(params.stake_token, false, false));
+    }
     Ok(Instruction {
         program_id: config.program_id,
         accounts,
@@ -329,7 +341,51 @@ pub fn update_limit(manager: &Pubkey, pool_id: u64, new_limit: u64) -> Result<In
     update_limit_with_config(manager, pool_id, new_limit, &ClientConfig::deployed())
 }
 
-/// Build an unsigned `fulfill_sol` instruction with explicit config.
+/// Build an unsigned `fulfill_sol` instruction for any [`ClaimTarget`] (legacy nonce, `claim-v2`
+/// seed, or explicit address) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::DefaultPubkey`] if `claimer` or [`ClaimTarget::Address`] is the default pubkey.
+pub fn fulfill_sol_target_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    target: ClaimTarget,
+    claimer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    reject_default_pubkey(claimer, "claimer")?;
+    let claim_record = target.resolve(&config.program_id, pool_id, claimer)?;
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(pool_address_for(&config.program_id, pool_id), false, false),
+        meta(claim_record, false, true),
+        meta(*claimer, false, true),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: FULFILL_SOL_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `fulfill_sol` instruction for any [`ClaimTarget`] targeting the deployed
+/// mainnet program.
+///
+/// # Errors
+///
+/// See [`fulfill_sol_target_with_config`].
+pub fn fulfill_sol_target(
+    signer: &Pubkey,
+    pool_id: u64,
+    target: ClaimTarget,
+    claimer: &Pubkey,
+) -> Result<Instruction, Error> {
+    fulfill_sol_target_with_config(signer, pool_id, target, claimer, &ClientConfig::deployed())
+}
+
+/// Build an unsigned `fulfill_sol` instruction with explicit config (legacy nonce PDA).
 ///
 /// # Errors
 ///
@@ -341,23 +397,13 @@ pub fn fulfill_sol_with_config(
     claimer: &Pubkey,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    reject_default_pubkey(claimer, "claimer")?;
-    let accounts = vec![
-        meta(*signer, true, true),
-        meta(pool_address_for(&config.program_id, pool_id), false, false),
-        meta(
-            claim_address_for(&config.program_id, pool_id, nonce),
-            false,
-            true,
-        ),
-        meta(*claimer, false, true),
-        meta(SYSTEM_PROGRAM_ID, false, false),
-    ];
-    Ok(Instruction {
-        program_id: config.program_id,
-        accounts,
-        data: FULFILL_SOL_DISC.to_vec(),
-    })
+    fulfill_sol_target_with_config(
+        signer,
+        pool_id,
+        ClaimTarget::LegacyNonce(nonce),
+        claimer,
+        config,
+    )
 }
 
 /// Build an unsigned `fulfill_sol` instruction targeting the deployed mainnet program.
@@ -374,16 +420,17 @@ pub fn fulfill_sol(
     fulfill_sol_with_config(signer, pool_id, nonce, claimer, &ClientConfig::deployed())
 }
 
-/// Build an unsigned `fulfill_token` instruction with explicit config.
+/// Build an unsigned `fulfill_token` instruction for any [`ClaimTarget`] (legacy nonce, `claim-v2`
+/// seed, or explicit address) with explicit config.
 ///
 /// # Errors
 ///
-/// Returns [`Error::DefaultPubkey`] if `stake_token` or `claimer` is the default pubkey, or
-/// [`Error::PoolTypeMismatch`] if `stake_token` is [`crate::NATIVE_SOL_MINT`].
-pub fn fulfill_token_with_config(
+/// Returns [`Error::DefaultPubkey`] if `stake_token`, `claimer`, or [`ClaimTarget::Address`] is
+/// the default pubkey, or [`Error::PoolTypeMismatch`] if `stake_token` is [`crate::NATIVE_SOL_MINT`].
+pub fn fulfill_token_target_with_config(
     signer: &Pubkey,
     pool_id: u64,
-    nonce: u64,
+    target: ClaimTarget,
     stake_token: &Pubkey,
     claimer: &Pubkey,
     config: &ClientConfig,
@@ -391,14 +438,11 @@ pub fn fulfill_token_with_config(
     reject_default_pubkey(stake_token, "stake_token")?;
     reject_native_sol_mint(stake_token, "stake_token")?;
     reject_default_pubkey(claimer, "claimer")?;
+    let claim_record = target.resolve(&config.program_id, pool_id, claimer)?;
     let accounts = vec![
         meta(*signer, true, true),
         meta(pool_address_for(&config.program_id, pool_id), false, false),
-        meta(
-            claim_address_for(&config.program_id, pool_id, nonce),
-            false,
-            true,
-        ),
+        meta(claim_record, false, true),
         meta(*stake_token, false, false),
         meta(*claimer, false, false),
         meta(associated_token_address(signer, stake_token), false, true),
@@ -412,6 +456,53 @@ pub fn fulfill_token_with_config(
         accounts,
         data: FULFILL_TOKEN_DISC.to_vec(),
     })
+}
+
+/// Build an unsigned `fulfill_token` instruction for any [`ClaimTarget`] targeting the deployed
+/// mainnet program.
+///
+/// # Errors
+///
+/// See [`fulfill_token_target_with_config`].
+pub fn fulfill_token_target(
+    signer: &Pubkey,
+    pool_id: u64,
+    target: ClaimTarget,
+    stake_token: &Pubkey,
+    claimer: &Pubkey,
+) -> Result<Instruction, Error> {
+    fulfill_token_target_with_config(
+        signer,
+        pool_id,
+        target,
+        stake_token,
+        claimer,
+        &ClientConfig::deployed(),
+    )
+}
+
+/// Build an unsigned `fulfill_token` instruction with explicit config (legacy nonce PDA).
+///
+/// # Errors
+///
+/// Returns [`Error::DefaultPubkey`] if `stake_token` or `claimer` is the default pubkey, or
+/// [`Error::PoolTypeMismatch`] if `stake_token` is [`crate::NATIVE_SOL_MINT`].
+pub fn fulfill_token_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    nonce: u64,
+    stake_token: &Pubkey,
+    claimer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    fulfill_token_target_with_config(
+        signer,
+        pool_id,
+        ClaimTarget::LegacyNonce(nonce),
+        stake_token,
+        claimer,
+        config,
+    )
 }
 
 /// Build an unsigned `fulfill_token` instruction targeting the deployed mainnet program.
@@ -436,17 +527,20 @@ pub fn fulfill_token(
     )
 }
 
-/// Build an unsigned fulfill instruction for a decoded [`Pool`] and [`ClaimRecord`].
+/// Build an unsigned fulfill instruction for a decoded [`Pool`], [`ClaimRecord`], and
+/// [`ClaimTarget`].
 ///
 /// # Errors
 ///
 /// Returns [`Error::ClaimAlreadyFulfilled`] if `claim_record.fulfilled` is `true`,
-/// [`Error::ClaimPoolMismatch`] if `claim_record.pool_id != pool.id`, or propagates
-/// errors from [`fulfill_sol_with_config`] / [`fulfill_token_with_config`].
-pub fn fulfill_with_config(
+/// [`Error::ClaimPoolMismatch`] if `claim_record.pool_id != pool.id`,
+/// [`Error::ClaimNonceMismatch`] if a nonce/seed target does not match `claim_record.nonce`, or
+/// propagates errors from [`fulfill_sol_target_with_config`] / [`fulfill_token_target_with_config`].
+pub fn fulfill_target_with_config(
     signer: &Pubkey,
     pool: &Pool,
     claim_record: &ClaimRecord,
+    target: ClaimTarget,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
     if claim_record.fulfilled {
@@ -458,24 +552,64 @@ pub fn fulfill_with_config(
             claim_pool_id: claim_record.pool_id,
         });
     }
+    match target {
+        ClaimTarget::LegacyNonce(expected) | ClaimTarget::V2Seed(expected) => {
+            if claim_record.nonce != expected {
+                return Err(Error::ClaimNonceMismatch {
+                    expected,
+                    claim_nonce: claim_record.nonce,
+                });
+            }
+        }
+        ClaimTarget::Address(_) => {}
+    }
     if pool.stake_token == NATIVE_SOL_MINT_KEY {
-        fulfill_sol_with_config(
-            signer,
-            pool.id,
-            claim_record.nonce,
-            &claim_record.claimer,
-            config,
-        )
+        fulfill_sol_target_with_config(signer, pool.id, target, &claim_record.claimer, config)
     } else {
-        fulfill_token_with_config(
+        fulfill_token_target_with_config(
             signer,
             pool.id,
-            claim_record.nonce,
+            target,
             &pool.stake_token,
             &claim_record.claimer,
             config,
         )
     }
+}
+
+/// Build an unsigned fulfill instruction for a decoded [`Pool`], [`ClaimRecord`], and
+/// [`ClaimTarget`] targeting the deployed mainnet program.
+///
+/// # Errors
+///
+/// See [`fulfill_target_with_config`].
+pub fn fulfill_target(
+    signer: &Pubkey,
+    pool: &Pool,
+    claim_record: &ClaimRecord,
+    target: ClaimTarget,
+) -> Result<Instruction, Error> {
+    fulfill_target_with_config(signer, pool, claim_record, target, &ClientConfig::deployed())
+}
+
+/// Build an unsigned fulfill instruction for a decoded [`Pool`] and [`ClaimRecord`] (legacy nonce PDA).
+///
+/// # Errors
+///
+/// See [`fulfill_target_with_config`].
+pub fn fulfill_with_config(
+    signer: &Pubkey,
+    pool: &Pool,
+    claim_record: &ClaimRecord,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    fulfill_target_with_config(
+        signer,
+        pool,
+        claim_record,
+        ClaimTarget::LegacyNonce(claim_record.nonce),
+        config,
+    )
 }
 
 /// Build an unsigned fulfill instruction targeting the deployed mainnet program.
@@ -958,4 +1092,231 @@ pub fn migrate_pool_with_config(
 /// See [`migrate_pool_with_config`].
 pub fn migrate_pool(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
     migrate_pool_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+/// Build an unsigned `pause` instruction (`Active -> Paused`) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn pause_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("pause", config)?;
+    let accounts = vec![
+        meta(*signer, true, true),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: PAUSE_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `pause` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`pause_with_config`].
+pub fn pause(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
+    pause_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+/// Build an unsigned `restart` instruction (`Paused -> Active`) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn restart_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("restart", config)?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool_address_for(&config.program_id, pool_id), false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: RESTART_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `restart` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`restart_with_config`].
+pub fn restart(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
+    restart_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+fn build_trigger_unwind(
+    signer: &Pubkey,
+    pool_id: u64,
+    include_global: bool,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("trigger_unwind", config)?;
+    let mut accounts = Vec::with_capacity(if include_global { 4 } else { 3 });
+    accounts.push(meta(*signer, true, true));
+    accounts.push(meta(
+        pool_address_for(&config.program_id, pool_id),
+        false,
+        true,
+    ));
+    accounts.push(meta(SYSTEM_PROGRAM_ID, false, false));
+    if include_global {
+        accounts.push(meta(global_address_for(&config.program_id), false, false));
+    }
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: TRIGGER_UNWIND_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `trigger_unwind` instruction (`Active|Paused -> Unwinding`) with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn trigger_unwind_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    build_trigger_unwind(signer, pool_id, false, config)
+}
+
+/// Build an unsigned `trigger_unwind` instruction authorized via trailing `Global` PDA.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn trigger_unwind_as_admin_with_config(
+    signer: &Pubkey,
+    pool_id: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    build_trigger_unwind(signer, pool_id, true, config)
+}
+
+/// Build an unsigned `trigger_unwind` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`trigger_unwind_with_config`].
+pub fn trigger_unwind(signer: &Pubkey, pool_id: u64) -> Result<Instruction, Error> {
+    trigger_unwind_with_config(signer, pool_id, &ClientConfig::latest())
+}
+
+/// Build an unsigned `propose_admin` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`] or
+/// [`Error::DefaultPubkey`] if `new_admin` is the default pubkey.
+pub fn propose_admin_with_config(
+    signer: &Pubkey,
+    new_admin: &Pubkey,
+    delay_secs: u64,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("propose_admin", config)?;
+    reject_default_pubkey(new_admin, "new_admin")?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    let mut data = Vec::with_capacity(48);
+    data.extend_from_slice(&PROPOSE_ADMIN_DISC);
+    data.extend_from_slice(&new_admin.0);
+    data.extend_from_slice(&delay_secs.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Build an unsigned `propose_admin` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`propose_admin_with_config`].
+pub fn propose_admin(
+    signer: &Pubkey,
+    new_admin: &Pubkey,
+    delay_secs: u64,
+) -> Result<Instruction, Error> {
+    propose_admin_with_config(signer, new_admin, delay_secs, &ClientConfig::latest())
+}
+
+/// Build an unsigned `accept_admin` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn accept_admin_with_config(
+    signer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("accept_admin", config)?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: ACCEPT_ADMIN_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `accept_admin` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`accept_admin_with_config`].
+pub fn accept_admin(signer: &Pubkey) -> Result<Instruction, Error> {
+    accept_admin_with_config(signer, &ClientConfig::latest())
+}
+
+/// Build an unsigned `cancel_admin_proposal` instruction with explicit config.
+///
+/// # Errors
+///
+/// Returns [`Error::UnsupportedInstruction`] on [`crate::IdlTarget::Deployed`].
+pub fn cancel_admin_proposal_with_config(
+    signer: &Pubkey,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    require_latest_target("cancel_admin_proposal", config)?;
+    let accounts = vec![
+        meta(*signer, true, false),
+        meta(global_address_for(&config.program_id), false, true),
+    ];
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data: CANCEL_ADMIN_PROPOSAL_DISC.to_vec(),
+    })
+}
+
+/// Build an unsigned `cancel_admin_proposal` instruction targeting [`crate::IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// See [`cancel_admin_proposal_with_config`].
+pub fn cancel_admin_proposal(signer: &Pubkey) -> Result<Instruction, Error> {
+    cancel_admin_proposal_with_config(signer, &ClientConfig::latest())
 }

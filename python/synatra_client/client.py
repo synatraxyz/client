@@ -27,6 +27,22 @@ _IDL_MATRIX: Dict[str, Dict[str, dict]] = {
 IDL_TARGETS = ('deployed', 'latest')
 IDL_SURFACES = ('public', 'admin')
 RATE_SCALE = 100_000
+POOL_LEGACY_SIZE = 176
+POOL_LIFECYCLE_OFFSET = 324  # 176 + 32 (withdrawer) + 58 * 2 (rolling windows)
+POOL_EXTENDED_SIZE = 325  # POOL_LIFECYCLE_OFFSET + 1
+POOL_ACCOUNT_SIZE = 336  # on-chain POOL_SPACE (176 + 32 + 128)
+POOL_LIFECYCLES = ('active', 'paused', 'unwinding')
+
+
+def decode_pool_lifecycle(byte: int) -> str:
+    """Decode the 1-byte PoolLifecycle wire discriminant at offset 324."""
+    if byte == 0:
+        return 'active'
+    if byte == 1:
+        return 'paused'
+    if byte == 2:
+        return 'unwinding'
+    raise ValueError(f'unknown PoolLifecycle byte {byte} (expected 0, 1, or 2)')
 
 _ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 _INDEX = {c: i for i, c in enumerate(_ALPHABET)}
@@ -214,6 +230,22 @@ def claim_address(pool_id: int, nonce: int, program_id: Pubkey = PROGRAM_ID) -> 
     """The claim record an unstake creates; `nonce` is the pool's nonce before the unstake."""
     return find_program_address(
         [f'claim-{_uint(pool_id)}-'.encode(), str(_uint(nonce)).encode()],
+        program_id,
+    )[0]
+
+
+def claim_v2_address(
+    pool_id: int,
+    signer: Union[Pubkey, str],
+    claim_seed: int,
+    program_id: Pubkey = PROGRAM_ID,
+) -> Pubkey:
+    """Derive a per-user ClaimRecord v2 PDA (`["claim-v2", pool, signer, claim_seed_le]`)."""
+    pool = pool_address(pool_id, program_id)
+    signer_key = _as_pubkey(signer)
+    seed_bytes = struct.pack('<Q', _uint(claim_seed))
+    return find_program_address(
+        [b'claim-v2', bytes(pool), bytes(signer_key), seed_bytes],
         program_id,
     )[0]
 
@@ -476,7 +508,216 @@ def stake_instruction(
     )
 
 
-_SIZES = {'u64': 8, 'pubkey': 32, 'bool': 1}
+def unstake_v2_instruction(
+    user: Union[Pubkey, str],
+    pool_id: int,
+    receipt_mint: Union[Pubkey, str],
+    receipt_amount: int,
+    claim_seed: int,
+    *,
+    payer: Optional[Union[Pubkey, str]] = None,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Burn `receipt_amount` receipt tokens and open a per-user ClaimRecord v2 PDA (`claim-v2`)."""
+    signer = _as_pubkey(user)
+    fee_payer = _as_pubkey(payer) if payer is not None else signer
+    receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
+    parsed_seed = _uint(claim_seed)
+    return _build_instruction(
+        'unstake_v2',
+        {
+            'signer': signer,
+            'payer': fee_payer,
+            'pool': pool_address(pool_id, program_id),
+            'receipt_token': receipt,
+            'user_receipt_ata': get_associated_token_address(signer, receipt),
+            'claim_record': claim_v2_address(pool_id, signer, parsed_seed, program_id),
+        },
+        {
+            'receipt_amount': _amount(receipt_amount),
+            'claim_seed': parsed_seed,
+        },
+        idl_target=idl_target,
+        surface='public',
+        program_id=program_id,
+    )
+
+
+def instant_unstake_sol_instruction(
+    user: Union[Pubkey, str],
+    pool_id: int,
+    receipt_mint: Union[Pubkey, str],
+    receipt_amount: int,
+    min_payout_out: int,
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `instant_unstake_sol` instruction (`Unwinding`-only)."""
+    signer = _as_pubkey(user)
+    receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
+    return _build_instruction(
+        'instant_unstake_sol',
+        {
+            'signer': signer,
+            'pool': pool_address(pool_id, program_id),
+            'receipt_token': receipt,
+            'user_receipt_ata': get_associated_token_address(signer, receipt),
+        },
+        {
+            'receipt_amount': _amount(receipt_amount),
+            'min_payout_out': _uint(min_payout_out),
+        },
+        idl_target=idl_target,
+        surface='public',
+        program_id=program_id,
+    )
+
+
+def instant_unstake_token_instruction(
+    user: Union[Pubkey, str],
+    pool_id: int,
+    stake_mint: Union[Pubkey, str],
+    receipt_mint: Union[Pubkey, str],
+    receipt_amount: int,
+    min_payout_out: int,
+    *,
+    payer: Optional[Union[Pubkey, str]] = None,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `instant_unstake_token` instruction (`Unwinding`-only)."""
+    signer = _as_pubkey(user)
+    fee_payer = _as_pubkey(payer) if payer is not None else signer
+    stake_token = _reject_native_sol(
+        _reject_default(_as_pubkey(stake_mint), 'stake_mint'),
+        'stake_mint',
+    )
+    receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
+    if stake_token == receipt:
+        raise ValueError('stake_mint cannot equal receipt_mint')
+    pool = pool_address(pool_id, program_id)
+    return _build_instruction(
+        'instant_unstake_token',
+        {
+            'signer': signer,
+            'payer': fee_payer,
+            'pool': pool,
+            'stake_token': stake_token,
+            'receipt_token': receipt,
+            'user_receipt_ata': get_associated_token_address(signer, receipt),
+            'pool_stake_ata': get_associated_token_address(pool, stake_token),
+            'user_stake_ata': get_associated_token_address(signer, stake_token),
+        },
+        {
+            'receipt_amount': _amount(receipt_amount),
+            'min_payout_out': _uint(min_payout_out),
+        },
+        idl_target=idl_target,
+        surface='public',
+        program_id=program_id,
+    )
+
+
+def instant_unstake_instruction(
+    pool: dict,
+    user: Union[Pubkey, str],
+    receipt_amount: int,
+    min_payout_out: int,
+    *,
+    payer: Optional[Union[Pubkey, str]] = None,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned instant unstake instruction, picking SOL or token based on `pool['stake_token']`."""
+    signer = _as_pubkey(user)
+    if _as_pubkey(pool['stake_token']) == NATIVE_SOL_MINT:
+        if payer is not None and _as_pubkey(payer) != signer:
+            raise ValueError('instant_unstake_sol does not accept a separate payer account')
+        return instant_unstake_sol_instruction(
+            signer,
+            pool['id'],
+            pool['receipt_token'],
+            receipt_amount,
+            min_payout_out,
+            idl_target=idl_target,
+            program_id=program_id,
+        )
+    return instant_unstake_token_instruction(
+        signer,
+        pool['id'],
+        pool['stake_token'],
+        pool['receipt_token'],
+        receipt_amount,
+        min_payout_out,
+        payer=payer,
+        idl_target=idl_target,
+        program_id=program_id,
+    )
+
+
+def fulfill_sol_from_treasury_instruction(
+    signer: Union[Pubkey, str],
+    pool_id: int,
+    claim_record: Union[Pubkey, str],
+    claimer: Union[Pubkey, str],
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned permissionless `fulfill_sol_from_treasury` instruction (`Unwinding`-only)."""
+    return _build_instruction(
+        'fulfill_sol_from_treasury',
+        {
+            'signer': _as_pubkey(signer),
+            'pool': pool_address(pool_id, program_id),
+            'claim_record': _reject_default(_as_pubkey(claim_record), 'claim_record'),
+            'claimer': _reject_default(_as_pubkey(claimer), 'claimer'),
+        },
+        {},
+        idl_target=idl_target,
+        surface='public',
+        program_id=program_id,
+    )
+
+
+def fulfill_token_from_treasury_instruction(
+    signer: Union[Pubkey, str],
+    pool_id: int,
+    claim_record: Union[Pubkey, str],
+    stake_token: Union[Pubkey, str],
+    claimer: Union[Pubkey, str],
+    *,
+    idl_target: str = 'latest',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned permissionless `fulfill_token_from_treasury` instruction (`Unwinding`-only)."""
+    stake_mint = _reject_native_sol(
+        _reject_default(_as_pubkey(stake_token), 'stake_token'),
+        'stake_token',
+    )
+    claimer_key = _reject_default(_as_pubkey(claimer), 'claimer')
+    pool = pool_address(pool_id, program_id)
+    return _build_instruction(
+        'fulfill_token_from_treasury',
+        {
+            'signer': _as_pubkey(signer),
+            'pool': pool,
+            'claim_record': _reject_default(_as_pubkey(claim_record), 'claim_record'),
+            'stake_token': stake_mint,
+            'claimer': claimer_key,
+            'pool_stake_ata': get_associated_token_address(pool, stake_mint),
+            'claimer_stake_ata': get_associated_token_address(claimer_key, stake_mint),
+        },
+        {},
+        idl_target=idl_target,
+        surface='public',
+        program_id=program_id,
+    )
+
+
+_SIZES = {'u8': 1, 'u64': 8, 'i64': 8, 'pubkey': 32, 'bool': 1}
 
 
 def decode_account(
@@ -507,9 +748,14 @@ def decode_account(
     discriminator = bytes(account_def['discriminator'])
     if raw[:8] != discriminator:
         raise ValueError(f'not a {name} account')
+    if name == 'Pool' and len(raw) != POOL_LEGACY_SIZE and len(raw) < POOL_EXTENDED_SIZE:
+        raise ValueError(
+            f'Pool account data must be {POOL_LEGACY_SIZE} bytes (legacy) or at least '
+            f'{POOL_EXTENDED_SIZE} bytes, got {len(raw)}'
+        )
     out, offset = {}, 8
     for field in type_def['type']['fields']:
-        if name == 'Pool' and field['name'] == 'withdrawer' and len(raw) == 176:
+        if name == 'Pool' and field['name'] == 'withdrawer' and len(raw) == POOL_LEGACY_SIZE:
             out['withdrawer'] = Pubkey(b'\x00' * 32)
             continue
         kind = field['type']
@@ -519,8 +765,12 @@ def decode_account(
         if offset + size > len(raw):
             raise ValueError(f'{name} account data is too short')
         chunk = raw[offset : offset + size]
-        if kind == 'u64':
+        if kind == 'u8':
+            out[field['name']] = struct.unpack('<B', chunk)[0]
+        elif kind == 'u64':
             out[field['name']] = struct.unpack('<Q', chunk)[0]
+        elif kind == 'i64':
+            out[field['name']] = struct.unpack('<q', chunk)[0]
         elif kind == 'pubkey':
             out[field['name']] = Pubkey(chunk)
         else:
@@ -529,4 +779,9 @@ def decode_account(
                 raise ValueError(f'invalid Borsh bool byte 0x{val:02x} for {name}.{field["name"]}')
             out[field['name']] = val == 1
         offset += size
+    if name == 'Pool':
+        if len(raw) == POOL_LEGACY_SIZE:
+            out['lifecycle'] = 'active'
+        else:
+            out['lifecycle'] = decode_pool_lifecycle(raw[POOL_LIFECYCLE_OFFSET])
     return out

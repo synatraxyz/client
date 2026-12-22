@@ -32,19 +32,22 @@ function makeMintAccountInfo(supply) {
 }
 
 async function makePoolAccountInfo(client, values, stakeToken, receiptToken) {
+  const encoded = await client.program.coder.accounts.encode('pool', {
+    id: new BN(values.id),
+    manager: PublicKey.default,
+    oracle: PublicKey.default,
+    stakeToken,
+    receiptToken,
+    stakeRate: new BN(values.stakeRate),
+    unstakeRate: new BN(values.unstakeRate),
+    receiptMaxSupply: new BN(values.receiptMaxSupply),
+    nonce: new BN(values.nonce),
+    withdrawer: values.withdrawer ?? PublicKey.default,
+  })
+  const data = Buffer.alloc(336)
+  data.set(encoded, 0)
   return {
-    data: await client.program.coder.accounts.encode('pool', {
-      id: new BN(values.id),
-      manager: PublicKey.default,
-      oracle: PublicKey.default,
-      stakeToken,
-      receiptToken,
-      stakeRate: new BN(values.stakeRate),
-      unstakeRate: new BN(values.unstakeRate),
-      receiptMaxSupply: new BN(values.receiptMaxSupply),
-      nonce: new BN(values.nonce),
-      withdrawer: values.withdrawer ?? PublicKey.default,
-    }),
+    data,
     owner: client.programPublicKey,
     lamports: 1,
     executable: false,
@@ -52,7 +55,7 @@ async function makePoolAccountInfo(client, values, stakeToken, receiptToken) {
 }
 
 const ALLOWED_CONVERSION_FUNCS = {
-  'src/core.js': [/^export function toExactU64\b/],
+  'src/core.js': [/^export function toExactU64\b/, /^export function toExactI64\b/],
   'mcp/tools.js': [/^function parseStrictPoolId\b/, /^export function decodeIdlProgramError\b/],
 }
 
@@ -219,8 +222,8 @@ describe('Lossless u64 reads', () => {
     const receipt0 = Keypair.generate().publicKey
     const receipt1 = Keypair.generate().publicKey
 
-    const makePoolInfo = async (values, receiptToken) => ({
-      data: await client.program.coder.accounts.encode('pool', {
+    const makePoolInfo = async (values, receiptToken) => {
+      const encoded = await client.program.coder.accounts.encode('pool', {
         id: new BN(values.id),
         manager: PublicKey.default,
         oracle: PublicKey.default,
@@ -230,11 +233,16 @@ describe('Lossless u64 reads', () => {
         unstakeRate: new BN(values.unstakeRate),
         receiptMaxSupply: new BN(values.receiptMaxSupply),
         nonce: new BN(values.nonce),
-      }),
-      owner: client.programPublicKey,
-      lamports: 1,
-      executable: false,
-    })
+      })
+      const data = Buffer.alloc(336)
+      data.set(encoded, 0)
+      return {
+        data,
+        owner: client.programPublicKey,
+        lamports: 1,
+        executable: false,
+      }
+    }
 
     const accounts = new Map([
       [

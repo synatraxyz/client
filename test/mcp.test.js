@@ -17,15 +17,20 @@ import {
   SynatraClient,
   getAta,
   getClaimRecordPda,
+  getClaimRecordV2Pda,
   getPoolPda,
 } from '../SynatraClient.js'
 import {
+  POOL_LIFECYCLE_OFFSET,
   TOKEN_PROGRAM_ID,
   decodePoolAccountBytes,
   normalizePoolAccount,
 } from '../src/core.js'
 import {
+  BUILD_TOOL_DEFINITIONS,
+  LATEST_BUILD_TOOL_DEFINITIONS,
   McpToolError,
+  READ_TOOL_DEFINITIONS,
   createSynatraMcpRuntime,
   decodeIdlProgramError,
   sanitizeErrorMessage,
@@ -37,12 +42,12 @@ import {
 } from '../mcp/server.js'
 
 const LIVE_POOLS = [
-  { id: 0, symbol: 'ySOL', stakeToken: SOLANA_TOKEN_ADDRESS, receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 198290, unstakeRate: 198000, receiptMaxSupply: 10_000_000_000_000, nonce: 12 },
-  { id: 1, symbol: 'yUSD', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 179272, unstakeRate: 179000, receiptMaxSupply: 10_000_000_000_000, nonce: 42 },
-  { id: 2, symbol: 'yBTC', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 105000, unstakeRate: 104900, receiptMaxSupply: 1_000_000_000_000, nonce: 3 },
-  { id: 3, symbol: 'yETH', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 103200, unstakeRate: 103000, receiptMaxSupply: 1_000_000_000_000, nonce: 5 },
-  { id: 4, symbol: 'yHYPE', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 101500, unstakeRate: 101200, receiptMaxSupply: 1_000_000_000_000, nonce: 7 },
-  { id: 5, symbol: 'yZEC', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 100500, unstakeRate: 100200, receiptMaxSupply: 1_000_000_000_000, nonce: 9 },
+  { id: 0, symbol: 'ySOL', stakeToken: SOLANA_TOKEN_ADDRESS, receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 198290, unstakeRate: 198000, receiptMaxSupply: 10_000_000_000_000, nonce: 12, lifecycle: 'active' },
+  { id: 1, symbol: 'yUSD', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 179272, unstakeRate: 179000, receiptMaxSupply: 10_000_000_000_000, nonce: 42, lifecycle: 'active' },
+  { id: 2, symbol: 'yBTC', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 105000, unstakeRate: 104900, receiptMaxSupply: 1_000_000_000_000, nonce: 3, lifecycle: 'active' },
+  { id: 3, symbol: 'yETH', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 103200, unstakeRate: 103000, receiptMaxSupply: 1_000_000_000_000, nonce: 5, lifecycle: 'paused' },
+  { id: 4, symbol: 'yHYPE', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 101500, unstakeRate: 101200, receiptMaxSupply: 1_000_000_000_000, nonce: 7, lifecycle: 'active' },
+  { id: 5, symbol: 'yZEC', stakeToken: Keypair.generate().publicKey.toBase58(), receiptToken: Keypair.generate().publicKey.toBase58(), stakeRate: 100500, unstakeRate: 100200, receiptMaxSupply: 1_000_000_000_000, nonce: 9, lifecycle: 'unwinding' },
 ]
 
 function makeFixtures({
@@ -78,6 +83,7 @@ function makeFixtures({
       unstakeRate: meta.unstakeRate,
       receiptMaxSupply: meta.receiptMaxSupply,
       nonce: meta.nonce,
+      lifecycle: meta.lifecycle,
     }
   }
   client.getCurrentSupply = async () => 500_000_000
@@ -1190,17 +1196,17 @@ describe('Synatra MCP hardening (#41)', () => {
     const vectors = JSON.parse(
       readFileSync(new URL('./vectors.json', import.meta.url), 'utf8')
     )
-    const fullPool208 = Buffer.from(
+    const fullPool336 = Buffer.from(
       vectors.accounts.find((a) => a.name === 'Pool').data,
       'base64'
     )
-    expect(fullPool208.length).toBe(208)
+    expect(fullPool336.length).toBe(336)
 
-    const buf176 = new Uint8Array(fullPool208.subarray(0, 176))
-    const buf177 = new Uint8Array(fullPool208.subarray(0, 177))
-    const buf207 = new Uint8Array(fullPool208.subarray(0, 207))
-    const buf336 = new Uint8Array(336).fill(0xa5)
-    buf336.set(fullPool208, 0)
+    const buf176 = new Uint8Array(fullPool336.subarray(0, 176))
+    const buf177 = new Uint8Array(fullPool336.subarray(0, 177))
+    const buf208 = new Uint8Array(fullPool336.subarray(0, 208))
+    const buf324 = new Uint8Array(fullPool336.subarray(0, 324))
+    const buf336 = new Uint8Array(fullPool336)
 
     const wallet = Keypair.generate().publicKey
     const pool1Pda = getPoolPda(SYNATRA_PROGRAM_ADDRESS, 1)
@@ -1243,7 +1249,7 @@ describe('Synatra MCP hardening (#41)', () => {
       expect(pos.positions[0].balance).toBe('250000')
     }
 
-    for (const badBuf of [buf177, buf207]) {
+    for (const badBuf of [buf177, buf208, buf324]) {
       const client = new SynatraClient('http://127.0.0.1:8899', null, null, 0, false)
       client.program.account.pool.fetch = async () => {
         throw new Error('get_user_position batch decoder must not call program.account.pool.fetch')
@@ -1321,6 +1327,463 @@ describe('Synatra MCP hardening (#41)', () => {
     for (const role of roleFields) {
       expect(poolInterfaceBody).toMatch(new RegExp(`^\\s*${role}:\\s*PublicKey;$`, 'm'))
       expect(poolInterfaceBody).not.toMatch(new RegExp(`^\\s*${role}\\?:`, 'm'))
+    }
+  })
+
+  test('pool read tools expose lifecycle (active/paused/unwinding), enrich API pools without lifecycle, and reject invalid API lifecycle', async () => {
+    const { runtime, wallet } = makeFixtures({ enableBuild: false })
+
+    const list = await runtime.callTool('list_pools', {})
+    expect(list.pools.map((p) => p.lifecycle)).toEqual([
+      'active',
+      'active',
+      'active',
+      'paused',
+      'active',
+      'unwinding',
+    ])
+
+    const solPool = await runtime.callTool('get_pool', { pool: 'ySOL' })
+    const ethPool = await runtime.callTool('get_pool', { pool: 'yETH' })
+    const zecPool = await runtime.callTool('get_pool', { pool: 'yZEC' })
+    expect(solPool.lifecycle).toBe('active')
+    expect(ethPool.lifecycle).toBe('paused')
+    expect(zecPool.lifecycle).toBe('unwinding')
+
+    const ethCfg = await runtime.callTool('get_pool_config', { pool: 'yETH' })
+    expect(ethCfg.lifecycle).toBe('paused')
+    const zecRates = await runtime.callTool('get_rates', { pool: 'yZEC' })
+    expect(zecRates.lifecycle).toBe('unwinding')
+
+    const pos = await runtime.callTool('get_user_position', { wallet: wallet.toBase58() })
+    expect(pos.positions.map((p) => p.lifecycle)).toEqual([
+      'active',
+      'active',
+      'active',
+      'paused',
+      'active',
+      'unwinding',
+    ])
+
+    // When API omits lifecycle, list_pools enriches each pool from on-chain state
+    const apiWithoutLifecycle = LIVE_POOLS.map(({ lifecycle: _omitted, ...rest }) => rest)
+    const { client: enrichClient } = makeFixtures({ enableBuild: false })
+    const enrichRuntime = createSynatraMcpRuntime({
+      client: enrichClient,
+      apiClient: { getPools: async () => apiWithoutLifecycle },
+    })
+    const enriched = await enrichRuntime.callTool('list_pools', {})
+    expect(enriched.source).toBe('rpc+api')
+    expect(enriched.pools.map((p) => p.lifecycle)).toEqual([
+      'active',
+      'active',
+      'active',
+      'paused',
+      'active',
+      'unwinding',
+    ])
+
+    // Invalid lifecycle in API payload fails closed
+    const badApiRuntime = createSynatraMcpRuntime({
+      client: enrichClient,
+      apiClient: {
+        getPools: async () => [{ ...apiWithoutLifecycle[0], lifecycle: 'frozen' }],
+      },
+    })
+    await expect(badApiRuntime.callTool('list_pools', {})).rejects.toMatchObject({
+      code: 'UPSTREAM_ERROR',
+      retryable: false,
+    })
+
+    // Raw 336-byte pool buffers decode active (0), paused (1), and unwinding (2) via batch decoder
+    const vectors = JSON.parse(readFileSync(new URL('./vectors.json', import.meta.url), 'utf8'))
+    const basePool336 = Buffer.from(vectors.accounts.find((a) => a.name === 'Pool').data, 'base64')
+    const pool1Pda = getPoolPda(SYNATRA_PROGRAM_ADDRESS, 1)
+    for (const [byte, expectedLifecycle] of [
+      [0, 'active'],
+      [1, 'paused'],
+      [2, 'unwinding'],
+    ]) {
+      const buf = new Uint8Array(basePool336)
+      buf[POOL_LIFECYCLE_OFFSET] = byte
+      const c = new SynatraClient('http://127.0.0.1:8899', null, null, 0, false, {
+        idlTarget: 'latest',
+      })
+      const decoded = normalizePoolAccount(
+        decodePoolAccountBytes(c.program.coder.accounts, 'latest', buf)
+      )
+      const receiptMint = decoded.receiptToken
+      const receiptAta = getAta(wallet, receiptMint)
+      c.connection = {
+        getMultipleAccountsInfo: async (keys) =>
+          keys.map((k) => {
+            if (k.equals(pool1Pda)) {
+              return { data: buf, owner: c.programPublicKey, lamports: 1, executable: false }
+            }
+            if (k.equals(receiptAta)) return makeSplTokenAccountInfo(receiptMint, wallet, 100_000n)
+            if (k.equals(receiptMint)) return makeSplMintAccountInfo(6, 500_000n)
+            return null
+          }),
+      }
+      const rt = createSynatraMcpRuntime({
+        client: c,
+        apiClient: {
+          getPools: async () => [{ id: 1, symbol: 'yUSD' }],
+          getUserClaims: async () => [],
+        },
+      })
+      const listed = await rt.callTool('list_pools', {})
+      expect(listed.pools[0].lifecycle).toBe(expectedLifecycle)
+      const position = await rt.callTool('get_user_position', { wallet: wallet.toBase58() })
+      expect(position.positions[0].lifecycle).toBe(expectedLifecycle)
+    }
+  })
+
+  test('gates latest public unsigned builders behind enableBuild + idlTarget="latest" and exposes zero admin tools', async () => {
+    const latestToolNames = LATEST_BUILD_TOOL_DEFINITIONS.map((t) => t.name)
+    expect(latestToolNames).toEqual([
+      'build_unstake_v2_tx',
+      'build_instant_unstake_sol_tx',
+      'build_instant_unstake_token_tx',
+      'build_fulfill_sol_from_treasury_tx',
+      'build_fulfill_token_from_treasury_tx',
+    ])
+
+    // Read-only + latest: still exposes only the 6 read tools
+    const readOnlyLatest = makeFixtures({ enableBuild: false, idlTarget: 'latest' })
+    expect(readOnlyLatest.runtime.listTools().map((t) => t.name)).toEqual(
+      READ_TOOL_DEFINITIONS.map((t) => t.name)
+    )
+    for (const tool of latestToolNames) {
+      await expect(readOnlyLatest.runtime.callTool(tool, {})).rejects.toMatchObject({
+        code: 'READ_ONLY_MODE',
+      })
+    }
+
+    // enableBuild + deployed: exposes 6 read + 3 deployed build tools, blocks latest-only builders
+    const deployedBuild = makeFixtures({ enableBuild: true, idlTarget: 'deployed' })
+    expect(deployedBuild.runtime.listTools().map((t) => t.name)).toEqual([
+      ...READ_TOOL_DEFINITIONS.map((t) => t.name),
+      ...BUILD_TOOL_DEFINITIONS.map((t) => t.name),
+    ])
+    for (const tool of latestToolNames) {
+      await expect(deployedBuild.runtime.callTool(tool, {})).rejects.toMatchObject({
+        code: 'UNSUPPORTED_IDL_TARGET',
+      })
+    }
+
+    // enableBuild + latest: exposes all 14 public tools and ZERO admin instructions
+    const latestBuild = makeFixtures({ enableBuild: true, idlTarget: 'latest' })
+    const allNames = latestBuild.runtime.listTools().map((t) => t.name)
+    expect(allNames).toEqual([
+      ...READ_TOOL_DEFINITIONS.map((t) => t.name),
+      ...BUILD_TOOL_DEFINITIONS.map((t) => t.name),
+      ...latestToolNames,
+    ])
+    for (const forbiddenAdmin of [
+      'pause',
+      'restart',
+      'trigger_unwind',
+      'propose_admin',
+      'accept_admin',
+      'cancel_admin_proposal',
+      'create_pool',
+      'set_rates',
+      'withdraw',
+      'update_admin',
+      'update_limit',
+      'update_manager',
+      'update_oracle',
+      'update_withdrawer',
+      'migrate_pool',
+      'initialize',
+    ]) {
+      expect(allNames.some((n) => n.includes(forbiddenAdmin))).toBe(false)
+    }
+
+    // JSON-RPC tools/list reflects latest public tools when configured with --enable-build --idl-target latest
+    const cliCfg = parseConfigFromEnvAndArgs(['--enable-build', '--idl-target=latest'], {})
+    expect(cliCfg.enableBuild).toBe(true)
+    expect(cliCfg.idlTarget).toBe('latest')
+    const rpcHandler = createJsonRpcHandler(latestBuild.runtime)
+    const listed = await rpcHandler({ jsonrpc: '2.0', id: 42, method: 'tools/list' })
+    expect(listed.result.tools.map((t) => t.name)).toEqual(allNames)
+  })
+
+  test('latest public unsigned tx builders produce byte-exact unsigned transactions and enforce strict validation', async () => {
+    const { runtime, client, wallet } = makeFixtures({ enableBuild: true, idlTarget: 'latest' })
+    const payer = Keypair.generate().publicKey
+    const claimer = Keypair.generate().publicKey
+    const solPool = await client.getPool(0)
+    const tokenPool = await client.getPool(5)
+
+    const claimRecordMap = new Map()
+    const solV1Pda = getClaimRecordPda(SYNATRA_PROGRAM_ADDRESS, 0, 11)
+    const solV2Pda = getClaimRecordV2Pda(SYNATRA_PROGRAM_ADDRESS, 0, claimer, 77n)
+    const tokenV1Pda = getClaimRecordPda(SYNATRA_PROGRAM_ADDRESS, 5, 4)
+    const tokenV2Pda = getClaimRecordV2Pda(SYNATRA_PROGRAM_ADDRESS, 5, claimer, 88n)
+    claimRecordMap.set(solV1Pda.toBase58(), {
+      poolId: 0,
+      claimer,
+      nonce: 11,
+      receiptAmount: 1_000_000,
+      unstakeRate: 198_000,
+      fulfilled: false,
+    })
+    claimRecordMap.set(solV2Pda.toBase58(), {
+      poolId: 0,
+      claimer,
+      nonce: 77,
+      receiptAmount: 2_000_000,
+      unstakeRate: 198_000,
+      fulfilled: false,
+    })
+    claimRecordMap.set(tokenV1Pda.toBase58(), {
+      poolId: 5,
+      claimer,
+      nonce: 4,
+      receiptAmount: 500_000,
+      unstakeRate: 100_200,
+      fulfilled: false,
+    })
+    claimRecordMap.set(tokenV2Pda.toBase58(), {
+      poolId: 5,
+      claimer,
+      nonce: 88,
+      receiptAmount: 600_000,
+      unstakeRate: 100_200,
+      fulfilled: false,
+    })
+    client._fetchClaimRecordByKey = async (key) => {
+      const rec = claimRecordMap.get(key.toBase58())
+      if (!rec) throw new Error(`Claim record not found: ${key.toBase58()}`)
+      return rec
+    }
+
+    // 1. build_unstake_v2_tx (exact u64 BigInt precision > MAX_SAFE_INTEGER + separate payer)
+    const bigSeed = '9007199254740995'
+    const unstakeV2Res = await runtime.callTool('build_unstake_v2_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      payer: payer.toBase58(),
+      receiptAmount: '250000',
+      claimSeed: bigSeed,
+      priorityFeeMicroLamports: 1000,
+    })
+    expect(unstakeV2Res.unsigned).toBe(true)
+    expect(unstakeV2Res.signed).toBe(false)
+    expect(unstakeV2Res.instructionName).toBe('unstake_v2')
+    expect(unstakeV2Res.lifecycle).toBe('unwinding')
+    expect(unstakeV2Res.claimSeed).toBe(bigSeed)
+    expect(unstakeV2Res.claimRecordAddress).toBe(
+      getClaimRecordV2Pda(SYNATRA_PROGRAM_ADDRESS, 5, wallet, bigSeed).toBase58()
+    )
+    expect(unstakeV2Res.simulation.ok).toBe(true)
+    const unstakeV2Tx = Transaction.from(
+      Buffer.from(unstakeV2Res.unsignedTransactionBase64, 'base64')
+    )
+    expect(unstakeV2Tx.signatures.every((s) => s.signature === null)).toBe(true)
+    const expectedUnstakeV2Ix = await client.buildUnstakeV2Instruction(5, '250000', bigSeed, {
+      userPublicKey: wallet,
+      payerPublicKey: payer,
+      pool: tokenPool,
+    })
+    expect(unstakeV2Tx.instructions[1].data.equals(expectedUnstakeV2Ix.data)).toBe(true)
+    expect(unstakeV2Tx.instructions[1].keys.map((k) => k.pubkey.toBase58())).toEqual(
+      expectedUnstakeV2Ix.keys.map((k) => k.pubkey.toBase58())
+    )
+
+    // 2. build_instant_unstake_sol_tx
+    const instantSolRes = await runtime.callTool('build_instant_unstake_sol_tx', {
+      pool: 'ySOL',
+      wallet: wallet.toBase58(),
+      receiptAmount: '1000000',
+      minPayoutOut: '1900000',
+      simulate: false,
+    })
+    expect(instantSolRes.unsigned).toBe(true)
+    expect(instantSolRes.instructionName).toBe('instant_unstake_sol')
+    expect(instantSolRes.minPayoutOut).toBe('1900000')
+    expect(instantSolRes.expectedPayout).toBe('1980000')
+    expect(instantSolRes.lifecycle).toBe('active')
+    const instantSolTx = Transaction.from(
+      Buffer.from(instantSolRes.unsignedTransactionBase64, 'base64')
+    )
+    const expectedInstantSolIx = await client.buildInstantUnstakeSolInstruction(
+      0,
+      '1000000',
+      '1900000',
+      { userPublicKey: wallet, pool: solPool }
+    )
+    expect(instantSolTx.instructions[0].data.equals(expectedInstantSolIx.data)).toBe(true)
+    expect(instantSolTx.instructions[0].keys.map((k) => k.pubkey.toBase58())).toEqual(
+      expectedInstantSolIx.keys.map((k) => k.pubkey.toBase58())
+    )
+    // Rejects SPL token pool and unknown separate payer arg
+    await expect(
+      runtime.callTool('build_instant_unstake_sol_tx', {
+        pool: 'yZEC',
+        wallet: wallet.toBase58(),
+        receiptAmount: '1000000',
+        minPayoutOut: '0',
+        simulate: false,
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    await expect(
+      runtime.callTool('build_instant_unstake_sol_tx', {
+        pool: 'ySOL',
+        wallet: wallet.toBase58(),
+        payer: payer.toBase58(),
+        receiptAmount: '1000000',
+        minPayoutOut: '0',
+        simulate: false,
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+
+    // 3. build_instant_unstake_token_tx
+    const instantTokRes = await runtime.callTool('build_instant_unstake_token_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      payer: payer.toBase58(),
+      receiptAmount: '1000000',
+      minPayoutOut: '1000000',
+      simulate: false,
+    })
+    expect(instantTokRes.unsigned).toBe(true)
+    expect(instantTokRes.instructionName).toBe('instant_unstake_token')
+    expect(instantTokRes.payer).toBe(payer.toBase58())
+    expect(instantTokRes.lifecycle).toBe('unwinding')
+    const instantTokTx = Transaction.from(
+      Buffer.from(instantTokRes.unsignedTransactionBase64, 'base64')
+    )
+    const expectedInstantTokIx = await client.buildInstantUnstakeTokenInstruction(
+      5,
+      '1000000',
+      '1000000',
+      { userPublicKey: wallet, payerPublicKey: payer, pool: tokenPool }
+    )
+    expect(instantTokTx.instructions[0].data.equals(expectedInstantTokIx.data)).toBe(true)
+    expect(instantTokTx.instructions[0].keys.map((k) => k.pubkey.toBase58())).toEqual(
+      expectedInstantTokIx.keys.map((k) => k.pubkey.toBase58())
+    )
+    // Rejects native SOL pool
+    await expect(
+      runtime.callTool('build_instant_unstake_token_tx', {
+        pool: 'ySOL',
+        wallet: wallet.toBase58(),
+        receiptAmount: '1000000',
+        minPayoutOut: '0',
+        simulate: false,
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+
+    // 4. build_fulfill_sol_from_treasury_tx (nonce, claimSeed+claimer, and claimRecordAddress)
+    const fulfillSolNonce = await runtime.callTool('build_fulfill_sol_from_treasury_tx', {
+      pool: 'ySOL',
+      wallet: wallet.toBase58(),
+      nonce: 11,
+      simulate: false,
+    })
+    expect(fulfillSolNonce.instructionName).toBe('fulfill_sol_from_treasury')
+    expect(fulfillSolNonce.claimRecordAddress).toBe(solV1Pda.toBase58())
+    expect(fulfillSolNonce.claimer).toBe(claimer.toBase58())
+    expect(fulfillSolNonce.nonce).toBe('11')
+    const expectedFulfillSolIx = await client.buildFulfillSolFromTreasuryInstruction(0, 11, {
+      userPublicKey: wallet,
+      pool: solPool,
+      claimRecord: claimRecordMap.get(solV1Pda.toBase58()),
+    })
+    const fulfillSolTx = Transaction.from(
+      Buffer.from(fulfillSolNonce.unsignedTransactionBase64, 'base64')
+    )
+    expect(fulfillSolTx.instructions[0].data.equals(expectedFulfillSolIx.data)).toBe(true)
+    expect(fulfillSolTx.instructions[0].keys.map((k) => k.pubkey.toBase58())).toEqual(
+      expectedFulfillSolIx.keys.map((k) => k.pubkey.toBase58())
+    )
+
+    const fulfillSolSeed = await runtime.callTool('build_fulfill_sol_from_treasury_tx', {
+      pool: 0,
+      wallet: wallet.toBase58(),
+      claimSeed: '77',
+      claimer: claimer.toBase58(),
+      simulate: false,
+    })
+    expect(fulfillSolSeed.claimRecordAddress).toBe(solV2Pda.toBase58())
+    expect(fulfillSolSeed.claimSeed).toBe('77')
+
+    const fulfillSolAddr = await runtime.callTool('build_fulfill_sol_from_treasury_tx', {
+      pool: 0,
+      wallet: wallet.toBase58(),
+      claimRecordAddress: solV2Pda.toBase58(),
+      simulate: false,
+    })
+    expect(fulfillSolAddr.claimRecordAddress).toBe(solV2Pda.toBase58())
+
+    // 5. build_fulfill_token_from_treasury_tx (nonce and claimSeed+claimer)
+    const fulfillTokNonce = await runtime.callTool('build_fulfill_token_from_treasury_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      nonce: 4,
+      simulate: false,
+    })
+    expect(fulfillTokNonce.instructionName).toBe('fulfill_token_from_treasury')
+    expect(fulfillTokNonce.claimRecordAddress).toBe(tokenV1Pda.toBase58())
+    expect(fulfillTokNonce.claimer).toBe(claimer.toBase58())
+    expect(fulfillTokNonce.lifecycle).toBe('unwinding')
+    const expectedFulfillTokIx = await client.buildFulfillTokenFromTreasuryInstruction(5, 4, {
+      userPublicKey: wallet,
+      pool: tokenPool,
+      claimRecord: claimRecordMap.get(tokenV1Pda.toBase58()),
+    })
+    const fulfillTokTx = Transaction.from(
+      Buffer.from(fulfillTokNonce.unsignedTransactionBase64, 'base64')
+    )
+    expect(fulfillTokTx.instructions[0].data.equals(expectedFulfillTokIx.data)).toBe(true)
+    expect(fulfillTokTx.instructions[0].keys.map((k) => k.pubkey.toBase58())).toEqual(
+      expectedFulfillTokIx.keys.map((k) => k.pubkey.toBase58())
+    )
+
+    const fulfillTokSeed = await runtime.callTool('build_fulfill_token_from_treasury_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      claimSeed: 88,
+      claimer: claimer.toBase58(),
+      simulate: false,
+    })
+    expect(fulfillTokSeed.claimRecordAddress).toBe(tokenV2Pda.toBase58())
+
+    // Pool-type mismatches and invalid target combinations fail closed with INVALID_ARGUMENT
+    for (const [tool, badArgs] of [
+      [
+        'build_fulfill_sol_from_treasury_tx',
+        { pool: 'yZEC', wallet: wallet.toBase58(), nonce: 4, simulate: false },
+      ],
+      [
+        'build_fulfill_token_from_treasury_tx',
+        { pool: 'ySOL', wallet: wallet.toBase58(), nonce: 11, simulate: false },
+      ],
+      ['build_fulfill_sol_from_treasury_tx', { pool: 0, wallet: wallet.toBase58() }],
+      [
+        'build_fulfill_sol_from_treasury_tx',
+        { pool: 0, wallet: wallet.toBase58(), nonce: 1, claimSeed: 2, claimer: claimer.toBase58() },
+      ],
+      ['build_fulfill_sol_from_treasury_tx', { pool: 0, wallet: wallet.toBase58(), claimSeed: 2 }],
+      [
+        'build_fulfill_sol_from_treasury_tx',
+        { pool: 0, wallet: wallet.toBase58(), nonce: 1, claimer: claimer.toBase58() },
+      ],
+      [
+        'build_fulfill_sol_from_treasury_tx',
+        {
+          pool: 0,
+          wallet: wallet.toBase58(),
+          claimRecordAddress: PublicKey.default.toBase58(),
+        },
+      ],
+    ]) {
+      await expect(runtime.callTool(tool, badArgs)).rejects.toMatchObject({
+        code: 'INVALID_ARGUMENT',
+      })
     }
   })
 })

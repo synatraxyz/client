@@ -11,7 +11,9 @@ import type {
 
 export type IdlTarget = 'deployed' | 'latest';
 export type IdlSurface = 'public' | 'admin';
+export type PoolLifecycle = 'active' | 'paused' | 'unwinding';
 export type U64 = number | string;
+export type I64 = number | string;
 export type U64Input = number | bigint | string;
 
 export interface WalletLike {
@@ -51,6 +53,7 @@ export interface PoolLike {
   unstakeRate?: U64Input;
   receiptMaxSupply?: U64Input;
   nonce?: U64Input;
+  lifecycle?: PoolLifecycle;
 }
 
 export interface ClaimRecordLike {
@@ -68,6 +71,16 @@ export interface BuildInstructionOptions {
   pool?: PoolLike;
 }
 
+export interface FulfillFromTreasuryOptions {
+  userPublicKey?: PublicKey | string;
+  signer?: PublicKey | string;
+  pool?: Omit<PoolLike, 'receiptToken'> & { receiptToken?: PoolLike['receiptToken'] };
+  claimRecord?: ClaimRecordLike;
+  claimRecordAddress?: PublicKey | string;
+  claimSeed?: U64Input;
+  claimer?: PublicKey | string;
+}
+
 export interface ZapOptions {
   allowedProgramIds?: ReadonlyArray<PublicKey | string> | ReadonlySet<PublicKey | string>;
 }
@@ -83,6 +96,7 @@ export interface PoolAccount {
   receiptMaxSupply: U64;
   nonce: U64;
   withdrawer: PublicKey;
+  lifecycle: PoolLifecycle;
 }
 
 export interface ClaimRecordAccount {
@@ -95,11 +109,13 @@ export interface ClaimRecordAccount {
 }
 
 export declare const JUPITER_V6_ALLOWED_PROGRAMS: readonly string[];
+export declare const POOL_LIFECYCLES: readonly PoolLifecycle[];
 export declare const RATE_SCALE: number;
 export declare const SOLANA_TOKEN_ADDRESS: string;
 export declare const SYNATRA_API_URL: string;
 export declare const SYNATRA_PROGRAM_ADDRESS: string;
 
+export declare function decodePoolLifecycleByte(byte: number): PoolLifecycle;
 export declare function toExactU64(value: bigint | number | string | { toString(radix?: number): string }): U64;
 export declare function previewStake(amount: U64Input, stakeRate: U64Input): bigint;
 export declare function previewUnstake(receiptAmount: U64Input, unstakeRate: U64Input): bigint;
@@ -108,6 +124,12 @@ export declare function getPda(programId: PublicKey | string, seed: string): Pub
 export declare function getGlobalPda(programId: PublicKey | string): PublicKey;
 export declare function getPoolPda(programId: PublicKey | string, poolId: U64Input): PublicKey;
 export declare function getClaimRecordPda(programId: PublicKey | string, poolId: U64Input, nonce: U64Input): PublicKey;
+export declare function getClaimRecordV2Pda(
+  programId: PublicKey | string,
+  poolId: U64Input,
+  signer: PublicKey | string,
+  claimSeed: U64Input
+): PublicKey;
 export declare function getAta(owner: PublicKey | string, mint: PublicKey | string): PublicKey;
 
 export declare class SynatraClient {
@@ -143,6 +165,11 @@ export declare class SynatraClient {
 
   getPool(poolId: U64Input): Promise<PoolAccount | null>;
   getClaimRecord(poolId: U64Input, nonce: U64Input): Promise<ClaimRecordAccount | null>;
+  getClaimRecordV2(
+    poolId: U64Input,
+    signer: PublicKey | string,
+    claimSeed: U64Input
+  ): Promise<ClaimRecordAccount | null>;
   getSignatureSlot(signature: string, opts?: { searchTransactionHistory?: boolean }): Promise<number | null>;
   getCurrentSupply(poolIdOrMint: U64Input | PublicKey): Promise<U64>;
   getClaims(address?: PublicKey | string): Promise<unknown[]>;
@@ -160,7 +187,65 @@ export declare class SynatraClient {
 
   buildStakeInstruction(poolId: U64Input, amount: U64Input, opts?: BuildInstructionOptions): Promise<TransactionInstruction>;
   buildUnstakeInstruction(poolId: U64Input, receiptAmount: U64Input, opts?: BuildInstructionOptions): Promise<TransactionInstruction>;
+  buildUnstakeV2Instruction(
+    poolId: U64Input,
+    receiptAmount: U64Input,
+    claimSeed: U64Input,
+    opts?: BuildInstructionOptions
+  ): Promise<TransactionInstruction>;
+  buildInstantUnstakeSolInstruction(
+    poolId: U64Input,
+    receiptAmount: U64Input,
+    minPayoutOut: U64Input,
+    opts?: BuildInstructionOptions
+  ): Promise<TransactionInstruction>;
+  buildInstantUnstakeTokenInstruction(
+    poolId: U64Input,
+    receiptAmount: U64Input,
+    minPayoutOut: U64Input,
+    opts?: BuildInstructionOptions
+  ): Promise<TransactionInstruction>;
+  buildInstantUnstakeInstruction(
+    poolId: U64Input,
+    receiptAmount: U64Input,
+    minPayoutOut: U64Input,
+    opts?: BuildInstructionOptions
+  ): Promise<TransactionInstruction>;
+  buildFulfillSolFromTreasuryInstruction(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: FulfillFromTreasuryOptions
+  ): Promise<TransactionInstruction>;
+  buildFulfillTokenFromTreasuryInstruction(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: FulfillFromTreasuryOptions
+  ): Promise<TransactionInstruction>;
+  buildFulfillFromTreasuryInstruction(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: FulfillFromTreasuryOptions
+  ): Promise<TransactionInstruction>;
   stake(poolId: U64Input, amount: U64Input): Promise<string>;
   unstake(poolId: U64Input, receiptAmount: U64Input): Promise<string>;
+  unstakeV2(poolId: U64Input, receiptAmount: U64Input, claimSeed: U64Input): Promise<string>;
+  instantUnstakeSol(poolId: U64Input, receiptAmount: U64Input, minPayoutOut: U64Input): Promise<string>;
+  instantUnstakeToken(poolId: U64Input, receiptAmount: U64Input, minPayoutOut: U64Input): Promise<string>;
+  instantUnstake(poolId: U64Input, receiptAmount: U64Input, minPayoutOut: U64Input): Promise<string>;
+  fulfillSolFromTreasury(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: FulfillFromTreasuryOptions
+  ): Promise<string>;
+  fulfillTokenFromTreasury(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: FulfillFromTreasuryOptions
+  ): Promise<string>;
+  fulfillFromTreasury(
+    poolId: U64Input,
+    nonce: U64Input | null | undefined,
+    opts?: FulfillFromTreasuryOptions
+  ): Promise<string>;
   zap(poolId: U64Input, swapInstructions: Record<string, unknown>, stakeAmount: U64Input, opts?: ZapOptions): Promise<string>;
 }

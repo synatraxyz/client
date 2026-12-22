@@ -1,12 +1,14 @@
 """Python client for the Synatra staking program on Solana.
 
 Public surface (top-level `synatra_client`): derives program addresses, builds public instructions
-(`stake_sol`, `stake_token`, `unstake`), previews fixed-point rates, and decodes accounts (`Pool`,
-`ClaimRecord`, `Global`).
+(`stake_sol`, `stake_token`, `unstake`, `unstake_v2`, `instant_unstake_sol`,
+`instant_unstake_token`, `fulfill_sol_from_treasury`, `fulfill_token_from_treasury`), previews
+fixed-point rates, and decodes accounts (`Pool` including `lifecycle`, `ClaimRecord`, `Global`).
 
 Admin surface (`synatra_client.admin`): full-IDL offline/unsigned admin instruction builders
 (`initialize`, `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`,
-`update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+`update_admin`, `propose_admin`, `accept_admin`, `cancel_admin_proposal`, `update_manager`,
+`update_oracle`, `update_withdrawer`, `migrate_pool`, `pause`, `restart`, and `trigger_unwind`).
 
 Offline and dependency-free: it does not talk to an RPC node or sign. All amounts are integers in
 base units.
@@ -19,6 +21,11 @@ from .client import (
     IDL_SURFACES,
     IDL_TARGETS,
     NATIVE_SOL_MINT,
+    POOL_ACCOUNT_SIZE,
+    POOL_EXTENDED_SIZE,
+    POOL_LEGACY_SIZE,
+    POOL_LIFECYCLE_OFFSET,
+    POOL_LIFECYCLES,
     PROGRAM_ID,
     RATE_SCALE,
     SYSTEM_PROGRAM_ID,
@@ -27,11 +34,18 @@ from .client import (
     Instruction,
     Pubkey,
     claim_address,
+    claim_v2_address,
     create_program_address,
     decode_account,
+    decode_pool_lifecycle,
     find_program_address,
+    fulfill_sol_from_treasury_instruction,
+    fulfill_token_from_treasury_instruction,
     get_associated_token_address,
     global_address,
+    instant_unstake_instruction,
+    instant_unstake_sol_instruction,
+    instant_unstake_token_instruction,
     is_on_curve,
     pool_address,
     preview_stake,
@@ -41,6 +55,7 @@ from .client import (
     stake_sol_instruction,
     stake_token_instruction,
     unstake_instruction,
+    unstake_v2_instruction,
 )
 
 __all__ = [
@@ -50,6 +65,11 @@ __all__ = [
     'IDL_SURFACES',
     'IDL_TARGETS',
     'NATIVE_SOL_MINT',
+    'POOL_ACCOUNT_SIZE',
+    'POOL_EXTENDED_SIZE',
+    'POOL_LEGACY_SIZE',
+    'POOL_LIFECYCLE_OFFSET',
+    'POOL_LIFECYCLES',
     'PROGRAM_ID',
     'RATE_SCALE',
     'SYSTEM_PROGRAM_ID',
@@ -58,11 +78,18 @@ __all__ = [
     'Instruction',
     'Pubkey',
     'claim_address',
+    'claim_v2_address',
     'create_program_address',
     'decode_account',
+    'decode_pool_lifecycle',
     'find_program_address',
+    'fulfill_sol_from_treasury_instruction',
+    'fulfill_token_from_treasury_instruction',
     'get_associated_token_address',
     'global_address',
+    'instant_unstake_instruction',
+    'instant_unstake_sol_instruction',
+    'instant_unstake_token_instruction',
     'is_on_curve',
     'pool_address',
     'preview_stake',
@@ -72,4 +99,5 @@ __all__ = [
     'stake_sol_instruction',
     'stake_token_instruction',
     'unstake_instruction',
+    'unstake_v2_instruction',
 ]

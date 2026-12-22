@@ -35,7 +35,11 @@ export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
 )
 export const SPL_MINT_SIZE = 82
 export const LEGACY_POOL_ACCOUNT_SIZE = 176
-export const EXTENDED_POOL_ACCOUNT_SIZE = 208
+export const POOL_IDL_ACCOUNT_SIZE = 208
+export const POOL_LIFECYCLE_OFFSET = 324 // 176 + 32 (withdrawer) + 58 * 2 (rolling windows)
+export const EXTENDED_POOL_ACCOUNT_SIZE = 325 // POOL_LIFECYCLE_OFFSET + 1
+export const POOL_ACCOUNT_SIZE = 336 // on-chain POOL_SPACE (176 + 32 + 128)
+export const POOL_LIFECYCLES = Object.freeze(['active', 'paused', 'unwinding'])
 export const RATE_SCALE = 100_000
 
 const TEXT_ENCODER = new TextEncoder()
@@ -230,6 +234,45 @@ export function toSafeU64(value, label = 'u64') {
 }
 
 export const U64_MAX = (1n << 64n) - 1n
+export const I64_MIN = -(1n << 63n)
+export const I64_MAX = (1n << 63n) - 1n
+
+/**
+ * Convert a BN, bigint, number, or integer string to a safe JS number when within
+ * [MIN_SAFE_INTEGER, MAX_SAFE_INTEGER], otherwise return an exact base-10 string.
+ * @param {bigint|number|string|{toString(radix?: number): string}} value
+ * @returns {number|string}
+ */
+export function toExactI64(value) {
+  let exact
+  if (typeof value === 'bigint') {
+    exact = value
+  } else if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new RangeError(`Invalid i64 number (expected safe integer): ${value}`)
+    }
+    exact = BigInt(value)
+  } else if (typeof value === 'string') {
+    if (!/^-?\d+$/.test(value)) {
+      throw new RangeError(`Invalid i64 string: ${value}`)
+    }
+    exact = BigInt(value)
+  } else if (value !== null && typeof value === 'object' && typeof value.toString === 'function') {
+    const str = value.toString(10)
+    if (typeof str !== 'string' || !/^-?\d+$/.test(str)) {
+      throw new RangeError(`Invalid i64 value: ${String(str)}`)
+    }
+    exact = BigInt(str)
+  } else {
+    throw new RangeError(`Invalid i64 value: ${String(value)}`)
+  }
+  if (exact < I64_MIN || exact > I64_MAX) {
+    throw new RangeError(`Value out of i64 range [-2^63, 2^63 - 1]: ${exact}`)
+  }
+  return exact >= BigInt(Number.MIN_SAFE_INTEGER) && exact <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Number(exact)
+    : exact.toString(10)
+}
 
 function parseU64Internal(value, label, { allowZero }) {
   let n
@@ -372,6 +415,29 @@ export function getClaimRecordPda(programId, poolId, nonce) {
 }
 
 /**
+ * Derive a per-user ClaimRecord v2 PDA (`["claim-v2", pool, signer, claim_seed_le]`).
+ * @param {PublicKey|string} programId
+ * @param {number|bigint|string} poolId
+ * @param {PublicKey|string} signer
+ * @param {number|bigint|string} claimSeed
+ * @returns {PublicKey}
+ */
+export function getClaimRecordV2Pda(programId, poolId, signer, claimSeed) {
+  const key = asPublicKey(programId, 'programId')
+  const id = parseNonNegativeU64(poolId, 'poolId')
+  const signerKey = asPublicKey(signer, 'signer')
+  const seed = parseNonNegativeU64(claimSeed, 'claimSeed')
+  const poolKey = getPoolPda(key, id)
+  const seedBytes = new Uint8Array(8)
+  new DataView(seedBytes.buffer).setBigUint64(0, seed, true)
+  const [pdaPublicKey] = PublicKey.findProgramAddressSync(
+    [TEXT_ENCODER.encode('claim-v2'), poolKey.toBuffer(), signerKey.toBuffer(), seedBytes],
+    key
+  )
+  return pdaPublicKey
+}
+
+/**
  * Derive the SPL Associated Token Account address.
  * @param {PublicKey|string} owner
  * @param {PublicKey|string} mint
@@ -423,27 +489,52 @@ export function asPublicKey(value, label = 'publicKey') {
   throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
 }
 
+/**
+ * Decode the 1-byte PoolLifecycle wire discriminant at offset 324.
+ * @param {number} byte
+ * @returns {'active'|'paused'|'unwinding'}
+ */
+export function decodePoolLifecycleByte(byte) {
+  switch (byte) {
+    case 0:
+      return 'active'
+    case 1:
+      return 'paused'
+    case 2:
+      return 'unwinding'
+    default:
+      throw new RangeError(`Unknown PoolLifecycle byte: ${String(byte)} (expected 0, 1, or 2)`)
+  }
+}
+
 export function decodePoolAccountBytes(coder, _idlTarget, data) {
   if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
     throw new TypeError('Expected Uint8Array account data')
   }
   if (data.byteLength === LEGACY_POOL_ACCOUNT_SIZE) {
-    const padded = Buffer.alloc(EXTENDED_POOL_ACCOUNT_SIZE)
+    const padded = Buffer.alloc(POOL_IDL_ACCOUNT_SIZE)
     padded.set(data, 0)
-    return coder.decode('pool', padded)
+    return { ...coder.decode('pool', padded), lifecycle: 'active' }
   }
   if (data.byteLength < EXTENDED_POOL_ACCOUNT_SIZE) {
     throw new RangeError(
       `pool account requires ${LEGACY_POOL_ACCOUNT_SIZE} bytes (legacy) or at least ${EXTENDED_POOL_ACCOUNT_SIZE} bytes, got ${data.byteLength}`
     )
   }
-  return coder.decode(
+  const lifecycle = decodePoolLifecycleByte(data[POOL_LIFECYCLE_OFFSET])
+  const decoded = coder.decode(
     'pool',
-    Buffer.from(data.buffer, data.byteOffset, EXTENDED_POOL_ACCOUNT_SIZE)
+    Buffer.from(data.buffer, data.byteOffset, POOL_IDL_ACCOUNT_SIZE)
   )
+  return { ...decoded, lifecycle }
 }
 
 export function normalizePoolAccount(raw) {
+  if (!POOL_LIFECYCLES.includes(raw?.lifecycle)) {
+    throw new RangeError(
+      `Invalid pool lifecycle: ${String(raw?.lifecycle)} (expected active, paused, or unwinding)`
+    )
+  }
   const normalized = {
     ...raw,
     id: toExactU64(raw.id),
@@ -451,6 +542,7 @@ export function normalizePoolAccount(raw) {
     unstakeRate: toExactU64(raw.unstakeRate),
     receiptMaxSupply: toExactU64(raw.receiptMaxSupply),
     nonce: toExactU64(raw.nonce),
+    lifecycle: raw.lifecycle,
   }
   if (normalized.withdrawer === undefined) {
     normalized.withdrawer = PublicKey.default
@@ -685,8 +777,63 @@ export class SynatraCore {
    * @param {number} nonce
    * @returns {import('@solana/web3.js').PublicKey}
    */
+  _requireMethod(methodName) {
+    const fn = this.program.methods?.[methodName]
+    if (!fn) {
+      throw new Error(
+        `Instruction "${methodName}" is not available on IDL target "${this.idlTarget}". Pass { idlTarget: "latest" } to target undeployed main instructions.`
+      )
+    }
+    return fn
+  }
+
+  _validateClaimRecord(record, poolId, nonce, { checkNonce = true } = {}) {
+    if (!record) throw new Error('Claim record not found')
+    if (record.fulfilled === true) {
+      throw new Error('Claim record is already fulfilled')
+    }
+    if (record.poolId !== undefined && record.poolId !== null) {
+      const expectedPool = parseNonNegativeU64(poolId, 'poolId')
+      const recordPool = parseNonNegativeU64(record.poolId, 'claimRecord.poolId')
+      if (recordPool !== expectedPool) {
+        throw new Error(
+          `Claim record pool mismatch: claimRecord.poolId (${recordPool}) does not match poolId (${expectedPool})`
+        )
+      }
+    }
+    if (checkNonce && record.nonce !== undefined && record.nonce !== null) {
+      const expectedNonce = parseNonNegativeU64(nonce, 'nonce')
+      const recordNonce = parseNonNegativeU64(record.nonce, 'claimRecord.nonce')
+      if (recordNonce !== expectedNonce) {
+        throw new Error(
+          `Claim record nonce mismatch: claimRecord.nonce (${recordNonce}) does not match nonce (${expectedNonce})`
+        )
+      }
+    }
+  }
+
   _getClaimRecordPublicKey(poolId, nonce) {
     return getClaimRecordPda(this.programPublicKey, poolId, nonce)
+  }
+
+  _getClaimRecordV2PublicKey(poolId, signer, claimSeed) {
+    return getClaimRecordV2Pda(this.programPublicKey, poolId, signer, claimSeed)
+  }
+
+  async _fetchClaimRecordByKey(claimRecordPublicKey) {
+    try {
+      const record = await this.program.account.claimRecord.fetch(claimRecordPublicKey)
+      if (!record) return null
+      return normalizeClaimRecordAccount(record)
+    } catch (err) {
+      if (isMissingAccountError(err)) {
+        if (this.enableLogging) {
+          console.error('claim record not found:', err)
+        }
+        return null
+      }
+      throw err
+    }
   }
 
   /**
@@ -714,19 +861,22 @@ export class SynatraCore {
     this._validatePoolId(poolId)
     const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
     const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
-    try {
-      const record = await this.program.account.claimRecord.fetch(claimRecordPublicKey)
-      if (!record) return null
-      return normalizeClaimRecordAccount(record)
-    } catch (err) {
-      if (isMissingAccountError(err)) {
-        if (this.enableLogging) {
-          console.error('claim record not found:', err)
-        }
-        return null
-      }
-      throw err
-    }
+    return this._fetchClaimRecordByKey(claimRecordPublicKey)
+  }
+
+  /**
+   * Fetch a per-user ClaimRecord v2 account keyed by `(pool, signer, claimSeed)`.
+   * @param {number|bigint|string} poolId
+   * @param {PublicKey|string} signer
+   * @param {number|bigint|string} claimSeed
+   * @returns {Promise<Object|null>}
+   */
+  async getClaimRecordV2(poolId, signer, claimSeed) {
+    this._validatePoolId(poolId)
+    const signerKey = asPublicKey(signer, 'signer')
+    const parsedSeed = parseNonNegativeU64(claimSeed, 'claimSeed')
+    const claimRecordPublicKey = this._getClaimRecordV2PublicKey(poolId, signerKey, parsedSeed)
+    return this._fetchClaimRecordByKey(claimRecordPublicKey)
   }
 
   /**
@@ -976,6 +1126,469 @@ export class SynatraCore {
         systemProgram: SystemProgram.programId,
       })
       .instruction()
+  }
+
+  /**
+   * Build an unsigned `unstake_v2` instruction using a per-user ClaimRecord v2 PDA (`claim-v2`).
+   * Requires `{ idlTarget: 'latest' }`.
+   */
+  async buildUnstakeV2Instruction(poolId, receiptAmount, claimSeed, opts = {}) {
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedSeed = parseNonNegativeU64(claimSeed, 'claimSeed')
+    const signer = this._validateWallet(opts.userPublicKey)
+    const payer = opts.payerPublicKey ? asPublicKey(opts.payerPublicKey, 'payerPublicKey') : signer
+    const pool = opts.pool || (await this.getPool(poolId))
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    if (pool.unstakeRate !== undefined && pool.unstakeRate !== null) {
+      if (previewUnstake(parsedAmount, pool.unstakeRate) === 0n) {
+        throw new Error('Unstake amount is too small: expected payout amount rounds down to 0')
+      }
+    }
+
+    const poolPublicKey = this._getPoolPublicKey(poolId)
+    const { receiptToken } = this._normalizePoolMints(pool, {
+      requireStakeToken: false,
+      requireReceiptToken: true,
+    })
+    const userReceiptAta = this._getAta(signer, receiptToken)
+    const claimRecordPublicKey = this._getClaimRecordV2PublicKey(poolId, signer, parsedSeed)
+
+    return this._requireMethod('unstakeV2')(this._toBn(parsedAmount), this._toBn(parsedSeed))
+      .accounts({
+        signer,
+        payer,
+        pool: poolPublicKey,
+        receiptToken,
+        userReceiptAta,
+        claimRecord: claimRecordPublicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction()
+  }
+
+  async unstakeV2(poolId, receiptAmount, claimSeed) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedSeed = parseNonNegativeU64(claimSeed, 'claimSeed')
+    const pool = await this.getPool(poolId)
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { receiptToken } = this._normalizePoolMints(pool, {
+      requireStakeToken: false,
+      requireReceiptToken: true,
+    })
+    await this._validateTokenBalance(receiptToken, parsedAmount, signer)
+    const ix = await this.buildUnstakeV2Instruction(poolId, parsedAmount, parsedSeed, {
+      userPublicKey: signer,
+      payerPublicKey: signer,
+      pool,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
+  }
+
+  /**
+   * Build an unsigned `instant_unstake_sol` instruction (`Unwinding`-only).
+   * Requires `{ idlTarget: 'latest' }`.
+   */
+  async buildInstantUnstakeSolInstruction(poolId, receiptAmount, minPayoutOut, opts = {}) {
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedMinPayout = parseNonNegativeU64(minPayoutOut, 'minPayoutOut')
+    const signer = this._validateWallet(opts.userPublicKey)
+    if (opts.payerPublicKey !== undefined && opts.payerPublicKey !== null) {
+      const payer = asPublicKey(opts.payerPublicKey, 'payerPublicKey')
+      if (!payer.equals(signer)) {
+        throw new Error('instant_unstake_sol does not accept a separate payer account')
+      }
+    }
+    const pool = opts.pool || (await this.getPool(poolId))
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    if (pool.unstakeRate !== undefined && pool.unstakeRate !== null) {
+      if (previewUnstake(parsedAmount, pool.unstakeRate) === 0n) {
+        throw new Error('Unstake amount is too small: expected payout amount rounds down to 0')
+      }
+    }
+    const { receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    if (!isNativeSol) {
+      throw new Error('Pool type mismatch: instantUnstakeSol requires a native SOL pool')
+    }
+    return this._requireMethod('instantUnstakeSol')(
+      this._toBn(parsedAmount),
+      this._toBn(parsedMinPayout)
+    )
+      .accounts({
+        signer,
+        pool: this._getPoolPublicKey(poolId),
+        receiptToken,
+        userReceiptAta: this._getAta(signer, receiptToken),
+        tokenProgram: TOKEN_PROGRAM_ID,
+      })
+      .instruction()
+  }
+
+  async instantUnstakeSol(poolId, receiptAmount, minPayoutOut) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedMinPayout = parseNonNegativeU64(minPayoutOut, 'minPayoutOut')
+    const pool = await this.getPool(poolId)
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    if (!isNativeSol) {
+      throw new Error('Pool type mismatch: instantUnstakeSol requires a native SOL pool')
+    }
+    await this._validateTokenBalance(receiptToken, parsedAmount, signer)
+    const ix = await this.buildInstantUnstakeSolInstruction(poolId, parsedAmount, parsedMinPayout, {
+      userPublicKey: signer,
+      pool,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
+  }
+
+  /**
+   * Build an unsigned `instant_unstake_token` instruction (`Unwinding`-only).
+   * Requires `{ idlTarget: 'latest' }`.
+   */
+  async buildInstantUnstakeTokenInstruction(poolId, receiptAmount, minPayoutOut, opts = {}) {
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedMinPayout = parseNonNegativeU64(minPayoutOut, 'minPayoutOut')
+    const signer = this._validateWallet(opts.userPublicKey)
+    const payer = opts.payerPublicKey ? asPublicKey(opts.payerPublicKey, 'payerPublicKey') : signer
+    const pool = opts.pool || (await this.getPool(poolId))
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    if (pool.unstakeRate !== undefined && pool.unstakeRate !== null) {
+      if (previewUnstake(parsedAmount, pool.unstakeRate) === 0n) {
+        throw new Error('Unstake amount is too small: expected payout amount rounds down to 0')
+      }
+    }
+    const { stakeToken, receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    if (isNativeSol) {
+      throw new Error('Pool type mismatch: instantUnstakeToken requires an SPL token pool')
+    }
+    const poolPublicKey = this._getPoolPublicKey(poolId)
+    return this._requireMethod('instantUnstakeToken')(
+      this._toBn(parsedAmount),
+      this._toBn(parsedMinPayout)
+    )
+      .accounts({
+        signer,
+        payer,
+        pool: poolPublicKey,
+        stakeToken,
+        receiptToken,
+        userReceiptAta: this._getAta(signer, receiptToken),
+        poolStakeAta: this._getAta(poolPublicKey, stakeToken),
+        userStakeAta: this._getAta(signer, stakeToken),
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction()
+  }
+
+  async instantUnstakeToken(poolId, receiptAmount, minPayoutOut) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedMinPayout = parseNonNegativeU64(minPayoutOut, 'minPayoutOut')
+    const pool = await this.getPool(poolId)
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    if (isNativeSol) {
+      throw new Error('Pool type mismatch: instantUnstakeToken requires an SPL token pool')
+    }
+    await this._validateTokenBalance(receiptToken, parsedAmount, signer)
+    const ix = await this.buildInstantUnstakeTokenInstruction(
+      poolId,
+      parsedAmount,
+      parsedMinPayout,
+      { userPublicKey: signer, payerPublicKey: signer, pool }
+    )
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
+  }
+
+  async buildInstantUnstakeInstruction(poolId, receiptAmount, minPayoutOut, opts = {}) {
+    this._validatePoolId(poolId)
+    const pool = opts.pool || (await this.getPool(poolId))
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    if (isNativeSol) {
+      return this.buildInstantUnstakeSolInstruction(poolId, receiptAmount, minPayoutOut, {
+        ...opts,
+        pool,
+      })
+    }
+    return this.buildInstantUnstakeTokenInstruction(poolId, receiptAmount, minPayoutOut, {
+      ...opts,
+      pool,
+    })
+  }
+
+  async instantUnstake(poolId, receiptAmount, minPayoutOut) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    this._validatePoolId(poolId)
+    const parsedAmount = parsePositiveU64(receiptAmount, 'receiptAmount')
+    const parsedMinPayout = parseNonNegativeU64(minPayoutOut, 'minPayoutOut')
+    const pool = await this.getPool(poolId)
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { receiptToken } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: true,
+    })
+    await this._validateTokenBalance(receiptToken, parsedAmount, signer)
+    const ix = await this.buildInstantUnstakeInstruction(poolId, parsedAmount, parsedMinPayout, {
+      userPublicKey: signer,
+      pool,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
+  }
+
+  _parseClaimTarget(poolId, nonce, opts = {}) {
+    const hasAddress = opts.claimRecordAddress !== undefined && opts.claimRecordAddress !== null
+    const hasSeed = opts.claimSeed !== undefined && opts.claimSeed !== null
+    const hasNonce = nonce !== undefined && nonce !== null
+
+    if (hasAddress && hasSeed) {
+      throw new Error('Specify either claimRecordAddress or claimSeed, not both')
+    }
+    if ((hasAddress || hasSeed) && hasNonce) {
+      throw new Error('Pass nonce=null/undefined when targeting a claim by claimRecordAddress or claimSeed')
+    }
+
+    if (hasAddress) {
+      const claimRecordPublicKey = asPublicKey(opts.claimRecordAddress, 'claimRecordAddress')
+      if (claimRecordPublicKey.equals(PublicKey.default)) {
+        throw new Error('claimRecordAddress cannot be the default public key')
+      }
+      return {
+        kind: 'address',
+        claimRecordPublicKey,
+        expectedNonce: nonce,
+        checkNonce: false,
+      }
+    }
+    if (hasSeed) {
+      const parsedSeed = parseNonNegativeU64(opts.claimSeed, 'claimSeed')
+      const recordClaimer =
+        opts.claimRecord?.claimer !== undefined && opts.claimRecord?.claimer !== null
+          ? asPublicKey(opts.claimRecord.claimer, 'claimer')
+          : null
+      const optClaimer =
+        opts.claimer !== undefined && opts.claimer !== null
+          ? asPublicKey(opts.claimer, 'claimer')
+          : null
+      if (recordClaimer && optClaimer && !recordClaimer.equals(optClaimer)) {
+        throw new Error('Claimer mismatch: opts.claimer does not match claimRecord.claimer')
+      }
+      const claimerKey = recordClaimer ?? optClaimer ?? asPublicKey(undefined, 'claimer')
+      if (claimerKey.equals(PublicKey.default)) {
+        throw new Error('claimer cannot be the default public key')
+      }
+      return {
+        kind: 'v2',
+        claimRecordPublicKey: this._getClaimRecordV2PublicKey(poolId, claimerKey, parsedSeed),
+        claimerKey,
+        parsedSeed,
+        expectedNonce: parsedSeed,
+        checkNonce: true,
+      }
+    }
+    if (hasNonce) {
+      const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
+      return {
+        kind: 'legacy',
+        claimRecordPublicKey: this._getClaimRecordPublicKey(poolId, parsedNonce),
+        parsedNonce,
+        expectedNonce: parsedNonce,
+        checkNonce: true,
+      }
+    }
+    throw new Error('Provide nonce, claimSeed (with claimer), or claimRecordAddress')
+  }
+
+  _fetchClaimRecordForTarget(poolId, target) {
+    switch (target.kind) {
+      case 'legacy':
+        return this.getClaimRecord(poolId, target.parsedNonce)
+      case 'v2':
+        return this.getClaimRecordV2(poolId, target.claimerKey, target.parsedSeed)
+      case 'address':
+        return this._fetchClaimRecordByKey(target.claimRecordPublicKey)
+      default:
+        throw new Error(`Unsupported claim target kind: ${String(target.kind)}`)
+    }
+  }
+
+  _finalizeClaimTarget(poolId, target, record) {
+    this._validateClaimRecord(record, poolId, target.expectedNonce, {
+      checkNonce: target.checkNonce,
+    })
+    const claimer = asPublicKey(record.claimer, 'claimer')
+    if (claimer.equals(PublicKey.default)) {
+      throw new Error('claimer cannot be the default public key')
+    }
+    if (target.kind === 'v2' && !claimer.equals(target.claimerKey)) {
+      throw new Error(
+        'Claim record claimer mismatch: claimRecord.claimer does not match claimSeed claimer'
+      )
+    }
+    return { claimRecordPublicKey: target.claimRecordPublicKey, claimer }
+  }
+
+  async _resolveClaimTarget(poolId, nonce, opts = {}) {
+    const target = this._parseClaimTarget(poolId, nonce, opts)
+    const record = opts.claimRecord || (await this._fetchClaimRecordForTarget(poolId, target))
+    return this._finalizeClaimTarget(poolId, target, record)
+  }
+
+  async _resolveTreasuryClaimTarget(poolId, nonce, opts = {}) {
+    return this._resolveClaimTarget(poolId, nonce, opts)
+  }
+
+  /**
+   * Build an unsigned permissionless `fulfill_sol_from_treasury` instruction (`Unwinding`-only).
+   * Requires `{ idlTarget: 'latest' }`.
+   */
+  async buildFulfillSolFromTreasuryInstruction(poolId, nonce, opts = {}) {
+    this._validatePoolId(poolId)
+    const signer = this._validateWallet(opts.userPublicKey ?? opts.signer)
+    if (opts.pool) {
+      this._assertPoolIdMatches(opts.pool, poolId)
+      const { isNativeSol } = this._normalizePoolMints(opts.pool, {
+        requireStakeToken: true,
+        requireReceiptToken: false,
+      })
+      if (!isNativeSol) {
+        throw new Error('Pool type mismatch: fulfillSolFromTreasury requires a native SOL pool')
+      }
+    }
+    const { claimRecordPublicKey, claimer } = await this._resolveTreasuryClaimTarget(
+      poolId,
+      nonce,
+      opts
+    )
+    return this._requireMethod('fulfillSolFromTreasury')()
+      .accounts({
+        signer,
+        pool: this._getPoolPublicKey(poolId),
+        claimRecord: claimRecordPublicKey,
+        claimer,
+      })
+      .instruction()
+  }
+
+  async fulfillSolFromTreasury(poolId, nonce, opts = {}) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    const ix = await this.buildFulfillSolFromTreasuryInstruction(poolId, nonce, {
+      ...opts,
+      userPublicKey: signer,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
+  }
+
+  /**
+   * Build an unsigned permissionless `fulfill_token_from_treasury` instruction (`Unwinding`-only).
+   * Requires `{ idlTarget: 'latest' }`.
+   */
+  async buildFulfillTokenFromTreasuryInstruction(poolId, nonce, opts = {}) {
+    this._validatePoolId(poolId)
+    const signer = this._validateWallet(opts.userPublicKey ?? opts.signer)
+    const pool = opts.pool || (await this.getPool(poolId))
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { stakeToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: false,
+    })
+    if (isNativeSol) {
+      throw new Error('Pool type mismatch: fulfillTokenFromTreasury requires an SPL token pool')
+    }
+    const { claimRecordPublicKey, claimer } = await this._resolveTreasuryClaimTarget(
+      poolId,
+      nonce,
+      opts
+    )
+    const poolPublicKey = this._getPoolPublicKey(poolId)
+    return this._requireMethod('fulfillTokenFromTreasury')()
+      .accounts({
+        signer,
+        pool: poolPublicKey,
+        claimRecord: claimRecordPublicKey,
+        stakeToken,
+        claimer,
+        poolStakeAta: this._getAta(poolPublicKey, stakeToken),
+        claimerStakeAta: this._getAta(claimer, stakeToken),
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction()
+  }
+
+  async fulfillTokenFromTreasury(poolId, nonce, opts = {}) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    const ix = await this.buildFulfillTokenFromTreasuryInstruction(poolId, nonce, {
+      ...opts,
+      userPublicKey: signer,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
+  }
+
+  async buildFulfillFromTreasuryInstruction(poolId, nonce, opts = {}) {
+    this._validatePoolId(poolId)
+    const pool = opts.pool || (await this.getPool(poolId))
+    if (!pool) throw new Error('Pool not found')
+    this._assertPoolIdMatches(pool, poolId)
+    const { isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: true,
+      requireReceiptToken: false,
+    })
+    if (isNativeSol) {
+      return this.buildFulfillSolFromTreasuryInstruction(poolId, nonce, { ...opts, pool })
+    }
+    return this.buildFulfillTokenFromTreasuryInstruction(poolId, nonce, { ...opts, pool })
+  }
+
+  async fulfillFromTreasury(poolId, nonce, opts = {}) {
+    const { signer, wallet } = this._snapshotSigningContext()
+    const ix = await this.buildFulfillFromTreasuryInstruction(poolId, nonce, {
+      ...opts,
+      userPublicKey: signer,
+    })
+    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
   }
 
   /**
@@ -1604,6 +2217,7 @@ export class SynatraCore {
         stakeTokenMint: pool.stakeToken.toString(),
         receiptTokenMint,
         currentSupply: supplies.get(receiptTokenMint),
+        lifecycle: pool.lifecycle,
       }
       if (pool.withdrawer) {
         row.withdrawer = pool.withdrawer.toBase58()

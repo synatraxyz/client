@@ -8,9 +8,15 @@ the published npm tarball).
 - **Zero private keys.** Never signs, never holds keys, never broadcasts, never reads keypair files.
 - **Read-only by default.** Only read tools (`list_pools`, `get_pool`, `get_rates`,
   `get_user_position`, `get_pending_claims`, `get_pool_config`) are exposed unless `--enable-build`
-  (or `SYNATRA_MCP_ENABLE_BUILD=1`) is explicitly set.
-- **Unsigned transactions only.** With `--enable-build`, `build_stake_tx`, `build_unstake_tx`, and
-  `simulate_tx` return/inspect unsigned base64 transactions for handoff to an external wallet or signer.
+  (or `SYNATRA_MCP_ENABLE_BUILD=1`) is explicitly set. Pool read responses include decoded on-chain
+  `lifecycle` (`active`, `paused`, or `unwinding`).
+- **Unsigned public transactions only.** With `--enable-build`, `build_stake_tx`, `build_unstake_tx`,
+  and `simulate_tx` return/inspect unsigned base64 transactions for handoff to an external wallet or
+  signer. Combining `--enable-build` with `--idl-target latest` (or `SYNATRA_IDL_TARGET=latest`)
+  additionally exposes the latest public Solana IDL builders: `build_unstake_v2_tx`,
+  `build_instant_unstake_sol_tx`, `build_instant_unstake_token_tx`,
+  `build_fulfill_sol_from_treasury_tx`, and `build_fulfill_token_from_treasury_tx`. Admin
+  instructions are never exposed.
 - **Dynamic pools.** Discovers all pools dynamically from the Synatra REST API or on-chain
   `Global.count` without hardcoding pool IDs or symbols.
 
@@ -21,8 +27,11 @@ the published npm tarball).
 npm run mcp
 node mcp/server.js
 
-# Opt-in unsigned transaction building + simulation on mainnet
+# Opt-in unsigned transaction building + simulation on mainnet (deployed IDL)
 node mcp/server.js --rpc-url https://api.mainnet-beta.solana.com --enable-build
+
+# Opt-in latest-IDL public builders (unstake_v2, instant_unstake_*, fulfill_*_from_treasury)
+node mcp/server.js --rpc-url https://api.devnet.solana.com --enable-build --idl-target latest
 ```
 
 Note on API defaults: when `rpc-url` targets a non-mainnet cluster (`devnet`, `testnet`,
@@ -32,11 +41,11 @@ split-brain devnet RPC + mainnet API reads.
 
 ## CLI Flags
 
-- `--enable-build` (`=true|false|1|0`) — Expose `build_stake_tx`, `build_unstake_tx`, and `simulate_tx`.
+- `--enable-build` (`=true|false|1|0`) — Expose unsigned public build tools (`build_stake_tx`, `build_unstake_tx`, `simulate_tx`, plus the 5 latest-IDL public builders when `--idl-target latest` is set).
 - `--rpc-url <url>` — Solana HTTP(S) RPC endpoint (defaults to `https://api.devnet.solana.com`).
 - `--api-url <url>` — Synatra REST API endpoint (pass `""` to disable API reads and force RPC-only).
 - `--program-address <pubkey>` — Optional canonical base58 program address override.
-- `--idl-target <deployed|latest>` — IDL release target (`deployed` default).
+- `--idl-target <deployed|latest>` — IDL release target (`deployed` default; `latest` unlocks `build_unstake_v2_tx`, `build_instant_unstake_sol_tx`, `build_instant_unstake_token_tx`, `build_fulfill_sol_from_treasury_tx`, and `build_fulfill_token_from_treasury_tx` when `--enable-build` is enabled).
 - `--cache-ttl-ms <ms>` — Short read cache TTL in ms (`0` to `3600000`, default `5000`).
 - `--rate-limit-per-min <n>` — Sliding-window request limit (`1` to `100000`, default `120`).
 - `--api-timeout-ms <ms>` — REST API request timeout in ms (`1` to `300000`, default `10000`).

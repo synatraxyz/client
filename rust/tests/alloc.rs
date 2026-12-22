@@ -16,9 +16,10 @@ use base64::Engine as _;
 use serde_json::Value;
 use synatra_client::{
     admin::{self, CreatePoolParams},
-    associated_token_address, claim_address, create_program_address, find_program_address,
-    global_address, pool_address, preview_stake, preview_unstake, program_id, stake_sol,
-    stake_token, unstake, ClaimRecord, Global, Pool, Pubkey, RATE_SCALE,
+    associated_token_address, claim_address, claim_v2_address, create_program_address,
+    find_program_address, global_address, pool_address, preview_stake, preview_unstake,
+    program_id, stake_sol, stake_token, unstake, ClaimRecord, ClaimTarget, ClientConfig, Global,
+    Pool, Pubkey, RATE_SCALE,
 };
 
 struct CountingAlloc;
@@ -82,6 +83,9 @@ fn check_zero_allocation_hot_paths() {
     let global_bytes = base64::engine::general_purpose::STANDARD
         .decode(vectors["accounts"][2]["data"].as_str().unwrap())
         .unwrap();
+    let latest_global_bytes = base64::engine::general_purpose::STANDARD
+        .decode(vectors["latestAccounts"][2]["data"].as_str().unwrap())
+        .unwrap();
 
     let prog = program_id();
     let user = Pubkey([3u8; 32]);
@@ -125,6 +129,9 @@ fn check_zero_allocation_hot_paths() {
     let (_, allocs) = measure(|| claim_address(1, 42));
     assert_eq!(allocs, 0, "claim_address must be 0 allocs");
 
+    let (_, allocs) = measure(|| claim_v2_address(1, &user, 42));
+    assert_eq!(allocs, 0, "claim_v2_address must be 0 allocs");
+
     let (_, allocs) = measure(|| associated_token_address(&user, &mint));
     assert_eq!(allocs, 0, "associated_token_address must be 0 allocs");
 
@@ -135,7 +142,10 @@ fn check_zero_allocation_hot_paths() {
     assert_eq!(allocs, 0, "ClaimRecord::decode must be 0 allocs");
 
     let (_, allocs) = measure(|| Global::decode(&global_bytes));
-    assert_eq!(allocs, 0, "Global::decode must be 0 allocs");
+    assert_eq!(allocs, 0, "Global::decode (legacy 48B) must be 0 allocs");
+
+    let (_, allocs) = measure(|| Global::decode(&latest_global_bytes));
+    assert_eq!(allocs, 0, "Global::decode (extended 89B) must be 0 allocs");
 
     let (_, allocs) = measure(|| preview_stake(1_000_000_000, RATE_SCALE));
     assert_eq!(allocs, 0, "preview_stake must be 0 allocs");
@@ -179,6 +189,13 @@ fn check_instruction_builder_allocation_budgets() {
     };
     let (_, allocs) = measure(|| admin::create_pool(&user, &params));
     assert_eq!(allocs, 2, "admin::create_pool must be 2 allocs");
+
+    let latest_cfg = ClientConfig::latest();
+    let (_, allocs) = measure(|| admin::create_pool_with_config(&user, &params, &latest_cfg));
+    assert_eq!(allocs, 2, "admin::create_pool_with_config (latest SPL) must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::fulfill_sol_target(&user, 0, ClaimTarget::V2Seed(99), &claimer));
+    assert_eq!(allocs, 2, "admin::fulfill_sol_target (v2) must be 2 allocs");
 
     let (_, allocs) = measure(|| admin::set_rates(&user, 0, 105_000, 104_500));
     assert_eq!(allocs, 2, "admin::set_rates must be 2 allocs");
