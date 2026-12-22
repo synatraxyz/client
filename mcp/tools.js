@@ -7,6 +7,7 @@ import {
   VersionedTransaction,
 } from '@solana/web3.js'
 import {
+  POOL_LIFECYCLES,
   RATE_SCALE,
   SOLANA_TOKEN_ADDRESS,
   SYNATRA_API_URL,
@@ -14,6 +15,7 @@ import {
   SynatraClient,
   getAta,
   getClaimRecordPda,
+  getClaimRecordV2Pda,
   getGlobalPda,
   getPoolPda,
   previewStake,
@@ -27,6 +29,7 @@ import {
   fetchSplMint,
   isMissingTokenAccountError,
   normalizePoolAccount,
+  parseNonNegativeU64,
   parsePositiveU64,
   parseSplMintAccount,
 } from '../src/core.js'
@@ -211,6 +214,60 @@ function parseU64Arg(value, label) {
   } catch (err) {
     throw new McpToolError('INVALID_ARGUMENT', `Invalid ${label}: ${err.message}`)
   }
+}
+
+function parseNonNegativeU64Arg(value, label) {
+  try {
+    return parseNonNegativeU64(value, label)
+  } catch (err) {
+    throw new McpToolError('INVALID_ARGUMENT', `Invalid ${label}: ${err.message}`)
+  }
+}
+
+function parseTreasuryClaimTargetArgs(args) {
+  const hasNonce = args.nonce !== undefined
+  const hasSeed = args.claimSeed !== undefined
+  const hasAddress = args.claimRecordAddress !== undefined
+  const hasClaimer = args.claimer !== undefined
+
+  const selectorCount = [hasNonce, hasSeed, hasAddress].filter(Boolean).length
+  if (selectorCount !== 1) {
+    throw new McpToolError(
+      'INVALID_ARGUMENT',
+      'Specify exactly one claim target: nonce, claimSeed (with claimer), or claimRecordAddress'
+    )
+  }
+  if (hasClaimer && !hasSeed) {
+    throw new McpToolError('INVALID_ARGUMENT', 'claimer may only be provided alongside claimSeed')
+  }
+  if (hasNonce) {
+    return {
+      kind: 'nonce',
+      nonce: parseNonNegativeU64Arg(args.nonce, 'nonce'),
+      claimSeed: null,
+      claimer: null,
+      claimRecordAddress: null,
+    }
+  }
+  if (hasSeed) {
+    if (!hasClaimer) {
+      throw new McpToolError('INVALID_ARGUMENT', 'claimSeed requires claimer public key')
+    }
+    const claimSeed = parseNonNegativeU64Arg(args.claimSeed, 'claimSeed')
+    const claimer = parsePubkey(args.claimer, 'claimer')
+    if (claimer.equals(PublicKey.default)) {
+      throw new McpToolError('INVALID_ARGUMENT', 'Invalid claimer: cannot be the default public key')
+    }
+    return { kind: 'seed', nonce: null, claimSeed, claimer, claimRecordAddress: null }
+  }
+  const claimRecordAddress = parsePubkey(args.claimRecordAddress, 'claimRecordAddress')
+  if (claimRecordAddress.equals(PublicKey.default)) {
+    throw new McpToolError(
+      'INVALID_ARGUMENT',
+      'Invalid claimRecordAddress: cannot be the default public key'
+    )
+  }
+  return { kind: 'address', nonce: null, claimSeed: null, claimer: null, claimRecordAddress }
 }
 
 function parseNonNegativeSafeInt(value, label, max = Number.MAX_SAFE_INTEGER) {
@@ -519,7 +576,7 @@ export const READ_TOOL_DEFINITIONS = [
   {
     name: 'list_pools',
     description:
-      'List all live Synatra staking pools dynamically (e.g. ySOL, yUSD, yBTC, yETH, yHYPE, yZEC) with rates, supply, cap, and APY. Read-only.',
+      'List all live Synatra staking pools dynamically (e.g. ySOL, yUSD, yBTC, yETH, yHYPE, yZEC) with rates, supply, cap, lifecycle (active/paused/unwinding), and APY. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -529,7 +586,7 @@ export const READ_TOOL_DEFINITIONS = [
   {
     name: 'get_pool',
     description:
-      'Fetch on-chain and API state for a single Synatra pool by poolId (e.g. 0..5) or receipt symbol (e.g. "ySOL", "yZEC"). Read-only.',
+      'Fetch on-chain and API state (including lifecycle: active/paused/unwinding) for a single Synatra pool by poolId (e.g. 0..5) or receipt symbol (e.g. "ySOL", "yZEC"). Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -603,7 +660,7 @@ export const READ_TOOL_DEFINITIONS = [
   {
     name: 'get_pool_config',
     description:
-      'Read on-chain pool configuration (PDAs, manager, oracle, withdrawer, stake/receipt mints, supply cap, nonce, programAddress, idlTarget). Read-only.',
+      'Read on-chain pool configuration (PDAs, manager, oracle, withdrawer, stake/receipt mints, supply cap, nonce, lifecycle, programAddress, idlTarget). Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -700,6 +757,208 @@ export const BUILD_TOOL_DEFINITIONS = [
 ]
 
 const BUILD_TOOL_NAMES = new Set(BUILD_TOOL_DEFINITIONS.map((t) => t.name))
+
+export const LATEST_BUILD_TOOL_DEFINITIONS = [
+  {
+    name: 'build_unstake_v2_tx',
+    description:
+      'Build an UNSIGNED base64 Solana transaction for unstake_v2 using a per-user claim-v2 PDA (requires idlTarget "latest"). Never signs or holds keys.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pool: {
+          description: 'Pool ID or receipt symbol',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+        },
+        wallet: { type: 'string', description: 'Base58 user wallet public key' },
+        payer: { type: 'string', description: 'Optional separate base58 fee-payer public key' },
+        receiptAmount: {
+          description: 'Receipt token amount to burn in base units (positive integer or base-10 string)',
+          oneOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        claimSeed: {
+          description: 'Per-user non-negative u64 claim seed (integer >= 0 or base-10 string)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        priorityFeeMicroLamports: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional compute unit price in microlamports (default 0)',
+        },
+        simulate: {
+          type: 'boolean',
+          description: 'Run RPC simulation on the unsigned transaction (default true)',
+        },
+      },
+      required: ['pool', 'wallet', 'receiptAmount', 'claimSeed'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'build_instant_unstake_sol_tx',
+    description:
+      'Build an UNSIGNED base64 Solana transaction for instant_unstake_sol on an unwinding native SOL pool (requires idlTarget "latest"). Never signs or holds keys.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pool: {
+          description: 'Native SOL pool ID or receipt symbol (e.g. 0 or "ySOL")',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+        },
+        wallet: {
+          type: 'string',
+          description: 'Base58 user wallet public key (signer and fee payer)',
+        },
+        receiptAmount: {
+          description: 'Receipt token amount to burn in base units (positive integer or base-10 string)',
+          oneOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        minPayoutOut: {
+          description: 'Minimum SOL payout in lamports (non-negative u64 integer or base-10 string)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        priorityFeeMicroLamports: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional compute unit price in microlamports (default 0)',
+        },
+        simulate: {
+          type: 'boolean',
+          description: 'Run RPC simulation on the unsigned transaction (default true)',
+        },
+      },
+      required: ['pool', 'wallet', 'receiptAmount', 'minPayoutOut'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'build_instant_unstake_token_tx',
+    description:
+      'Build an UNSIGNED base64 Solana transaction for instant_unstake_token on an unwinding SPL token pool (requires idlTarget "latest"). Never signs or holds keys.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pool: {
+          description: 'SPL token pool ID or receipt symbol (e.g. "yUSD", "yZEC")',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+        },
+        wallet: { type: 'string', description: 'Base58 user wallet public key' },
+        payer: { type: 'string', description: 'Optional separate base58 fee-payer public key' },
+        receiptAmount: {
+          description: 'Receipt token amount to burn in base units (positive integer or base-10 string)',
+          oneOf: [{ type: 'integer', minimum: 1 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        minPayoutOut: {
+          description: 'Minimum underlying token payout in base units (non-negative u64 integer or base-10 string)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        priorityFeeMicroLamports: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional compute unit price in microlamports (default 0)',
+        },
+        simulate: {
+          type: 'boolean',
+          description: 'Run RPC simulation on the unsigned transaction (default true)',
+        },
+      },
+      required: ['pool', 'wallet', 'receiptAmount', 'minPayoutOut'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'build_fulfill_sol_from_treasury_tx',
+    description:
+      'Build an UNSIGNED base64 Solana transaction for permissionless fulfill_sol_from_treasury on an unwinding native SOL pool (requires idlTarget "latest"). Never signs or holds keys.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pool: {
+          description: 'Native SOL pool ID or receipt symbol (e.g. 0 or "ySOL")',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+        },
+        wallet: {
+          type: 'string',
+          description: 'Base58 permissionless caller / fee-payer public key',
+        },
+        nonce: {
+          description: 'Legacy v1 ClaimRecord nonce (mutually exclusive with claimSeed and claimRecordAddress)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        claimSeed: {
+          description: 'Per-user v2 ClaimRecord seed (requires claimer; mutually exclusive with nonce and claimRecordAddress)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        claimer: {
+          type: 'string',
+          description: 'Base58 claimer wallet public key (required when using claimSeed)',
+        },
+        claimRecordAddress: {
+          type: 'string',
+          description: 'Explicit base58 ClaimRecord PDA address (mutually exclusive with nonce and claimSeed)',
+        },
+        priorityFeeMicroLamports: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional compute unit price in microlamports (default 0)',
+        },
+        simulate: {
+          type: 'boolean',
+          description: 'Run RPC simulation on the unsigned transaction (default true)',
+        },
+      },
+      required: ['pool', 'wallet'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'build_fulfill_token_from_treasury_tx',
+    description:
+      'Build an UNSIGNED base64 Solana transaction for permissionless fulfill_token_from_treasury on an unwinding SPL token pool (requires idlTarget "latest"). Never signs or holds keys.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pool: {
+          description: 'SPL token pool ID or receipt symbol (e.g. "yUSD", "yZEC")',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+        },
+        wallet: {
+          type: 'string',
+          description: 'Base58 permissionless caller / fee-payer public key',
+        },
+        nonce: {
+          description: 'Legacy v1 ClaimRecord nonce (mutually exclusive with claimSeed and claimRecordAddress)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        claimSeed: {
+          description: 'Per-user v2 ClaimRecord seed (requires claimer; mutually exclusive with nonce and claimRecordAddress)',
+          oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string', pattern: '^\\d+$' }],
+        },
+        claimer: {
+          type: 'string',
+          description: 'Base58 claimer wallet public key (required when using claimSeed)',
+        },
+        claimRecordAddress: {
+          type: 'string',
+          description: 'Explicit base58 ClaimRecord PDA address (mutually exclusive with nonce and claimSeed)',
+        },
+        priorityFeeMicroLamports: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional compute unit price in microlamports (default 0)',
+        },
+        simulate: {
+          type: 'boolean',
+          description: 'Run RPC simulation on the unsigned transaction (default true)',
+        },
+      },
+      required: ['pool', 'wallet'],
+      additionalProperties: false,
+    },
+  },
+]
+
+const LATEST_BUILD_TOOL_NAMES = new Set(LATEST_BUILD_TOOL_DEFINITIONS.map((t) => t.name))
 
 /**
  * Create a thin, zero-key MCP tool runtime wrapping `SynatraClient` + `SynatraApiClient`.
@@ -1123,19 +1382,43 @@ export function createSynatraMcpRuntime(options = {}) {
     }
   }
 
+  async function finalizeUnsignedTx({ ix, payer, priorityFee, shouldSimulate }) {
+    const { blockhash, lastValidBlockHeight } = await client.connection.getLatestBlockhash()
+    const tx = new Transaction({ feePayer: payer, recentBlockhash: blockhash })
+    if (priorityFee > 0) {
+      tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: priorityFee }))
+    }
+    tx.add(ix)
+
+    const unsignedTransactionBase64 = tx
+      .serialize({ requireAllSignatures: false, verifySignatures: false })
+      .toString('base64')
+    const simulation = shouldSimulate ? await simulateUnsignedTx(tx) : null
+    return { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation }
+  }
+
   function listTools() {
-    return enableBuild
-      ? [...READ_TOOL_DEFINITIONS, ...BUILD_TOOL_DEFINITIONS]
-      : [...READ_TOOL_DEFINITIONS]
+    if (!enableBuild) {
+      return [...READ_TOOL_DEFINITIONS]
+    }
+    return resolvedIdlTarget === 'latest'
+      ? [...READ_TOOL_DEFINITIONS, ...BUILD_TOOL_DEFINITIONS, ...LATEST_BUILD_TOOL_DEFINITIONS]
+      : [...READ_TOOL_DEFINITIONS, ...BUILD_TOOL_DEFINITIONS]
   }
 
   async function callTool(name, rawArgs = {}) {
     checkRateLimit()
 
-    if (BUILD_TOOL_NAMES.has(name) && !enableBuild) {
+    if ((BUILD_TOOL_NAMES.has(name) || LATEST_BUILD_TOOL_NAMES.has(name)) && !enableBuild) {
       throw new McpToolError(
         'READ_ONLY_MODE',
         `Tool "${name}" is disabled in read-only mode. Start the MCP server with --enable-build to enable unsigned transaction building.`
+      )
+    }
+    if (LATEST_BUILD_TOOL_NAMES.has(name) && resolvedIdlTarget !== 'latest') {
+      throw new McpToolError(
+        'UNSUPPORTED_IDL_TARGET',
+        `Tool "${name}" requires idlTarget "latest". Start the MCP server with --idl-target latest (or SYNATRA_IDL_TARGET=latest).`
       )
     }
 
@@ -1146,13 +1429,55 @@ export function createSynatraMcpRuntime(options = {}) {
         case 'list_pools': {
           assertPlainObject(rawArgs, [])
           const { source, pools } = await fetchLivePools()
+          let responseSource = source
+          let enrichedPools = pools
+          if (source === 'api' && pools.length > 0) {
+            const missingLifecycleIds = []
+            const seenMissing = new Set()
+            for (const entry of pools) {
+              if (!entry || typeof entry !== 'object') continue
+              if (entry.lifecycle !== undefined && entry.lifecycle !== null) {
+                if (!POOL_LIFECYCLES.includes(entry.lifecycle)) {
+                  throw new McpToolError(
+                    'UPSTREAM_ERROR',
+                    `API metadata has invalid lifecycle "${String(entry.lifecycle)}"`,
+                    { retryable: false }
+                  )
+                }
+                continue
+              }
+              const id = extractPoolIdFromMeta(entry)
+              if (id !== null && !seenMissing.has(id)) {
+                seenMissing.add(id)
+                missingLifecycleIds.push(id)
+              }
+            }
+            if (missingLifecycleIds.length > 0) {
+              const onChainPools = await fetchPoolsBatch(missingLifecycleIds)
+              let enrichedAny = false
+              enrichedPools = pools.map((entry) => {
+                if (!entry || typeof entry !== 'object') return entry
+                if (POOL_LIFECYCLES.includes(entry.lifecycle)) return entry
+                const id = extractPoolIdFromMeta(entry)
+                const onChain = id !== null ? onChainPools.get(id) : null
+                if (onChain && POOL_LIFECYCLES.includes(onChain.lifecycle)) {
+                  enrichedAny = true
+                  return { ...entry, lifecycle: onChain.lifecycle }
+                }
+                return entry
+              })
+              if (enrichedAny) {
+                responseSource = 'rpc+api'
+              }
+            }
+          }
           return {
             asOf,
-            source,
+            source: responseSource,
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
-            count: pools.length,
-            pools,
+            count: enrichedPools.length,
+            pools: enrichedPools,
           }
         }
 
@@ -1208,6 +1533,7 @@ export function createSynatraMcpRuntime(options = {}) {
             asOf,
             source: 'rpc',
             poolId,
+            lifecycle: pool.lifecycle,
             stakeRate: pool.stakeRate,
             unstakeRate: pool.unstakeRate,
             rateScale: RATE_SCALE,
@@ -1408,6 +1734,7 @@ export function createSynatraMcpRuntime(options = {}) {
             return {
               poolId,
               symbol: extractPoolSymbol(meta),
+              lifecycle: pool.lifecycle,
               receiptToken: pubkeyString(pool.receiptToken),
               receiptAta: receiptAta.toBase58(),
               balance: balance.toString(),
@@ -1552,17 +1879,8 @@ export function createSynatraMcpRuntime(options = {}) {
             payerPublicKey: payer,
             pool,
           })
-          const { blockhash, lastValidBlockHeight } = await client.connection.getLatestBlockhash()
-          const tx = new Transaction({ feePayer: payer, recentBlockhash: blockhash })
-          if (priorityFee > 0) {
-            tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: priorityFee }))
-          }
-          tx.add(ix)
-
-          const unsignedTransactionBase64 = tx
-            .serialize({ requireAllSignatures: false, verifySignatures: false })
-            .toString('base64')
-          const simulation = shouldSimulate ? await simulateUnsignedTx(tx) : null
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer, priorityFee, shouldSimulate })
           const stakeToken = pubkeyString(pool.stakeToken)
           const isSol = stakeToken === SOLANA_TOKEN_ADDRESS
 
@@ -1578,6 +1896,7 @@ export function createSynatraMcpRuntime(options = {}) {
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
             withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),
@@ -1641,17 +1960,8 @@ export function createSynatraMcpRuntime(options = {}) {
             payerPublicKey: payer,
             pool,
           })
-          const { blockhash, lastValidBlockHeight } = await client.connection.getLatestBlockhash()
-          const tx = new Transaction({ feePayer: payer, recentBlockhash: blockhash })
-          if (priorityFee > 0) {
-            tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: priorityFee }))
-          }
-          tx.add(ix)
-
-          const unsignedTransactionBase64 = tx
-            .serialize({ requireAllSignatures: false, verifySignatures: false })
-            .toString('base64')
-          const simulation = shouldSimulate ? await simulateUnsignedTx(tx) : null
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer, priorityFee, shouldSimulate })
           const claimRecordAddress = getClaimRecordPda(
             resolvedProgramKey,
             poolId,
@@ -1670,6 +1980,7 @@ export function createSynatraMcpRuntime(options = {}) {
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
             withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
             programAddress: resolvedProgramKey.toBase58(),
             idlTarget: resolvedIdlTarget,
             wallet: wallet.toBase58(),
@@ -1682,6 +1993,427 @@ export function createSynatraMcpRuntime(options = {}) {
             expectedOwed: expectedOwed.toString(),
             payoutNote:
               'Unstaking burns receipt tokens and opens a ClaimRecord; payout is fulfilled later by the protocol.',
+            blockhash,
+            lastValidBlockHeight,
+            unsignedTransactionBase64,
+            simulation,
+          }
+        }
+
+        case 'build_unstake_v2_tx': {
+          const args = assertPlainObject(rawArgs, [
+            'pool',
+            'wallet',
+            'payer',
+            'receiptAmount',
+            'claimSeed',
+            'priorityFeeMicroLamports',
+            'simulate',
+          ])
+          const poolRef = parsePoolRef(args.pool)
+          const wallet = parsePubkey(args.wallet, 'wallet')
+          const payer = args.payer !== undefined ? parsePubkey(args.payer, 'payer') : wallet
+          const receiptAmount = parseU64Arg(args.receiptAmount, 'receiptAmount')
+          const claimSeed = parseNonNegativeU64Arg(args.claimSeed, 'claimSeed')
+          const priorityFee =
+            args.priorityFeeMicroLamports !== undefined
+              ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
+              : 0
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
+          const pool = await client.getPool(poolId)
+          if (!pool) {
+            throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
+          }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const unstakeRateBn = BigInt(pool.unstakeRate)
+          if (unstakeRateBn <= 0n) {
+            throw new McpToolError(
+              'UPSTREAM_ERROR',
+              `Pool ${poolId} has invalid on-chain unstakeRate (${pool.unstakeRate})`,
+              { retryable: false }
+            )
+          }
+          const expectedOwed = previewUnstake(receiptAmount, unstakeRateBn)
+          if (expectedOwed === 0n) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              'Unstake amount is too small: expected payout amount rounds down to 0'
+            )
+          }
+
+          const ix = await client.buildUnstakeV2Instruction(poolId, receiptAmount, claimSeed, {
+            userPublicKey: wallet,
+            payerPublicKey: payer,
+            pool,
+          })
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer, priorityFee, shouldSimulate })
+          const claimRecordAddress = getClaimRecordV2Pda(
+            resolvedProgramKey,
+            poolId,
+            wallet,
+            claimSeed
+          ).toBase58()
+
+          return {
+            asOf,
+            unsigned: true,
+            signed: false,
+            instructionName: 'unstake_v2',
+            poolId,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken: pubkeyString(pool.stakeToken),
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
+            wallet: wallet.toBase58(),
+            payer: payer.toBase58(),
+            receiptAmount: receiptAmount.toString(),
+            claimSeed: claimSeed.toString(),
+            claimRecordAddress,
+            expectedOwed: expectedOwed.toString(),
+            payoutNote:
+              'Unstaking burns receipt tokens and opens a per-user ClaimRecord v2 PDA; payout is fulfilled later by the protocol or from treasury during unwind.',
+            blockhash,
+            lastValidBlockHeight,
+            unsignedTransactionBase64,
+            simulation,
+          }
+        }
+
+        case 'build_instant_unstake_sol_tx': {
+          const args = assertPlainObject(rawArgs, [
+            'pool',
+            'wallet',
+            'receiptAmount',
+            'minPayoutOut',
+            'priorityFeeMicroLamports',
+            'simulate',
+          ])
+          const poolRef = parsePoolRef(args.pool)
+          const wallet = parsePubkey(args.wallet, 'wallet')
+          const receiptAmount = parseU64Arg(args.receiptAmount, 'receiptAmount')
+          const minPayoutOut = parseNonNegativeU64Arg(args.minPayoutOut, 'minPayoutOut')
+          const priorityFee =
+            args.priorityFeeMicroLamports !== undefined
+              ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
+              : 0
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
+          const pool = await client.getPool(poolId)
+          if (!pool) {
+            throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
+          }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const stakeToken = pubkeyString(pool.stakeToken)
+          if (stakeToken !== SOLANA_TOKEN_ADDRESS) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              `Pool ${poolId} is an SPL token pool; use build_instant_unstake_token_tx instead`
+            )
+          }
+          const unstakeRateBn = BigInt(pool.unstakeRate)
+          if (unstakeRateBn <= 0n) {
+            throw new McpToolError(
+              'UPSTREAM_ERROR',
+              `Pool ${poolId} has invalid on-chain unstakeRate (${pool.unstakeRate})`,
+              { retryable: false }
+            )
+          }
+          const expectedPayout = previewUnstake(receiptAmount, unstakeRateBn)
+          if (expectedPayout === 0n) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              'Unstake amount is too small: expected payout amount rounds down to 0'
+            )
+          }
+
+          const ix = await client.buildInstantUnstakeSolInstruction(
+            poolId,
+            receiptAmount,
+            minPayoutOut,
+            { userPublicKey: wallet, pool }
+          )
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer: wallet, priorityFee, shouldSimulate })
+
+          return {
+            asOf,
+            unsigned: true,
+            signed: false,
+            instructionName: 'instant_unstake_sol',
+            poolId,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken,
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
+            wallet: wallet.toBase58(),
+            payer: wallet.toBase58(),
+            receiptAmount: receiptAmount.toString(),
+            minPayoutOut: minPayoutOut.toString(),
+            expectedPayout: expectedPayout.toString(),
+            blockhash,
+            lastValidBlockHeight,
+            unsignedTransactionBase64,
+            simulation,
+          }
+        }
+
+        case 'build_instant_unstake_token_tx': {
+          const args = assertPlainObject(rawArgs, [
+            'pool',
+            'wallet',
+            'payer',
+            'receiptAmount',
+            'minPayoutOut',
+            'priorityFeeMicroLamports',
+            'simulate',
+          ])
+          const poolRef = parsePoolRef(args.pool)
+          const wallet = parsePubkey(args.wallet, 'wallet')
+          const payer = args.payer !== undefined ? parsePubkey(args.payer, 'payer') : wallet
+          const receiptAmount = parseU64Arg(args.receiptAmount, 'receiptAmount')
+          const minPayoutOut = parseNonNegativeU64Arg(args.minPayoutOut, 'minPayoutOut')
+          const priorityFee =
+            args.priorityFeeMicroLamports !== undefined
+              ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
+              : 0
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
+          const pool = await client.getPool(poolId)
+          if (!pool) {
+            throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
+          }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const stakeToken = pubkeyString(pool.stakeToken)
+          if (stakeToken === SOLANA_TOKEN_ADDRESS) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              `Pool ${poolId} is a native SOL pool; use build_instant_unstake_sol_tx instead`
+            )
+          }
+          const unstakeRateBn = BigInt(pool.unstakeRate)
+          if (unstakeRateBn <= 0n) {
+            throw new McpToolError(
+              'UPSTREAM_ERROR',
+              `Pool ${poolId} has invalid on-chain unstakeRate (${pool.unstakeRate})`,
+              { retryable: false }
+            )
+          }
+          const expectedPayout = previewUnstake(receiptAmount, unstakeRateBn)
+          if (expectedPayout === 0n) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              'Unstake amount is too small: expected payout amount rounds down to 0'
+            )
+          }
+
+          const ix = await client.buildInstantUnstakeTokenInstruction(
+            poolId,
+            receiptAmount,
+            minPayoutOut,
+            { userPublicKey: wallet, payerPublicKey: payer, pool }
+          )
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer, priorityFee, shouldSimulate })
+
+          return {
+            asOf,
+            unsigned: true,
+            signed: false,
+            instructionName: 'instant_unstake_token',
+            poolId,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken,
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
+            wallet: wallet.toBase58(),
+            payer: payer.toBase58(),
+            receiptAmount: receiptAmount.toString(),
+            minPayoutOut: minPayoutOut.toString(),
+            expectedPayout: expectedPayout.toString(),
+            blockhash,
+            lastValidBlockHeight,
+            unsignedTransactionBase64,
+            simulation,
+          }
+        }
+
+        case 'build_fulfill_sol_from_treasury_tx': {
+          const args = assertPlainObject(rawArgs, [
+            'pool',
+            'wallet',
+            'nonce',
+            'claimSeed',
+            'claimer',
+            'claimRecordAddress',
+            'priorityFeeMicroLamports',
+            'simulate',
+          ])
+          const poolRef = parsePoolRef(args.pool)
+          const wallet = parsePubkey(args.wallet, 'wallet')
+          const target = parseTreasuryClaimTargetArgs(args)
+          const priorityFee =
+            args.priorityFeeMicroLamports !== undefined
+              ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
+              : 0
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
+          const pool = await client.getPool(poolId)
+          if (!pool) {
+            throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
+          }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const stakeToken = pubkeyString(pool.stakeToken)
+          if (stakeToken !== SOLANA_TOKEN_ADDRESS) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              `Pool ${poolId} is an SPL token pool; use build_fulfill_token_from_treasury_tx instead`
+            )
+          }
+
+          const ixOpts = { userPublicKey: wallet, pool }
+          if (target.kind === 'seed') {
+            ixOpts.claimSeed = target.claimSeed
+            ixOpts.claimer = target.claimer
+          } else if (target.kind === 'address') {
+            ixOpts.claimRecordAddress = target.claimRecordAddress
+          }
+          const ix = await client.buildFulfillSolFromTreasuryInstruction(
+            poolId,
+            target.kind === 'nonce' ? target.nonce : null,
+            ixOpts
+          )
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer: wallet, priorityFee, shouldSimulate })
+
+          return {
+            asOf,
+            unsigned: true,
+            signed: false,
+            instructionName: 'fulfill_sol_from_treasury',
+            poolId,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken,
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
+            wallet: wallet.toBase58(),
+            payer: wallet.toBase58(),
+            claimRecordAddress: ix.keys[2].pubkey.toBase58(),
+            claimer: ix.keys[3].pubkey.toBase58(),
+            ...(target.kind === 'nonce' ? { nonce: target.nonce.toString() } : {}),
+            ...(target.kind === 'seed' ? { claimSeed: target.claimSeed.toString() } : {}),
+            blockhash,
+            lastValidBlockHeight,
+            unsignedTransactionBase64,
+            simulation,
+          }
+        }
+
+        case 'build_fulfill_token_from_treasury_tx': {
+          const args = assertPlainObject(rawArgs, [
+            'pool',
+            'wallet',
+            'nonce',
+            'claimSeed',
+            'claimer',
+            'claimRecordAddress',
+            'priorityFeeMicroLamports',
+            'simulate',
+          ])
+          const poolRef = parsePoolRef(args.pool)
+          const wallet = parsePubkey(args.wallet, 'wallet')
+          const target = parseTreasuryClaimTargetArgs(args)
+          const priorityFee =
+            args.priorityFeeMicroLamports !== undefined
+              ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
+              : 0
+          const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
+
+          const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
+          const pool = await client.getPool(poolId)
+          if (!pool) {
+            throw new McpToolError('POOL_NOT_FOUND', `Pool ${poolId} not found on-chain`)
+          }
+          if (apiMeta) {
+            verifyApiPoolMetaAgainstOnChain(poolId, pool, apiMeta)
+          }
+          const stakeToken = pubkeyString(pool.stakeToken)
+          if (stakeToken === SOLANA_TOKEN_ADDRESS) {
+            throw new McpToolError(
+              'INVALID_ARGUMENT',
+              `Pool ${poolId} is a native SOL pool; use build_fulfill_sol_from_treasury_tx instead`
+            )
+          }
+
+          const ixOpts = { userPublicKey: wallet, pool }
+          if (target.kind === 'seed') {
+            ixOpts.claimSeed = target.claimSeed
+            ixOpts.claimer = target.claimer
+          } else if (target.kind === 'address') {
+            ixOpts.claimRecordAddress = target.claimRecordAddress
+          }
+          const ix = await client.buildFulfillTokenFromTreasuryInstruction(
+            poolId,
+            target.kind === 'nonce' ? target.nonce : null,
+            ixOpts
+          )
+          const { blockhash, lastValidBlockHeight, unsignedTransactionBase64, simulation } =
+            await finalizeUnsignedTx({ ix, payer: wallet, priorityFee, shouldSimulate })
+
+          return {
+            asOf,
+            unsigned: true,
+            signed: false,
+            instructionName: 'fulfill_token_from_treasury',
+            poolId,
+            poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
+            stakeToken,
+            receiptToken: pubkeyString(pool.receiptToken),
+            manager: pubkeyString(pool.manager),
+            oracle: pubkeyString(pool.oracle),
+            withdrawer: pubkeyString(pool.withdrawer),
+            lifecycle: pool.lifecycle,
+            programAddress: resolvedProgramKey.toBase58(),
+            idlTarget: resolvedIdlTarget,
+            wallet: wallet.toBase58(),
+            payer: wallet.toBase58(),
+            claimRecordAddress: ix.keys[2].pubkey.toBase58(),
+            claimer: ix.keys[4].pubkey.toBase58(),
+            ...(target.kind === 'nonce' ? { nonce: target.nonce.toString() } : {}),
+            ...(target.kind === 'seed' ? { claimSeed: target.claimSeed.toString() } : {}),
             blockhash,
             lastValidBlockHeight,
             unsignedTransactionBase64,

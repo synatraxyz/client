@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Builds and verifies 2-of-2 hardware-key-signed release certificates
-// (`synatra-release-cert-v1`) covering npm tarball, Python wheel, and Rust crate artifacts.
+// (`synatra-release-cert-v1`) covering source-tree JS/Python/Rust artifacts and
+// packaged npm tarball, Python wheel, and Rust crate checksum maps.
 import { execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -16,6 +17,28 @@ export const SUPPORTED_SIG_ALGS = Object.freeze(
 export const ALLOWED_ARTIFACT_EXTENSIONS = Object.freeze(
   /** @type {const} */ (['.tgz', '.whl', '.crate', '.tar.gz'])
 )
+export const CLIENT_SOURCE_FILES = Object.freeze(
+  /** @type {const} */ ([
+    'package.json',
+    'SynatraClient.js',
+    'admin.js',
+    'api.js',
+    'ws.js',
+    'synatra-idl.json',
+  ])
+)
+export const CLIENT_SOURCE_DIRS = Object.freeze(
+  /** @type {const} */ ([
+    'src',
+    'types',
+    'idl',
+    'openapi',
+    'mcp',
+    'python/synatra_client',
+    'rust/src',
+    'rust/idl',
+  ])
+)
 
 /** @typedef {(typeof SUPPORTED_SIG_ALGS)[number]} SigAlg */
 /** @typedef {{ schema_version: 1; domain_separator: typeof DOMAIN_SEPARATOR; repo: string; version: string; git_commit_sha: string; issued_at: string; artifact_sha256_map: Record<string, string> }} ReleaseCert */
@@ -25,8 +48,10 @@ export const ALLOWED_ARTIFACT_EXTENSIONS = Object.freeze(
 /** @typedef {{ min_signatures: number; signers: TrustedSigner[] }} ReleaseAuthorities */
 
 const EXCLUDED_META_FILES = new Set(['SHA256SUMS.txt', 'release-cert.json', 'release.sig'])
+const FORBIDDEN_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+const SHA256SUMS_LINE_RE = /^([0-9a-f]{64})\s+\*?(.+)$/
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 
 /**
@@ -106,9 +131,10 @@ export function canonicalizeReleaseCert(cert) {
 /**
  * @param {string} dir
  * @param {string} baseDir
+ * @param {{ skipPycache?: boolean }} [options]
  * @returns {string[]}
  */
-function walkRegularFilesNoSymlinks(dir, baseDir) {
+function walkRegularFilesNoSymlinks(dir, baseDir, { skipPycache = false } = {}) {
   /** @type {string[]} */
   const out = []
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -118,8 +144,10 @@ function walkRegularFilesNoSymlinks(dir, baseDir) {
       throw new Error(`Refusing symlink in artifact tree: ${rel}`)
     }
     if (entry.isDirectory()) {
-      out.push(...walkRegularFilesNoSymlinks(full, baseDir))
+      if (skipPycache && entry.name === '__pycache__') continue
+      out.push(...walkRegularFilesNoSymlinks(full, baseDir, { skipPycache }))
     } else if (entry.isFile()) {
+      if (skipPycache && (entry.name.endsWith('.pyc') || entry.name.endsWith('.pyo'))) continue
       out.push(rel)
     } else {
       throw new Error(`Unsupported filesystem entry in artifact tree: ${rel}`)
@@ -143,22 +171,155 @@ function assertRegularDir(targetPath, label) {
 }
 
 /**
- * Collects SHA-256 digests for release artifacts from either a directory or explicit file list.
- * Fails closed on missing inputs, symlinks, duplicate names, disallowed extensions, or missing
- * package types when `requireAllPackages` is true.
- * @param {{ artifactsDir?: string; artifactFiles?: string[]; strictExtensions?: boolean; requireAllPackages?: boolean }} input
+ * @param {string} targetPath
+ * @param {string} label
+ */
+function assertRegularFile(targetPath, label) {
+  if (!fs.existsSync(targetPath)) {
+    throw new Error(`Missing required ${label} file: ${targetPath}`)
+  }
+  const stat = fs.lstatSync(targetPath)
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Expected ${label} to be a regular file (not symlink): ${targetPath}`)
+  }
+}
+
+/**
+ * Deterministically collects SHA-256 digests for all JS, Python, and Rust source artifacts
+ * under a `synatraxyz/client` checkout (`package.json`, `SynatraClient.js`, `admin.js`,
+ * `api.js`, `ws.js`, `synatra-idl.json`, `src/`, `types/`, `idl/`, `openapi/`, `mcp/`,
+ * `python/synatra_client/`, `rust/src/`, `rust/idl/`). Fails closed on missing files/dirs
+ * or symlinks.
+ * @param {string} rootDir
+ * @returns {Record<string, string>}
+ */
+export function collectClientSourceArtifacts(rootDir) {
+  if (typeof rootDir !== 'string' || !rootDir.trim()) {
+    throw new Error('rootDir must be a non-empty directory path.')
+  }
+  const resolvedRoot = path.resolve(rootDir)
+  assertRegularDir(resolvedRoot, 'client root')
+
+  /** @type {Record<string, string>} */
+  const artifacts = {}
+
+  for (const relFile of CLIENT_SOURCE_FILES) {
+    const full = path.join(resolvedRoot, relFile)
+    assertRegularFile(full, relFile)
+    artifacts[relFile] = sha256Hex(fs.readFileSync(full))
+  }
+
+  for (const relDir of CLIENT_SOURCE_DIRS) {
+    const fullDir = path.join(resolvedRoot, relDir)
+    assertRegularDir(fullDir, relDir)
+    const skipPycache = relDir === 'python/synatra_client'
+    const files = walkRegularFilesNoSymlinks(fullDir, fullDir, { skipPycache })
+    if (files.length === 0) {
+      throw new Error(`Required artifact directory contains zero files: ${relDir}`)
+    }
+    for (const rel of files) {
+      if (EXCLUDED_META_FILES.has(rel)) continue
+      artifacts[`${relDir}/${rel}`] = sha256Hex(fs.readFileSync(path.join(fullDir, rel)))
+    }
+  }
+
+  /** @type {Record<string, string>} */
+  const sorted = {}
+  for (const key of Object.keys(artifacts).sort()) {
+    const hash = artifacts[key]
+    if (hash !== undefined) sorted[key] = hash
+  }
+  return sorted
+}
+
+/**
+ * Parses an offline checksum map in either JSON object format (`{ "<artifact>": "<sha256>" }`)
+ * or `SHA256SUMS.txt` format (`<sha256>  <artifact>`). Fails closed on malformed entries,
+ * duplicate keys, invalid SHA-256 digests, or empty maps.
+ * @param {string} raw
+ * @returns {Record<string, string>}
+ */
+export function parseChecksumMap(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('Checksum map input must be a non-empty string.')
+  }
+  const trimmed = raw.trim()
+  /** @type {Record<string, string>} */
+  const map = {}
+
+  if (trimmed.startsWith('{')) {
+    /** @type {unknown} */
+    const parsed = JSON.parse(trimmed)
+    if (!isRecord(parsed)) {
+      throw new Error('JSON checksum map must be a plain object.')
+    }
+    for (const [key, val] of Object.entries(parsed)) {
+      if (!key || FORBIDDEN_MAP_KEYS.has(key)) {
+        throw new Error(`Invalid artifact name in checksum map: ${String(key)}`)
+      }
+      if (typeof val !== 'string' || !SHA256_HEX_RE.test(val)) {
+        throw new Error(`Invalid SHA-256 hex digest in checksum map for ${key}: ${String(val)}`)
+      }
+      map[key] = val
+    }
+  } else {
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line) continue
+      const match = SHA256SUMS_LINE_RE.exec(line)
+      if (!match) {
+        throw new Error(`Malformed SHA256SUMS line: ${line}`)
+      }
+      const digest = match[1]
+      const name = match[2].trim()
+      if (!name || FORBIDDEN_MAP_KEYS.has(name)) {
+        throw new Error(`Invalid artifact filename in SHA256SUMS: ${name}`)
+      }
+      if (Object.hasOwn(map, name)) {
+        throw new Error(`Duplicate artifact filename in SHA256SUMS: ${name}`)
+      }
+      map[name] = digest
+    }
+  }
+
+  const keys = Object.keys(map).sort()
+  if (keys.length === 0) {
+    throw new Error('Checksum map must contain at least one artifact entry.')
+  }
+  /** @type {Record<string, string>} */
+  const sorted = {}
+  for (const key of keys) {
+    sorted[key] = map[key]
+  }
+  return sorted
+}
+
+/**
+ * Collects SHA-256 digests for release artifacts from a package directory, explicit file list,
+ * or repository source root (`rootDir`). Fails closed on missing inputs, symlinks, duplicate
+ * names, disallowed extensions, or missing package types when `requireAllPackages` is true.
+ * @param {{ rootDir?: string; artifactsDir?: string; artifactFiles?: string[]; strictExtensions?: boolean; requireAllPackages?: boolean }} input
  * @returns {Record<string, string>}
  */
 export function collectClientArtifacts({
+  rootDir,
   artifactsDir,
   artifactFiles,
   strictExtensions = false,
   requireAllPackages = false,
 } = {}) {
+  const hasRoot = typeof rootDir === 'string' && rootDir.length > 0
   const hasDir = typeof artifactsDir === 'string' && artifactsDir.length > 0
   const hasFiles = Array.isArray(artifactFiles) && artifactFiles.length > 0
-  if (hasDir === hasFiles) {
-    throw new Error('Specify either artifactsDir or a non-empty artifactFiles list (not both).')
+  const sourceCount = Number(hasRoot) + Number(hasDir) + Number(hasFiles)
+  if (sourceCount !== 1) {
+    throw new Error('Specify either artifactsDir, artifactFiles, or rootDir (exactly one).')
+  }
+  if (hasRoot) {
+    if (requireAllPackages) {
+      throw new Error('requireAllPackages cannot be combined with rootDir source-tree collection.')
+    }
+    return collectClientSourceArtifacts(/** @type {string} */ (rootDir))
   }
 
   /** @type {Record<string, string>} */
@@ -229,10 +390,11 @@ export function collectClientArtifacts({
 /**
  * Builds an unsigned `synatra-release-cert-v1` object for `synatraxyz/client`.
  * Requires explicit `issuedAt` to keep certificate construction deterministic.
- * @param {{ artifactsDir?: string; artifactFiles?: string[]; repo?: string; version: string; gitCommitSha: string; issuedAt: string; requireAllPackages?: boolean }} input
+ * @param {{ rootDir?: string; artifactsDir?: string; artifactFiles?: string[]; repo?: string; version: string; gitCommitSha: string; issuedAt: string; requireAllPackages?: boolean }} input
  * @returns {ReleaseCert}
  */
 export function buildReleaseCert({
+  rootDir,
   artifactsDir,
   artifactFiles,
   repo = REPO,
@@ -254,9 +416,10 @@ export function buildReleaseCert({
     throw new Error('Release certificate requires a valid ISO issued_at timestamp.')
   }
   const artifact_sha256_map = collectClientArtifacts({
+    rootDir,
     artifactsDir,
     artifactFiles,
-    strictExtensions: true,
+    strictExtensions: !rootDir,
     requireAllPackages,
   })
   return {
@@ -587,16 +750,54 @@ export function verifyReleaseCert({
 }
 
 /**
+ * Resolves a deterministic ISO-8601 `issued_at` timestamp from `SOURCE_DATE_EPOCH` or git HEAD.
+ * @param {string} rootDir
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string}
+ */
+function resolveDeterministicIssuedAt(rootDir, env = process.env) {
+  const epochRaw = env.SOURCE_DATE_EPOCH !== undefined ? String(env.SOURCE_DATE_EPOCH).trim() : ''
+  if (epochRaw !== '') {
+    if (!/^\d+$/.test(epochRaw)) {
+      throw new Error('Invalid SOURCE_DATE_EPOCH: expected non-negative integer seconds.')
+    }
+    const sec = Number(epochRaw)
+    if (!Number.isSafeInteger(sec)) {
+      throw new Error('Invalid SOURCE_DATE_EPOCH: value exceeds safe integer range.')
+    }
+    const dt = new Date(sec * 1000)
+    if (!Number.isFinite(dt.getTime())) {
+      throw new Error('Invalid SOURCE_DATE_EPOCH: timestamp out of range.')
+    }
+    return dt.toISOString()
+  }
+  const gitIso = execFileSync('git', ['show', '-s', '--format=%cI', 'HEAD'], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim()
+  const ms = Date.parse(gitIso)
+  if (!Number.isFinite(ms)) {
+    throw new Error(
+      'Unable to determine deterministic issued_at timestamp: pass --issued-at or set SOURCE_DATE_EPOCH.'
+    )
+  }
+  return new Date(ms).toISOString()
+}
+
+/**
  * @param {readonly string[]} argv
  */
 export function parseCliArgs(argv) {
   const cmd = argv[0]
-  /** @type {{ cmd: string | undefined; root: string; artifactsDir: string | null; artifactFiles: string[]; version: string | null; commit: string | null; issuedAt: string | null; out: string | null; cert: string | null; sig: string | null; authorities: string | null; checkArtifacts: boolean; requireAllPackages: boolean }} */
+  /** @type {{ cmd: string | undefined; root: string; sourceRoot: string | null; artifactsDir: string | null; artifactFiles: string[]; checksums: string | null; version: string | null; commit: string | null; issuedAt: string | null; out: string | null; cert: string | null; sig: string | null; authorities: string | null; checkArtifacts: boolean; requireAllPackages: boolean }} */
   const opts = {
     cmd,
     root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+    sourceRoot: null,
     artifactsDir: null,
     artifactFiles: [],
+    checksums: null,
     version: null,
     commit: null,
     issuedAt: null,
@@ -610,31 +811,38 @@ export function parseCliArgs(argv) {
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i]
     const next = argv[i + 1]
-    if (arg === '--artifacts-dir' && next) {
+    const hasValue = typeof next === 'string' && next.length > 0 && !next.startsWith('--')
+    if (arg === '--root' && hasValue) {
+      opts.sourceRoot = path.resolve(next)
+      i++
+    } else if (arg === '--artifacts-dir' && hasValue) {
       opts.artifactsDir = path.resolve(next)
       i++
-    } else if (arg === '--artifact' && next) {
+    } else if (arg === '--artifact' && hasValue) {
       opts.artifactFiles.push(path.resolve(next))
       i++
-    } else if (arg === '--version' && next) {
+    } else if (arg === '--checksums' && hasValue) {
+      opts.checksums = path.resolve(next)
+      i++
+    } else if (arg === '--version' && hasValue) {
       opts.version = next
       i++
-    } else if (arg === '--commit' && next) {
+    } else if (arg === '--commit' && hasValue) {
       opts.commit = next
       i++
-    } else if (arg === '--issued-at' && next) {
+    } else if (arg === '--issued-at' && hasValue) {
       opts.issuedAt = next
       i++
-    } else if (arg === '--out' && next) {
+    } else if (arg === '--out' && hasValue) {
       opts.out = path.resolve(next)
       i++
-    } else if (arg === '--cert' && next) {
+    } else if (arg === '--cert' && hasValue) {
       opts.cert = path.resolve(next)
       i++
-    } else if (arg === '--sig' && next) {
+    } else if (arg === '--sig' && hasValue) {
       opts.sig = path.resolve(next)
       i++
-    } else if (arg === '--authorities' && next) {
+    } else if (arg === '--authorities' && hasValue) {
       opts.authorities = path.resolve(next)
       i++
     } else if (arg === '--no-artifact-check') {
@@ -651,16 +859,22 @@ export function parseCliArgs(argv) {
 function main() {
   const opts = parseCliArgs(process.argv.slice(2))
   if (opts.cmd === 'build') {
-    if (!opts.out || !opts.version || (!opts.artifactsDir && opts.artifactFiles.length === 0)) {
+    const sourceInputs =
+      Number(opts.sourceRoot !== null) +
+      Number(opts.artifactsDir !== null) +
+      Number(opts.artifactFiles.length > 0)
+    if (!opts.out || !opts.version || sourceInputs !== 1) {
       throw new Error(
-        'Usage: release-cert.mjs build --version <v> --out <path> (--artifacts-dir <dir> | --artifact <file>...) [--commit <sha>] [--issued-at <iso>] [--require-all-packages]'
+        'Usage: release-cert.mjs build --version <v> --out <path> (--root <dir> | --artifacts-dir <dir> | --artifact <file>...) [--commit <sha>] [--issued-at <iso>] [--require-all-packages]'
       )
     }
+    const gitCwd = opts.sourceRoot ?? opts.root
     const gitCommit =
       opts.commit ??
-      execFileSync('git', ['rev-parse', 'HEAD'], { cwd: opts.root, encoding: 'utf8' }).trim()
-    const issuedAt = opts.issuedAt ?? new Date().toISOString()
+      execFileSync('git', ['rev-parse', 'HEAD'], { cwd: gitCwd, encoding: 'utf8' }).trim()
+    const issuedAt = opts.issuedAt ?? resolveDeterministicIssuedAt(gitCwd)
     const cert = buildReleaseCert({
+      rootDir: opts.sourceRoot ?? undefined,
       artifactsDir: opts.artifactsDir ?? undefined,
       artifactFiles: opts.artifactFiles.length > 0 ? opts.artifactFiles : undefined,
       version: opts.version,
@@ -678,7 +892,7 @@ function main() {
   if (opts.cmd === 'verify') {
     if (!opts.cert || !opts.sig || !opts.authorities) {
       throw new Error(
-        'Usage: release-cert.mjs verify --cert <path> --sig <path> --authorities <path> [--artifacts-dir <dir> | --artifact <file>...] [--commit <sha>] [--no-artifact-check]'
+        'Usage: release-cert.mjs verify --cert <path> --sig <path> --authorities <path> [--root <dir> | --artifacts-dir <dir> | --artifact <file>... | --checksums <path> | --no-artifact-check] [--commit <sha>]'
       )
     }
     /** @type {unknown} */
@@ -687,12 +901,36 @@ function main() {
     const sig = JSON.parse(fs.readFileSync(opts.sig, 'utf8'))
     /** @type {unknown} */
     const authorities = JSON.parse(fs.readFileSync(opts.authorities, 'utf8'))
-    const actualArtifacts = opts.checkArtifacts
-      ? collectClientArtifacts({
+
+    const verifySources =
+      Number(opts.sourceRoot !== null) +
+      Number(opts.artifactsDir !== null) +
+      Number(opts.artifactFiles.length > 0) +
+      Number(opts.checksums !== null)
+    if (!opts.checkArtifacts && verifySources > 0) {
+      throw new Error(
+        '--no-artifact-check cannot be combined with --root, --artifacts-dir, --artifact, or --checksums.'
+      )
+    }
+    if (opts.checkArtifacts && verifySources !== 1) {
+      throw new Error(
+        'Specify exactly one artifact verification source (--root, --artifacts-dir, --artifact, or --checksums), or pass --no-artifact-check.'
+      )
+    }
+
+    let actualArtifacts
+    if (opts.checkArtifacts) {
+      if (opts.checksums !== null) {
+        assertRegularFile(opts.checksums, 'checksums')
+        actualArtifacts = parseChecksumMap(fs.readFileSync(opts.checksums, 'utf8'))
+      } else {
+        actualArtifacts = collectClientArtifacts({
+          rootDir: opts.sourceRoot ?? undefined,
           artifactsDir: opts.artifactsDir ?? undefined,
           artifactFiles: opts.artifactFiles.length > 0 ? opts.artifactFiles : undefined,
         })
-      : undefined
+      }
+    }
     const res = verifyReleaseCert({
       cert,
       sig,

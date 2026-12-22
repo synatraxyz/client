@@ -3,7 +3,9 @@
  * Thin zero-key MCP stdio server for `synatra-client`.
  *
  * Read-only by default. Pass `--enable-build` (or `SYNATRA_MCP_ENABLE_BUILD=1`) to expose
- * unsigned transaction build + simulate tools. Never holds keys, never signs, never broadcasts.
+ * unsigned public transaction build + simulate tools (add `--idl-target latest` or
+ * `SYNATRA_IDL_TARGET=latest` to also expose latest-IDL public builders). Never holds keys,
+ * never signs, never broadcasts, and never exposes admin instructions.
  */
 import { realpathSync } from 'node:fs'
 import path from 'node:path'

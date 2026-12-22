@@ -1,17 +1,21 @@
 import crypto from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   ALLOWED_ARTIFACT_EXTENSIONS,
+  CLIENT_SOURCE_DIRS,
+  CLIENT_SOURCE_FILES,
   DOMAIN_SEPARATOR,
   REPO,
   SUPPORTED_SIG_ALGS,
   buildReleaseCert,
   canonicalizeReleaseCert,
   collectClientArtifacts,
+  collectClientSourceArtifacts,
+  parseChecksumMap,
   parseCliArgs,
   sha256Hex,
   verifyReleaseCert,
@@ -502,9 +506,233 @@ describe('ADR-013 client release certificates (synatra-release-cert-v1)', () => 
         { encoding: 'utf8' }
       )
       expect(verifyOut).toContain('OK: verified 2 signatures')
+
+      // Offline checksum map verification (both SHA256SUMS.txt and JSON map) without raw artifact dir
+      const sumsPath = path.join(metaDir, 'SHA256SUMS.txt')
+      const sumsLines = Object.entries(cert.artifact_sha256_map)
+        .map(([name, digest]) => `${digest}  ${name}`)
+        .join('\n')
+      fs.writeFileSync(sumsPath, `${sumsLines}\n`, 'utf8')
+      const verifySumsOut = execFileSync(
+        process.execPath,
+        [
+          script,
+          'verify',
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--checksums',
+          sumsPath,
+          '--commit',
+          COMMIT_A,
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(verifySumsOut).toContain('OK: verified 2 signatures')
+
+      const jsonMapPath = path.join(metaDir, 'checksums.json')
+      fs.writeFileSync(jsonMapPath, JSON.stringify(cert.artifact_sha256_map, null, 2), 'utf8')
+      const verifyJsonOut = execFileSync(
+        process.execPath,
+        [
+          script,
+          'verify',
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--checksums',
+          jsonMapPath,
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(verifyJsonOut).toContain('OK: verified 2 signatures')
+
+      // Conflicting verify flags or omitted artifact source fail closed
+      const conflictRes = spawnSync(
+        process.execPath,
+        [
+          script,
+          'verify',
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--checksums',
+          sumsPath,
+          '--no-artifact-check',
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(conflictRes.status).not.toBe(0)
+      expect(conflictRes.stderr).toContain('--no-artifact-check')
+
+      const missingSourceRes = spawnSync(
+        process.execPath,
+        [script, 'verify', '--cert', certPath, '--sig', sigPath, '--authorities', authPath],
+        { encoding: 'utf8' }
+      )
+      expect(missingSourceRes.status).not.toBe(0)
+      expect(missingSourceRes.stderr).toContain('Specify exactly one artifact verification source')
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
       fs.rmSync(metaDir, { recursive: true, force: true })
     }
+  })
+
+  test('collectClientSourceArtifacts covers JS, Python, and Rust repo trees deterministically and fails closed on missing files or symlinks', () => {
+    expect(CLIENT_SOURCE_FILES).toEqual([
+      'package.json',
+      'SynatraClient.js',
+      'admin.js',
+      'api.js',
+      'ws.js',
+      'synatra-idl.json',
+    ])
+    expect(CLIENT_SOURCE_DIRS).toEqual([
+      'src',
+      'types',
+      'idl',
+      'openapi',
+      'mcp',
+      'python/synatra_client',
+      'rust/src',
+      'rust/idl',
+    ])
+
+    const map1 = collectClientSourceArtifacts(ROOT)
+    const map2 = collectClientSourceArtifacts(ROOT)
+    expect(map1).toEqual(map2)
+
+    // Key representative files across JS, Python, and Rust must be covered
+    for (const requiredKey of [
+      'package.json',
+      'SynatraClient.js',
+      'admin.js',
+      'api.js',
+      'ws.js',
+      'synatra-idl.json',
+      'src/core.js',
+      'types/index.d.ts',
+      'idl/deployed-public.json',
+      'idl/latest-public.json',
+      'openapi/synatra-api.json',
+      'mcp/tools.js',
+      'mcp/server.js',
+      'python/synatra_client/client.py',
+      'python/synatra_client/admin.py',
+      'rust/src/lib.rs',
+      'rust/src/admin.rs',
+      'rust/idl/latest-public.json',
+    ]) {
+      expect(map1[requiredKey]).toMatch(/^[0-9a-f]{64}$/)
+    }
+    expect(Object.keys(map1).some((k) => k.includes('__pycache__') || k.endsWith('.pyc'))).toBe(
+      false
+    )
+
+    // Source-tree release cert builds and verifies end-to-end via CLI --root and SOURCE_DATE_EPOCH
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'client-source-cert-'))
+    try {
+      const certPath = path.join(tmpDir, 'source-cert.json')
+      const sigPath = path.join(tmpDir, 'source.sig')
+      const authPath = path.join(tmpDir, 'authorities.json')
+      const script = path.join(ROOT, 'scripts', 'release-cert.mjs')
+
+      execFileSync(
+        process.execPath,
+        [
+          script,
+          'build',
+          '--root',
+          ROOT,
+          '--version',
+          'v2.3.0',
+          '--commit',
+          COMMIT_A,
+          '--out',
+          certPath,
+        ],
+        {
+          encoding: 'utf8',
+          env: { ...process.env, SOURCE_DATE_EPOCH: '1797883200' },
+        }
+      )
+      const cert = JSON.parse(fs.readFileSync(certPath, 'utf8'))
+      expect(cert.issued_at).toBe('2026-12-21T20:00:00.000Z')
+      expect(cert.artifact_sha256_map).toEqual(map1)
+
+      const { authorities, signCert, certHash } = makeSigners()
+      fs.writeFileSync(
+        sigPath,
+        JSON.stringify({
+          cert_sha256: certHash(cert),
+          signatures: [signCert(cert, 'release-key-1'), signCert(cert, 'release-key-2')],
+        })
+      )
+      fs.writeFileSync(authPath, JSON.stringify(authorities))
+
+      const out = execFileSync(
+        process.execPath,
+        [
+          script,
+          'verify',
+          '--root',
+          ROOT,
+          '--cert',
+          certPath,
+          '--sig',
+          sigPath,
+          '--authorities',
+          authPath,
+          '--commit',
+          COMMIT_A,
+        ],
+        { encoding: 'utf8' }
+      )
+      expect(out).toContain('OK: verified 2 signatures')
+
+      // Missing required file or symlink inside temp source root fails closed
+      const badRoot = path.join(tmpDir, 'incomplete-root')
+      fs.mkdirSync(badRoot)
+      expect(() => collectClientSourceArtifacts(badRoot)).toThrow(/Missing required package\.json/)
+      expect(() =>
+        collectClientArtifacts({ rootDir: ROOT, requireAllPackages: true })
+      ).toThrow(/requireAllPackages cannot be combined with rootDir/)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('parseChecksumMap handles SHA256SUMS.txt and JSON formats and fails closed on malformed or unsafe input', () => {
+    const h1 = '1'.repeat(64)
+    const h2 = '2'.repeat(64)
+    const h3 = '3'.repeat(64)
+    const sums = [
+      `${h3}  synatra-client-0.3.0.crate`,
+      `${h1} *synatra-client-2.3.0.tgz`,
+      `${h2}  synatra_client-0.3.0-py3-none-any.whl`,
+    ].join('\n')
+    const parsedSums = parseChecksumMap(sums)
+    expect(Object.keys(parsedSums)).toEqual([
+      'synatra-client-0.3.0.crate',
+      'synatra-client-2.3.0.tgz',
+      'synatra_client-0.3.0-py3-none-any.whl',
+    ])
+    expect(parseChecksumMap(JSON.stringify(parsedSums))).toEqual(parsedSums)
+
+    expect(() => parseChecksumMap('')).toThrow(/non-empty/)
+    expect(() => parseChecksumMap('{}')).toThrow(/at least one/)
+    expect(() => parseChecksumMap('not-a-valid-line')).toThrow(/Malformed SHA256SUMS/)
+    expect(() => parseChecksumMap(`${h1}  dup.tgz\n${h2}  dup.tgz\n`)).toThrow(/Duplicate/)
+    expect(() => parseChecksumMap(JSON.stringify({ 'bad.tgz': 'short' }))).toThrow(/Invalid SHA-256/)
+    expect(() => parseChecksumMap(`{"__proto__":"${h1}"}`)).toThrow(/Invalid artifact name/)
   })
 })

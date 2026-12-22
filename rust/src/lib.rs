@@ -542,14 +542,25 @@ fn write_u64_decimal(mut n: u64, buf: &mut [u8; 20]) -> &[u8] {
     loop {
         idx -= 1;
         if let Some(slot) = buf.get_mut(idx) {
-            *slot = b'0' + u8::try_from(n % 10).unwrap_or(0);
+            *slot = match n % 10 {
+                0 => b'0',
+                1 => b'1',
+                2 => b'2',
+                3 => b'3',
+                4 => b'4',
+                5 => b'5',
+                6 => b'6',
+                7 => b'7',
+                8 => b'8',
+                _ => b'9',
+            };
         }
         n /= 10;
         if n == 0 {
             break;
         }
     }
-    buf.get(idx..).unwrap_or(&[])
+    buf.split_at(idx).1
 }
 
 /// Derive the `global` PDA for a given `program`.
@@ -576,7 +587,7 @@ pub fn pool_address_for(program: &Pubkey, pool_id: u64) -> Pubkey {
         dst.copy_from_slice(digits);
     }
     let total_len = 5 + digits.len();
-    must_find_pda(&[seed.get(..total_len).unwrap_or(&[])], program)
+    must_find_pda(&[seed.split_at(total_len).0], program)
 }
 
 /// Derive the `pool-{pool_id}` PDA for [`program_id()`].
@@ -604,10 +615,7 @@ pub fn claim_address_for(program: &Pubkey, pool_id: u64, nonce: u64) -> Pubkey {
     let mut nonce_buf = [0u8; 20];
     let nonce_digits = write_u64_decimal(nonce, &mut nonce_buf);
 
-    must_find_pda(
-        &[prefix_buf.get(..prefix_len).unwrap_or(&[]), nonce_digits],
-        program,
-    )
+    must_find_pda(&[prefix_buf.split_at(prefix_len).0, nonce_digits], program)
 }
 
 /// The claim record an unstake creates; `nonce` is the pool's nonce before the unstake.
@@ -758,7 +766,10 @@ pub fn stake_sol_with_config(
         return Err(Error::ZeroAmount);
     }
     reject_default_pubkey(receipt_mint, "receipt_mint")?;
-    let fee_payer = payer.copied().unwrap_or(*user);
+    let fee_payer = match payer {
+        Some(p) => *p,
+        None => *user,
+    };
     let accounts = vec![
         meta(*user, true, true),
         meta(fee_payer, true, true),
@@ -826,7 +837,10 @@ pub fn stake_token_with_config(
     if stake_mint == receipt_mint {
         return Err(Error::InvalidStakeToken);
     }
-    let fee_payer = payer.copied().unwrap_or(*user);
+    let fee_payer = match payer {
+        Some(p) => *p,
+        None => *user,
+    };
     let pool = pool_address_for(&config.program_id, pool_id);
     let accounts = vec![
         meta(*user, true, false),
@@ -895,7 +909,10 @@ pub fn unstake_with_config(
         return Err(Error::ZeroAmount);
     }
     reject_default_pubkey(receipt_mint, "receipt_mint")?;
-    let fee_payer = payer.copied().unwrap_or(*user);
+    let fee_payer = match payer {
+        Some(p) => *p,
+        None => *user,
+    };
     let pool = pool_address_for(&config.program_id, pool_id);
     let user_receipt_ata = associated_token_address(user, receipt_mint);
     let claim_record = claim_address_for(&config.program_id, pool_id, nonce);
@@ -1478,8 +1495,10 @@ pub fn decode_account_for(
                 .find(|a| a.get("name").and_then(Value::as_str) == Some(name))
         })
         .ok_or_else(|| Error::UnknownAccount(name.to_owned()))?;
-    let discriminator =
-        parse_discriminator(acc_entry.get("discriminator").unwrap_or(&Value::Null), name)?;
+    let disc_val = acc_entry
+        .get("discriminator")
+        .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing discriminator")))?;
+    let discriminator = parse_discriminator(disc_val, name)?;
     let fields = idl
         .get("types")
         .and_then(Value::as_array)
@@ -1491,7 +1510,7 @@ pub fn decode_account_for(
         .and_then(|t| t.get("fields"))
         .and_then(Value::as_array)
         .ok_or_else(|| Error::UnknownAccount(name.to_owned()))?;
-    let Some(disc) = data.get(..8) else {
+    let Some((disc, rest)) = data.split_at_checked(8) else {
         return Err(Error::WrongDiscriminator(name.to_owned()));
     };
     if disc != discriminator {
@@ -1503,7 +1522,6 @@ pub fn decode_account_for(
     {
         return Err(Error::TooShort("Pool".to_owned()));
     }
-    let rest = data.get(8..).unwrap_or(&[]);
     let mut cursor = Cursor::new(rest);
     let mut out = BTreeMap::new();
     for field in fields {
@@ -1605,13 +1623,13 @@ impl Global {
     ///
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
-        let Some(disc) = data.get(..8) else {
+        let Some((disc, rest)) = data.split_at_checked(8) else {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         };
         if disc != GLOBAL_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         }
-        let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let mut cursor = Cursor::new(rest);
         let admin = cursor.read_pubkey("Global")?;
         let count = cursor.read_u64("Global")?;
         Ok(Self {
@@ -1646,13 +1664,13 @@ impl Pool {
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or
     /// [`Error::InvalidPoolLifecycle`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
-        let Some(disc) = data.get(..8) else {
+        let Some((disc, rest)) = data.split_at_checked(8) else {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         };
         if disc != POOL_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         }
-        let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let mut cursor = Cursor::new(rest);
         let id = cursor.read_u64("Pool")?;
         let manager = cursor.read_pubkey("Pool")?;
         let oracle = cursor.read_pubkey("Pool")?;
@@ -1707,13 +1725,13 @@ impl ClaimRecord {
     ///
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
-        let Some(disc) = data.get(..8) else {
+        let Some((disc, rest)) = data.split_at_checked(8) else {
             return Err(Error::WrongDiscriminator("ClaimRecord".to_owned()));
         };
         if disc != CLAIM_RECORD_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("ClaimRecord".to_owned()));
         }
-        let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let mut cursor = Cursor::new(rest);
         Ok(Self {
             pool_id: cursor.read_u64("ClaimRecord")?,
             claimer: cursor.read_pubkey("ClaimRecord")?,
