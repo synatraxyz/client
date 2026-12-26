@@ -374,18 +374,57 @@
       }
     },
     {
-      "id": "update_admin_default_new_admin",
-      "instruction": "update_admin",
+      "id": "create_pool_wrapped_sol_stake_token",
+      "instruction": "create_pool",
+      "params": {
+        "pool_id": "0",
+        "manager": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "oracle": null,
+        "withdrawer": null,
+        "stake_token": "So11111111111111111111111111111111111111112",
+        "receipt_token": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+        "stake_rate": "100000",
+        "unstake_rate": "100000",
+        "receipt_max_supply": "1000000",
+        "nonce": "0"
+      }
+    },
+    {
+      "id": "set_unwind_authority_default_pubkey",
+      "instruction": "set_unwind_authority",
+      "params": {
+        "unwind_authority": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "propose_admin_default_new_admin",
+      "instruction": "propose_admin",
       "params": {
         "new_admin": "11111111111111111111111111111111"
       }
     },
     {
-      "id": "update_manager_default_new_manager",
-      "instruction": "update_manager",
+      "id": "set_manager_default_new_manager",
+      "instruction": "set_manager",
       "params": {
         "pool_id": "0",
         "new_manager": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "set_oracle_default_new_oracle",
+      "instruction": "set_oracle",
+      "params": {
+        "pool_id": "0",
+        "new_oracle": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "id": "set_withdrawer_default_new_withdrawer",
+      "instruction": "set_withdrawer",
+      "params": {
+        "pool_id": "0",
+        "new_withdrawer": "11111111111111111111111111111111"
       }
     }
   ],

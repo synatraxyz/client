@@ -100,6 +100,7 @@ def _as_pubkey(value: Union[Pubkey, str, bytes, bytearray, memoryview]) -> Pubke
 DEFAULT_PROGRAM_ID = Pubkey('synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur')
 PROGRAM_ID = DEFAULT_PROGRAM_ID
 NATIVE_SOL_MINT = Pubkey('So11111111111111111111111111111111111111111')
+WRAPPED_SOL_MINT = Pubkey('So11111111111111111111111111111111111111112')
 _ZERO_PUBKEY = Pubkey(b'\x00' * 32)
 
 _FIXED = {
@@ -306,7 +307,7 @@ def _get_idl(target: str, surface: str) -> dict:
 
 def _build_instruction(
     name: str,
-    accounts: Dict[str, Pubkey],
+    accounts: Dict[str, Optional[Pubkey]],
     args: Dict[str, Any],
     *,
     remaining_accounts: Optional[Sequence[AccountMeta]] = None,
@@ -317,18 +318,25 @@ def _build_instruction(
     idl = _get_idl(idl_target, surface)
     ix = next((item for item in idl['instructions'] if item['name'] == name), None)
     if ix is None:
-        raise ValueError(
-            f'Instruction "{name}" is not available on IDL target "{idl_target}" (surface "{surface}"). '
+        hint = (
             'Pass idl_target="latest" to target undeployed main instructions.'
+            if idl_target == 'deployed'
+            else 'Pass idl_target="deployed" to target deployed mainnet instructions.'
         )
-    metas = [
-        AccountMeta(
-            Pubkey(a['address']) if 'address' in a else _as_pubkey(accounts[a['name']]),
-            bool(a.get('signer')),
-            bool(a.get('writable')),
+        raise ValueError(
+            f'Instruction "{name}" is not available on IDL target "{idl_target}" (surface "{surface}"). {hint}'
         )
-        for a in ix['accounts']
-    ]
+    program_key = _as_pubkey(program_id)
+    metas: List[AccountMeta] = []
+    for a in ix['accounts']:
+        if 'address' in a:
+            metas.append(AccountMeta(Pubkey(a['address']), bool(a.get('signer')), bool(a.get('writable'))))
+        elif a.get('optional') and accounts.get(a['name']) is None:
+            metas.append(AccountMeta(program_key, False, False))
+        else:
+            metas.append(
+                AccountMeta(_as_pubkey(accounts[a['name']]), bool(a.get('signer')), bool(a.get('writable')))
+            )
     if remaining_accounts:
         metas.extend(remaining_accounts)
     data = bytearray(ix['discriminator'])
@@ -337,7 +345,7 @@ def _build_instruction(
         if arg_name not in args:
             raise ValueError(f'missing argument {arg_name!r} for instruction {name!r}')
         data.extend(_encode_arg(arg['type'], args[arg_name]))
-    return Instruction(_as_pubkey(program_id), metas, bytes(data))
+    return Instruction(program_key, metas, bytes(data))
 
 
 def stake_sol_instruction(
@@ -359,6 +367,7 @@ def stake_sol_instruction(
         {
             'signer': signer,
             'payer': fee_payer,
+            'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
             'receipt_token': receipt,
             'user_receipt_ata': get_associated_token_address(signer, receipt),
@@ -398,6 +407,7 @@ def stake_token_instruction(
         {
             'signer': signer,
             'payer': fee_payer,
+            'global': global_address(program_id),
             'pool': pool,
             'stake_token': stake_token,
             'receipt_token': receipt,
@@ -420,22 +430,40 @@ def unstake_instruction(
     receipt_amount: int,
     *,
     payer: Optional[Pubkey] = None,
+    stake_mint: Optional[Pubkey] = None,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Burn `receipt_amount` receipt tokens and open a claim; `nonce` is the pool's nonce now."""
+    """Burn `receipt_amount` receipt tokens and open a claim; `nonce` is the pool's nonce now.
+
+    Pass `stake_mint` on SPL pools to populate `pool_stake_ata` and `user_stake_ata` for instant
+    treasury payout during protocol unwind.
+    """
     signer = _as_pubkey(user)
     fee_payer = _as_pubkey(payer) if payer is not None else signer
     receipt = _reject_default(_as_pubkey(receipt_mint), 'receipt_mint')
+    pool = pool_address(pool_id, program_id)
+    pool_stake_ata: Optional[Pubkey] = None
+    user_stake_ata: Optional[Pubkey] = None
+    if stake_mint is not None:
+        stake_key = _reject_default(_as_pubkey(stake_mint), 'stake_mint')
+        if stake_key == receipt:
+            raise ValueError('stake_mint cannot equal receipt_mint')
+        if stake_key != NATIVE_SOL_MINT:
+            pool_stake_ata = get_associated_token_address(pool, stake_key)
+            user_stake_ata = get_associated_token_address(signer, stake_key)
     return _build_instruction(
         'unstake',
         {
             'signer': signer,
             'payer': fee_payer,
-            'pool': pool_address(pool_id, program_id),
+            'global': global_address(program_id),
+            'pool': pool,
             'receipt_token': receipt,
             'user_receipt_ata': get_associated_token_address(signer, receipt),
             'claim_record': claim_address(pool_id, nonce, program_id),
+            'pool_stake_ata': pool_stake_ata,
+            'user_stake_ata': user_stake_ata,
         },
         {'receipt_amount': _amount(receipt_amount)},
         idl_target=idl_target,
@@ -476,7 +504,86 @@ def stake_instruction(
     )
 
 
-_SIZES = {'u64': 8, 'pubkey': 32, 'bool': 1}
+_SIZES = {'u64': 8, 'u16': 2, 'pubkey': 32, 'bool': 1}
+
+
+def _decode_idl_value(
+    idl: dict,
+    kind: Any,
+    raw: bytes,
+    offset: int,
+    account_name: str,
+    field_label: str,
+) -> Tuple[Any, int]:
+    if isinstance(kind, str):
+        size = _SIZES.get(kind)
+        if size is None:
+            raise ValueError(f'unsupported IDL type {kind!r}')
+        if offset + size > len(raw):
+            raise ValueError(f'{account_name} account data is too short')
+        chunk = raw[offset : offset + size]
+        if kind == 'u64':
+            return struct.unpack('<Q', chunk)[0], offset + size
+        if kind == 'u16':
+            return struct.unpack('<H', chunk)[0], offset + size
+        if kind == 'pubkey':
+            return Pubkey(chunk), offset + size
+        val = chunk[0]
+        if val not in (0, 1):
+            raise ValueError(f'invalid Borsh bool byte 0x{val:02x} for {account_name}.{field_label}')
+        return val == 1, offset + size
+
+    if isinstance(kind, dict):
+        if 'array' in kind and isinstance(kind['array'], list) and len(kind['array']) == 2:
+            elem_kind, count = kind['array']
+            if not isinstance(count, int) or count < 0:
+                raise ValueError(f'unsupported IDL type {kind!r}')
+            items = []
+            for idx in range(count):
+                item, offset = _decode_idl_value(
+                    idl, elem_kind, raw, offset, account_name, f'{field_label}[{idx}]'
+                )
+                items.append(item)
+            return items, offset
+
+        if 'defined' in kind:
+            defined = kind['defined']
+            type_name = defined.get('name') if isinstance(defined, dict) else defined
+            if not isinstance(type_name, str):
+                raise ValueError(f'unsupported IDL type {kind!r}')
+            ref_def = next((t for t in idl.get('types', ()) if t.get('name') == type_name), None)
+            if ref_def is None:
+                raise ValueError(f'unknown defined IDL type {type_name!r}')
+            ref_body = ref_def.get('type', {})
+            ref_kind = ref_body.get('kind')
+            if ref_kind == 'struct':
+                struct_out = {}
+                for sub in ref_body.get('fields', ()):
+                    sub_name = sub['name']
+                    struct_out[sub_name], offset = _decode_idl_value(
+                        idl,
+                        sub['type'],
+                        raw,
+                        offset,
+                        account_name,
+                        f'{field_label}.{sub_name}',
+                    )
+                return struct_out, offset
+            if ref_kind == 'enum':
+                variants = ref_body.get('variants', ())
+                if offset + 1 > len(raw):
+                    raise ValueError(f'{account_name} account data is too short')
+                tag = raw[offset]
+                if tag >= len(variants):
+                    raise ValueError(
+                        f'invalid enum variant byte 0x{tag:02x} for {account_name}.{field_label}'
+                    )
+                variant = variants[tag]
+                if 'fields' in variant:
+                    raise ValueError(f'unsupported IDL type {kind!r}')
+                return variant['name'], offset + 1
+
+    raise ValueError(f'unsupported IDL type {kind!r}')
 
 
 def decode_account(
@@ -492,6 +599,7 @@ def decode_account(
     raw = bytes(data)
 
     surfaces = (surface,) if surface is not None else ('public', 'admin')
+    matched_idl = None
     account_def = None
     type_def = None
     for s in surfaces:
@@ -499,9 +607,9 @@ def decode_account(
         acc = next((a for a in idl['accounts'] if a['name'] == name), None)
         typ = next((t for t in idl['types'] if t['name'] == name), None)
         if acc is not None and typ is not None:
-            account_def, type_def = acc, typ
+            matched_idl, account_def, type_def = idl, acc, typ
             break
-    if account_def is None or type_def is None:
+    if matched_idl is None or account_def is None or type_def is None:
         raise ValueError(f'unknown account type {name!r}')
 
     discriminator = bytes(account_def['discriminator'])
@@ -509,24 +617,18 @@ def decode_account(
         raise ValueError(f'not a {name} account')
     out, offset = {}, 8
     for field in type_def['type']['fields']:
-        if name == 'Pool' and field['name'] == 'withdrawer' and len(raw) == 176:
-            out['withdrawer'] = Pubkey(b'\x00' * 32)
-            continue
-        kind = field['type']
-        size = _SIZES.get(kind) if isinstance(kind, str) else None
-        if size is None:
-            raise ValueError(f'unsupported IDL type {kind!r}')
-        if offset + size > len(raw):
-            raise ValueError(f'{name} account data is too short')
-        chunk = raw[offset : offset + size]
-        if kind == 'u64':
-            out[field['name']] = struct.unpack('<Q', chunk)[0]
-        elif kind == 'pubkey':
-            out[field['name']] = Pubkey(chunk)
-        else:
-            val = chunk[0]
-            if val not in (0, 1):
-                raise ValueError(f'invalid Borsh bool byte 0x{val:02x} for {name}.{field["name"]}')
-            out[field['name']] = val == 1
-        offset += size
+        fname = field['name']
+        if name == 'Pool' and len(raw) == 176:
+            if fname == 'withdrawer':
+                out['withdrawer'] = Pubkey(b'\x00' * 32)
+                continue
+            if fname in ('stake_window', 'unstake_window'):
+                out[fname] = {'head_hour': 0, 'buckets': [0] * 25}
+                continue
+            if fname == 'frozen':
+                out['frozen'] = False
+                continue
+        out[fname], offset = _decode_idl_value(
+            matched_idl, field['type'], raw, offset, name, fname
+        )
     return out

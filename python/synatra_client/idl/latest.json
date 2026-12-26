@@ -1,11 +1,53 @@
 {
   "metadata": {
-    "name": "synthetic_staking_2",
-    "version": "2.0.0",
+    "name": "synatra_staking",
+    "version": "3.0.0",
     "spec": "0.1.0",
-    "description": "Synthetic Staking V2 Protocol by Synatra"
+    "description": "Synatra Staking V3 Protocol"
   },
   "instructions": [
+    {
+      "name": "accept_admin",
+      "docs": [
+        "Step 2 of 2-step global admin handoff: only `global.pending_admin` may accept."
+      ],
+      "discriminator": [
+        112,
+        42,
+        45,
+        90,
+        116,
+        181,
+        13,
+        170
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
     {
       "name": "create_pool",
       "discriminator": [
@@ -48,6 +90,13 @@
           "writable": true
         },
         {
+          "name": "stake_token",
+          "docs": [
+            "`None` creates a native SOL pool (`SOL_MINT_ADDRESS`); `Some(mint)` creates a classic SPL pool."
+          ],
+          "optional": true
+        },
+        {
           "name": "receipt_token",
           "writable": true
         },
@@ -66,10 +115,6 @@
           "type": "pubkey"
         },
         {
-          "name": "stake_token",
-          "type": "pubkey"
-        },
-        {
           "name": "stake_rate",
           "type": "u64"
         },
@@ -79,10 +124,6 @@
         },
         {
           "name": "receipt_max_supply",
-          "type": "u64"
-        },
-        {
-          "name": "nonce",
           "type": "u64"
         },
         {
@@ -98,6 +139,53 @@
           }
         }
       ]
+    },
+    {
+      "name": "freeze",
+      "docs": [
+        "Freeze a single pool (`pool = Some`, `manager | admin`) or the entire protocol (`pool = None`, `admin` only)."
+      ],
+      "discriminator": [
+        255,
+        91,
+        207,
+        84,
+        251,
+        194,
+        254,
+        63
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "optional": true
+        }
+      ],
+      "args": []
     },
     {
       "name": "fulfill_sol",
@@ -118,7 +206,26 @@
           "signer": true
         },
         {
-          "name": "pool"
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true
         },
         {
           "name": "claim_record",
@@ -133,7 +240,12 @@
           "address": "11111111111111111111111111111111"
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "from_treasury",
+          "type": "bool"
+        }
+      ]
     },
     {
       "name": "fulfill_token",
@@ -154,6 +266,24 @@
           "signer": true
         },
         {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "pool"
         },
         {
@@ -167,94 +297,11 @@
           "name": "claimer"
         },
         {
-          "name": "fulfiller_stake_ata",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "signer"
-              },
-              {
-                "kind": "const",
-                "value": [
-                  6,
-                  221,
-                  246,
-                  225,
-                  215,
-                  101,
-                  161,
-                  147,
-                  217,
-                  203,
-                  225,
-                  70,
-                  206,
-                  235,
-                  121,
-                  172,
-                  28,
-                  180,
-                  133,
-                  237,
-                  95,
-                  91,
-                  55,
-                  145,
-                  58,
-                  140,
-                  245,
-                  133,
-                  126,
-                  255,
-                  0,
-                  169
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "stake_token"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
+          "name": "source_stake_ata",
+          "docs": [
+            "`ATA(signer, stake_token)` when `from_treasury == false`; `ATA(pool, stake_token)` when `from_treasury == true`."
+          ],
+          "writable": true
         },
         {
           "name": "claimer_stake_ata",
@@ -359,7 +406,12 @@
           "address": "11111111111111111111111111111111"
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "from_treasury",
+          "type": "bool"
+        }
+      ]
     },
     {
       "name": "initialize",
@@ -407,32 +459,76 @@
         {
           "name": "admin",
           "type": "pubkey"
-        },
-        {
-          "name": "count",
-          "type": "u64"
         }
       ]
     },
     {
-      "name": "migrate_pool",
+      "name": "propose_admin",
       "docs": [
-        "Pool manager or global admin: expand a legacy `Pool` account to `POOL_SPACE` (idempotent)."
+        "Step 1 of 2-step global admin handoff: `Some(candidate)` proposes, `None` cancels."
       ],
       "discriminator": [
-        55,
-        170,
-        171,
-        123,
-        210,
-        69,
+        121,
+        214,
+        199,
+        212,
+        87,
         39,
-        172
+        117,
+        234
       ],
       "accounts": [
         {
           "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
           "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "new_admin",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_manager",
+      "docs": [
+        "Pool manager or global admin (`Active`), or global admin only (`Frozen`): hand over a pool's manager role."
+      ],
+      "discriminator": [
+        30,
+        197,
+        171,
+        92,
+        121,
+        184,
+        151,
+        165
+      ],
+      "accounts": [
+        {
+          "name": "signer",
           "signer": true
         },
         {
@@ -456,13 +552,113 @@
         {
           "name": "pool",
           "writable": true
-        },
-        {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "new_manager",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_max_supply",
+      "discriminator": [
+        16,
+        207,
+        140,
+        77,
+        107,
+        20,
+        202,
+        158
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "new_max_supply",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "set_oracle",
+      "docs": [
+        "Pool manager or global admin (`Active`), or global admin only (`Frozen`): set or clear (`None`) a pool's oracle."
+      ],
+      "discriminator": [
+        186,
+        128,
+        81,
+        104,
+        74,
+        79,
+        18,
+        224
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "new_oracle",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
     },
     {
       "name": "set_rates",
@@ -482,6 +678,24 @@
           "signer": true
         },
         {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "pool",
           "writable": true
         }
@@ -494,6 +708,105 @@
         {
           "name": "unstake_rate",
           "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "set_unwind_authority",
+      "docs": [
+        "Write-once setup of `global.unwind_authority` by `global.admin`."
+      ],
+      "discriminator": [
+        14,
+        48,
+        228,
+        150,
+        152,
+        235,
+        3,
+        3
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "unwind_authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_withdrawer",
+      "docs": [
+        "Pool manager or global admin (`Active`), or global admin only (`Frozen`): set or clear (`None`) a pool's withdrawer."
+      ],
+      "discriminator": [
+        153,
+        183,
+        217,
+        79,
+        222,
+        182,
+        73,
+        207
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "new_withdrawer",
+          "type": {
+            "option": "pubkey"
+          }
         }
       ]
     },
@@ -519,6 +832,24 @@
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool",
@@ -659,6 +990,24 @@
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool"
@@ -961,7 +1310,61 @@
       ]
     },
     {
+      "name": "unfreeze",
+      "docs": [
+        "Unfreeze a single pool (`pool = Some`) or the entire protocol (`pool = None`). `global.admin` only."
+      ],
+      "discriminator": [
+        133,
+        160,
+        68,
+        253,
+        80,
+        232,
+        218,
+        247
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "global",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "optional": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "unstake",
+      "docs": [
+        "`Active`: burns the receipts and opens a claim. `Unwind`: pays in full from the treasury",
+        "if it can, otherwise opens a claim for the whole amount. Emits `InstantUnstaked` when paid.",
+        "",
+        "On SPL token pools, supply `pool_stake_ata` and `user_stake_ata` (`Some`) to allow instant",
+        "treasury payout during `Unwind`, or `None` for both to open a claim record."
+      ],
       "discriminator": [
         90,
         95,
@@ -975,12 +1378,31 @@
       "accounts": [
         {
           "name": "signer",
+          "writable": true,
           "signer": true
         },
         {
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool",
@@ -1089,11 +1511,20 @@
           "writable": true
         },
         {
-          "name": "associated_token_program",
+          "name": "pool_stake_ata",
           "docs": [
-            "Retained at index 6 for wire backwards-compatibility with deployed `unstake` clients."
+            "Optional pool stake-token ATA for instant SPL treasury payout during `Unwind`."
           ],
-          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "user_stake_ata",
+          "docs": [
+            "Optional user stake-token ATA for instant SPL treasury payout during `Unwind`."
+          ],
+          "writable": true,
+          "optional": true
         },
         {
           "name": "token_program",
@@ -1112,208 +1543,28 @@
       ]
     },
     {
-      "name": "update_admin",
+      "name": "unwind",
       "docs": [
-        "Admin-only: rotate the global admin wallet."
+        "O(1) irreversible protocol-wide unwind. Authorized solely by `global.unwind_authority` and idempotent."
       ],
       "discriminator": [
-        161,
-        176,
-        40,
-        213,
-        60,
-        184,
-        179,
-        228
-      ],
-      "accounts": [
-        {
-          "name": "signer",
-          "signer": true
-        },
-        {
-          "name": "global",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "args": [
-        {
-          "name": "new_admin",
-          "type": "pubkey"
-        }
-      ]
-    },
-    {
-      "name": "update_limit",
-      "discriminator": [
-        181,
-        75,
-        36,
-        52,
-        69,
-        92,
-        90,
-        65
-      ],
-      "accounts": [
-        {
-          "name": "manager",
-          "docs": [
-            "Pool manager, or (with trailing `Global` PDA) global admin."
-          ],
-          "signer": true
-        },
-        {
-          "name": "pool",
-          "writable": true
-        }
-      ],
-      "args": [
-        {
-          "name": "new_limit",
-          "type": "u64"
-        }
-      ]
-    },
-    {
-      "name": "update_manager",
-      "docs": [
-        "Pool manager or global admin: hand over a pool's manager role."
-      ],
-      "discriminator": [
-        122,
-        100,
-        48,
-        96,
-        37,
-        167,
-        205,
-        59
-      ],
-      "accounts": [
-        {
-          "name": "signer",
-          "signer": true
-        },
-        {
-          "name": "global",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "pool",
-          "writable": true
-        }
-      ],
-      "args": [
-        {
-          "name": "new_manager",
-          "type": "pubkey"
-        }
-      ]
-    },
-    {
-      "name": "update_oracle",
-      "docs": [
-        "Pool manager or global admin: set or remove (`Pubkey::default()`) a pool's oracle."
-      ],
-      "discriminator": [
-        112,
-        41,
-        209,
-        18,
-        248,
-        226,
-        252,
-        188
-      ],
-      "accounts": [
-        {
-          "name": "signer",
-          "signer": true
-        },
-        {
-          "name": "global",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  103,
-                  108,
-                  111,
-                  98,
-                  97,
-                  108
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "pool",
-          "writable": true
-        }
-      ],
-      "args": [
-        {
-          "name": "new_oracle",
-          "type": "pubkey"
-        }
-      ]
-    },
-    {
-      "name": "update_withdrawer",
-      "docs": [
-        "Pool manager or global admin: set or remove (`Pubkey::default()`) a pool's withdrawer.",
-        "Transparently expands legacy 176-byte pools to `POOL_SPACE` before writing `withdrawer`."
-      ],
-      "discriminator": [
+        66,
         99,
-        229,
-        194,
-        123,
-        31,
-        218,
-        70,
-        48
+        1,
+        75,
+        47,
+        72,
+        63,
+        85
       ],
       "accounts": [
         {
           "name": "signer",
-          "writable": true,
           "signer": true
         },
         {
           "name": "global",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1329,22 +1580,9 @@
               }
             ]
           }
-        },
-        {
-          "name": "pool",
-          "writable": true
-        },
-        {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
         }
       ],
-      "args": [
-        {
-          "name": "new_withdrawer",
-          "type": "pubkey"
-        }
-      ]
+      "args": []
     },
     {
       "name": "withdraw_sol",
@@ -1360,11 +1598,29 @@
       ],
       "accounts": [
         {
-          "name": "manager",
+          "name": "signer",
           "docs": [
-            "Pool withdrawer, pool manager, or (with trailing `Global` PDA) global admin."
+            "Pool withdrawer, pool manager, or global admin (active mode only)."
           ],
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool",
@@ -1396,12 +1652,30 @@
       ],
       "accounts": [
         {
-          "name": "manager",
+          "name": "signer",
           "docs": [
-            "Pool withdrawer, pool manager, or (with trailing `Global` PDA) global admin."
+            "Pool withdrawer, pool manager, or global admin (active mode only)."
           ],
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool"
@@ -1656,6 +1930,19 @@
   ],
   "events": [
     {
+      "name": "AdminTransferProposed",
+      "discriminator": [
+        203,
+        168,
+        175,
+        51,
+        239,
+        104,
+        20,
+        85
+      ]
+    },
+    {
       "name": "AdminUpdated",
       "discriminator": [
         69,
@@ -1669,16 +1956,42 @@
       ]
     },
     {
-      "name": "LimitUpdated",
+      "name": "FreezeUpdated",
       "discriminator": [
-        158,
-        152,
-        142,
-        153,
-        183,
-        215,
-        114,
-        93
+        192,
+        198,
+        52,
+        99,
+        232,
+        94,
+        106,
+        68
+      ]
+    },
+    {
+      "name": "InstantUnstaked",
+      "discriminator": [
+        244,
+        69,
+        195,
+        95,
+        136,
+        198,
+        76,
+        168
+      ]
+    },
+    {
+      "name": "MaxSupplyUpdated",
+      "discriminator": [
+        227,
+        187,
+        147,
+        191,
+        84,
+        72,
+        203,
+        219
       ]
     },
     {
@@ -1734,6 +2047,19 @@
       ]
     },
     {
+      "name": "ProtocolUnwound",
+      "discriminator": [
+        93,
+        159,
+        138,
+        150,
+        176,
+        68,
+        110,
+        250
+      ]
+    },
+    {
       "name": "RatesUpdated",
       "discriminator": [
         226,
@@ -1744,6 +2070,19 @@
         195,
         215,
         40
+      ]
+    },
+    {
+      "name": "UnwindAuthoritySet",
+      "discriminator": [
+        232,
+        22,
+        210,
+        131,
+        203,
+        91,
+        70,
+        38
       ]
     }
   ],
@@ -1796,22 +2135,22 @@
     {
       "code": 6009,
       "name": "InvalidAdmin",
-      "msg": "Admin cannot be the default pubkey"
+      "msg": "Invalid admin address"
     },
     {
       "code": 6010,
       "name": "InvalidRole",
-      "msg": "Pool role cannot be the default pubkey"
+      "msg": "Invalid or reserved role address"
     },
     {
       "code": 6011,
       "name": "NoRoleChange",
-      "msg": "No pool role change requested"
+      "msg": "No role change requested"
     },
     {
       "code": 6012,
-      "name": "AdminCannotSetOracle",
-      "msg": "Reserved (unused)"
+      "name": "InvalidClock",
+      "msg": "Invalid clock timestamp"
     },
     {
       "code": 6013,
@@ -1861,15 +2200,54 @@
     {
       "code": 6022,
       "name": "InvalidWithdrawDestination",
-      "msg": "Withdraw destination cannot be the pool itself"
+      "msg": "Invalid withdraw destination"
     },
     {
       "code": 6023,
-      "name": "PoolMigrationRequired",
-      "msg": "Pool account must be migrated before using this instruction"
+      "name": "PoolFrozen",
+      "msg": "Pool is frozen"
+    },
+    {
+      "code": 6024,
+      "name": "PoolUnwinding",
+      "msg": "Pool is unwinding"
+    },
+    {
+      "code": 6025,
+      "name": "InvalidStateTransition",
+      "msg": "Invalid protocol state for this operation"
+    },
+    {
+      "code": 6026,
+      "name": "NonZeroInitialSupply",
+      "msg": "Receipt token initial supply must be zero"
+    },
+    {
+      "code": 6027,
+      "name": "DecimalsMismatch",
+      "msg": "Stake token and receipt token decimals must match"
     }
   ],
   "types": [
+    {
+      "name": "AdminTransferProposed",
+      "docs": [
+        "`pending_admin == Pubkey::default()` means the pending handoff was cleared."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "current_admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pending_admin",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
     {
       "name": "AdminUpdated",
       "type": {
@@ -1919,6 +2297,28 @@
       }
     },
     {
+      "name": "FreezeUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "frozen",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
       "name": "Global",
       "type": {
         "kind": "struct",
@@ -1930,12 +2330,34 @@
           {
             "name": "count",
             "type": "u64"
+          },
+          {
+            "name": "pending_admin",
+            "docs": [
+              "Proposed admin awaiting `accept_admin()`; `Pubkey::default()` when none."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "unwind_authority",
+            "docs": [
+              "Write-once unwind authority; `Pubkey::default()` until set."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "state",
+            "type": {
+              "defined": {
+                "name": "ProtocolState"
+              }
+            }
           }
         ]
       }
     },
     {
-      "name": "LimitUpdated",
+      "name": "InstantUnstaked",
       "type": {
         "kind": "struct",
         "fields": [
@@ -1944,11 +2366,39 @@
             "type": "pubkey"
           },
           {
-            "name": "old_limit",
+            "name": "signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "receipt_amount",
             "type": "u64"
           },
           {
-            "name": "new_limit",
+            "name": "payout_amount",
+            "type": "u64"
+          },
+          {
+            "name": "unstake_rate",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MaxSupplyUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "old_max_supply",
+            "type": "u64"
+          },
+          {
+            "name": "new_max_supply",
             "type": "u64"
           }
         ]
@@ -1998,6 +2448,26 @@
           {
             "name": "withdrawer",
             "type": "pubkey"
+          },
+          {
+            "name": "stake_window",
+            "type": {
+              "defined": {
+                "name": "RollingRateWindow"
+              }
+            }
+          },
+          {
+            "name": "unstake_window",
+            "type": {
+              "defined": {
+                "name": "RollingRateWindow"
+              }
+            }
+          },
+          {
+            "name": "frozen",
+            "type": "bool"
           }
         ]
       }
@@ -2091,6 +2561,38 @@
       }
     },
     {
+      "name": "ProtocolState",
+      "repr": {
+        "kind": "rust"
+      },
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Active"
+          },
+          {
+            "name": "Frozen"
+          },
+          {
+            "name": "Unwind"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProtocolUnwound",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "signer",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "RatesUpdated",
       "type": {
         "kind": "struct",
@@ -2118,6 +2620,39 @@
           {
             "name": "new_unstake_rate",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RollingRateWindow",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "head_hour",
+            "type": "u64"
+          },
+          {
+            "name": "buckets",
+            "type": {
+              "array": [
+                "u16",
+                25
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "UnwindAuthoritySet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "unwind_authority",
+            "type": "pubkey"
           }
         ]
       }

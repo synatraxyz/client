@@ -26,7 +26,7 @@ const {
 export { BN, PublicKey, SYNATRA_API_URL, SystemProgram }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
-const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
+export const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
 export const SYNATRA_PROGRAM_ADDRESS = 'synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur'
 export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA')
 const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb')
@@ -36,6 +36,7 @@ export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
 export const SPL_MINT_SIZE = 82
 export const LEGACY_POOL_ACCOUNT_SIZE = 176
 export const EXTENDED_POOL_ACCOUNT_SIZE = 208
+export const CASE2_POOL_ACCOUNT_SIZE = 325
 export const RATE_SCALE = 100_000
 
 const TEXT_ENCODER = new TextEncoder()
@@ -423,24 +424,30 @@ export function asPublicKey(value, label = 'publicKey') {
   throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
 }
 
-export function decodePoolAccountBytes(coder, _idlTarget, data) {
+export function decodePoolAccountBytes(coder, idlTarget, data) {
   if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
     throw new TypeError('Expected Uint8Array account data')
   }
+  const minSize =
+    typeof coder?.size === 'function' ? coder.size('pool') : CASE2_POOL_ACCOUNT_SIZE
   if (data.byteLength === LEGACY_POOL_ACCOUNT_SIZE) {
-    const padded = Buffer.alloc(EXTENDED_POOL_ACCOUNT_SIZE)
+    const padded = Buffer.alloc(minSize)
     padded.set(data, 0)
     return coder.decode('pool', padded)
   }
-  if (data.byteLength < EXTENDED_POOL_ACCOUNT_SIZE) {
+  if (data.byteLength < minSize) {
     throw new RangeError(
-      `pool account requires ${LEGACY_POOL_ACCOUNT_SIZE} bytes (legacy) or at least ${EXTENDED_POOL_ACCOUNT_SIZE} bytes, got ${data.byteLength}`
+      `pool account requires ${LEGACY_POOL_ACCOUNT_SIZE} bytes (legacy) or at least ${minSize} bytes, got ${data.byteLength}`
     )
   }
-  return coder.decode(
-    'pool',
-    Buffer.from(data.buffer, data.byteOffset, EXTENDED_POOL_ACCOUNT_SIZE)
-  )
+  return coder.decode('pool', Buffer.from(data.buffer, data.byteOffset, minSize))
+}
+
+function normalizeRollingRateWindow(window) {
+  return {
+    headHour: toExactU64(window.headHour),
+    buckets: Array.from(window.buckets),
+  }
 }
 
 export function normalizePoolAccount(raw) {
@@ -454,6 +461,15 @@ export function normalizePoolAccount(raw) {
   }
   if (normalized.withdrawer === undefined) {
     normalized.withdrawer = PublicKey.default
+  }
+  if (normalized.stakeWindow !== undefined) {
+    normalized.stakeWindow = normalizeRollingRateWindow(normalized.stakeWindow)
+  }
+  if (normalized.unstakeWindow !== undefined) {
+    normalized.unstakeWindow = normalizeRollingRateWindow(normalized.unstakeWindow)
+  }
+  if (normalized.frozen !== undefined) {
+    normalized.frozen = Boolean(normalized.frozen)
   }
   return normalized
 }
@@ -901,6 +917,7 @@ export class SynatraCore {
         .accounts({
           signer,
           payer,
+          global: this.globalPublicKey,
           pool: poolPublicKey,
           receiptToken,
           userReceiptAta,
@@ -916,6 +933,7 @@ export class SynatraCore {
       .accounts({
         signer,
         payer,
+        global: this.globalPublicKey,
         pool: poolPublicKey,
         stakeToken,
         receiptToken,
@@ -937,14 +955,26 @@ export class SynatraCore {
    * @param {PublicKey|string} [opts.userPublicKey]
    * @param {PublicKey|string} [opts.payerPublicKey]
    * @param {Object} [opts.pool]
+   * @param {boolean} [opts.fromTreasury]
    * @returns {Promise<TransactionInstruction>}
    */
   async buildUnstakeInstruction(poolId, receiptAmount, opts = {}) {
+    if (opts !== null && typeof opts !== 'object') {
+      throw new TypeError('unstake options must be an object')
+    }
+    const resolvedOpts = opts || {}
+    if (resolvedOpts.fromTreasury !== undefined && typeof resolvedOpts.fromTreasury !== 'boolean') {
+      throw new TypeError('opts.fromTreasury must be a boolean')
+    }
+    const fromTreasury = resolvedOpts.fromTreasury === true
+
     this._validatePoolId(poolId)
     this._validateAmount(receiptAmount)
-    const signer = this._validateWallet(opts.userPublicKey)
-    const payer = opts.payerPublicKey ? asPublicKey(opts.payerPublicKey, 'payerPublicKey') : signer
-    const pool = opts.pool || (await this.getPool(poolId))
+    const signer = this._validateWallet(resolvedOpts.userPublicKey)
+    const payer = resolvedOpts.payerPublicKey
+      ? asPublicKey(resolvedOpts.payerPublicKey, 'payerPublicKey')
+      : signer
+    const pool = resolvedOpts.pool || (await this.getPool(poolId))
     if (!pool) throw new Error('Pool not found')
     this._assertPoolIdMatches(pool, poolId)
     if (pool.unstakeRate !== undefined && pool.unstakeRate !== null) {
@@ -954,24 +984,30 @@ export class SynatraCore {
     }
 
     const poolPublicKey = this._getPoolPublicKey(poolId)
-    const { receiptToken } = this._normalizePoolMints(pool, {
-      requireStakeToken: false,
+    const { stakeToken, receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
+      requireStakeToken: fromTreasury,
       requireReceiptToken: true,
     })
     const nonce = parseNonNegativeU64(pool.nonce, 'pool.nonce')
     const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, nonce)
     const userReceiptAta = this._getAta(signer, receiptToken)
 
+    const poolStakeAta =
+      fromTreasury && !isNativeSol ? this._getAta(poolPublicKey, stakeToken) : null
+    const userStakeAta =
+      fromTreasury && !isNativeSol ? this._getAta(signer, stakeToken) : null
     return this.program.methods
       .unstake(this._toBn(receiptAmount))
       .accounts({
         signer,
         payer,
+        global: this.globalPublicKey,
         pool: poolPublicKey,
         receiptToken,
         userReceiptAta,
         claimRecord: claimRecordPublicKey,
-        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        poolStakeAta,
+        userStakeAta,
         tokenProgram: TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
       })
@@ -1013,9 +1049,17 @@ export class SynatraCore {
   /**
    * @param {number} poolId
    * @param {number} receiptAmount
+   * @param {{ fromTreasury?: boolean }} [opts={}]
    * @returns {Promise<string>} Transaction signature
    */
-  async unstake(poolId, receiptAmount) {
+  async unstake(poolId, receiptAmount, opts = {}) {
+    if (opts !== undefined && opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
+      throw new TypeError('unstake options must be an object')
+    }
+    const fromTreasury = opts?.fromTreasury
+    if (fromTreasury !== undefined && typeof fromTreasury !== 'boolean') {
+      throw new TypeError('opts.fromTreasury must be a boolean')
+    }
     const { signer, wallet } = this._snapshotSigningContext()
     this._validatePoolId(poolId)
     this._validateAmount(receiptAmount)
@@ -1029,7 +1073,7 @@ export class SynatraCore {
       }
     }
     const { receiptToken } = this._normalizePoolMints(pool, {
-      requireStakeToken: false,
+      requireStakeToken: fromTreasury === true,
       requireReceiptToken: true,
     })
     await this._validateTokenBalance(receiptToken, receiptAmount, signer)
@@ -1037,6 +1081,7 @@ export class SynatraCore {
       userPublicKey: signer,
       payerPublicKey: signer,
       pool,
+      fromTreasury,
     })
     const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
     return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
@@ -1607,6 +1652,9 @@ export class SynatraCore {
       }
       if (pool.withdrawer) {
         row.withdrawer = pool.withdrawer.toBase58()
+      }
+      if (pool.frozen !== undefined) {
+        row.frozen = Boolean(pool.frozen)
       }
       return row
     })

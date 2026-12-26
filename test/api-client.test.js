@@ -249,12 +249,16 @@ describe('SynatraApiClient & OpenAPI types', () => {
     expect(spec.paths['/transactions/pools/{id}'].get.responses['400']).toBeDefined()
   })
 
-  test('latest-public IDL includes public main errors 6015, 6016, and 6018', () => {
-    const latestPub = resolveIdl({ target: 'latest', surface: 'public' })
-    const codes = new Map(latestPub.errors.map((e) => [e.name, e.code]))
-    expect(codes.get('ZeroReceiptAmount')).toBe(6015)
-    expect(codes.get('ZeroPayoutAmount')).toBe(6016)
-    expect(codes.get('PoolTypeMismatch')).toBe(6018)
+  test('latest-public and deployed-public IDLs include public main errors 6015, 6016, 6018, 6023, and 6024', () => {
+    for (const target of ['deployed', 'latest']) {
+      const pub = resolveIdl({ target, surface: 'public' })
+      const codes = new Map(pub.errors.map((e) => [e.name, e.code]))
+      expect(codes.get('ZeroReceiptAmount')).toBe(6015)
+      expect(codes.get('ZeroPayoutAmount')).toBe(6016)
+      expect(codes.get('PoolTypeMismatch')).toBe(6018)
+      expect(codes.get('PoolFrozen')).toBe(6023)
+      expect(codes.get('PoolUnwinding')).toBe(6024)
+    }
   })
 
   test('SynatraClient coalesces concurrent GETs and exposes getApys, getLatestPrices, and getSignatureSlot', async () => {

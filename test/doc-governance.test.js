@@ -217,52 +217,106 @@ describe('Doc governance & repo invariants', () => {
     expect(hits).toEqual([])
   })
 
-  test('idl/deployed.json equals idl/latest.json and rust/src/ rustdoc has no stale latest-only or Deployed UnsupportedInstruction claims (#86)', () => {
+  test('canonical deployed/latest IDLs and rust/src/ rustdoc have accurate target claims (#86)', () => {
     const deployedIdl = JSON.parse(readUtf8('idl/deployed.json'))
     const latestIdl = JSON.parse(readUtf8('idl/latest.json'))
-    expect(deployedIdl).toEqual(latestIdl)
-
     const deployedPublicIdl = JSON.parse(readUtf8('idl/deployed-public.json'))
     const latestPublicIdl = JSON.parse(readUtf8('idl/latest-public.json'))
-    expect(deployedPublicIdl).toEqual(latestPublicIdl)
+
+    expect((deployedPublicIdl.instructions || []).map((ix) => ix.name)).toEqual([
+      'stake_sol',
+      'stake_token',
+      'unstake',
+    ])
+    expect((latestPublicIdl.instructions || []).map((ix) => ix.name)).toEqual([
+      'stake_sol',
+      'stake_token',
+      'unstake',
+    ])
 
     const deployedInstructions = new Set(
       (deployedIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
     )
-    expect(deployedInstructions.size).toBeGreaterThan(0)
+    const latestInstructions = new Set(
+      (latestIdl.instructions || []).map((ix) => ix.name).filter(Boolean)
+    )
+    expect(deployedInstructions.size).toBe(20)
+    expect(latestInstructions.size).toBe(20)
+
+    const sharedInstructions = [...deployedInstructions].filter((name) =>
+      latestInstructions.has(name)
+    )
+    const deployedOnlyInstructions = [...deployedInstructions].filter(
+      (name) => !latestInstructions.has(name)
+    )
+    const latestOnlyInstructions = [...latestInstructions].filter(
+      (name) => !deployedInstructions.has(name)
+    )
 
     const rustFiles = walkFiles(path.join(ROOT, 'rust', 'src')).filter((rel) => rel.endsWith('.rs'))
     expect(rustFiles.length).toBeGreaterThan(0)
 
-    const latestOnlyRe = /\blatest`?\s*[-\s]\s*only\b|\bIdlTarget::Latest\b[^\n]*\bonly\b/i
     const offending = []
 
     for (const rel of rustFiles) {
       const lines = readUtf8(rel).split(/\r?\n/)
       let block = []
+      let targetFn = ''
       const flush = () => {
         if (block.length === 0) return
         const text = block.join('\n')
-        const mentionsDeployedIx = [...deployedInstructions].some((name) => text.includes(name))
-        if (latestOnlyRe.test(text)) {
-          offending.push(`${rel}: latest-only rustdoc claim (${text.trim().slice(0, 120)})`)
-        }
+        // Match the function signature immediately following the doc block so option-specific
+        // sub-variants (like `*_from_treasury_*` or `*_as_admin_*`) are distinguished from base instructions.
+        const exactDeployedOnly = deployedOnlyInstructions.some(
+          (name) => targetFn === name || targetFn === `${name}_with_config`
+        )
+        const exactLatestOnly = latestOnlyInstructions.some(
+          (name) => targetFn === name || targetFn === `${name}_with_config`
+        )
+        const exactSharedBase = sharedInstructions.some(
+          (name) => targetFn === name || targetFn === `${name}_with_config`
+        )
         if (
-          mentionsDeployedIx &&
+          exactDeployedOnly &&
           text.includes('UnsupportedInstruction') &&
-          (/IdlTarget::Deployed/.test(text) || /\bon\s+`?deployed`?\b/i.test(text))
+          /IdlTarget::Deployed/.test(text)
         ) {
           offending.push(
-            `${rel}: stale UnsupportedInstruction on Deployed claim (${text.trim().slice(0, 120)})`
+            `${rel}:${targetFn}: deployed-only instruction wrongly claims UnsupportedInstruction on Deployed`
+          )
+        }
+        if (
+          exactLatestOnly &&
+          text.includes('UnsupportedInstruction') &&
+          /IdlTarget::Latest/.test(text)
+        ) {
+          offending.push(
+            `${rel}:${targetFn}: latest-only instruction wrongly claims UnsupportedInstruction on Latest`
+          )
+        }
+        if (
+          exactSharedBase &&
+          !text.includes('allow_public_pool_creation') &&
+          !text.includes('nonce != 0') &&
+          !text.includes('count != 0') &&
+          text.includes('UnsupportedInstruction')
+        ) {
+          offending.push(
+            `${rel}:${targetFn}: shared base instruction wrongly claims unconditional UnsupportedInstruction`
           )
         }
         block = []
+        targetFn = ''
       }
       for (const line of lines) {
         const trimmed = line.trimStart()
         if (trimmed.startsWith('///') || trimmed.startsWith('//!')) {
           block.push(trimmed.slice(3))
+        } else if (trimmed.startsWith('#[')) {
+          continue
         } else {
+          const fnMatch = /^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?fn\s+([a-z0-9_]+)/.exec(trimmed)
+          if (fnMatch) targetFn = fnMatch[1]
           flush()
         }
       }

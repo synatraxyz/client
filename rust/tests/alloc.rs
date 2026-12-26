@@ -18,7 +18,8 @@ use synatra_client::{
     admin::{self, CreatePoolParams},
     associated_token_address, claim_address, create_program_address, find_program_address,
     global_address, pool_address, preview_stake, preview_unstake, program_id, stake_sol,
-    stake_token, unstake, ClaimRecord, Global, Pool, Pubkey, RATE_SCALE,
+    stake_token, unstake, unstake_with_params, ClaimRecord, ClientConfig, Global, IdlTarget, Pool,
+    Pubkey, UnstakeParams, RATE_SCALE,
 };
 
 struct CountingAlloc;
@@ -82,6 +83,12 @@ fn check_zero_allocation_hot_paths() {
     let global_bytes = base64::engine::general_purpose::STANDARD
         .decode(vectors["accounts"][2]["data"].as_str().unwrap())
         .unwrap();
+    let latest_pool_bytes = base64::engine::general_purpose::STANDARD
+        .decode(vectors["latestAccounts"][0]["data"].as_str().unwrap())
+        .unwrap();
+    let latest_global_bytes = base64::engine::general_purpose::STANDARD
+        .decode(vectors["latestAccounts"][2]["data"].as_str().unwrap())
+        .unwrap();
 
     let prog = program_id();
     let user = Pubkey([3u8; 32]);
@@ -131,11 +138,17 @@ fn check_zero_allocation_hot_paths() {
     let (_, allocs) = measure(|| Pool::decode(&pool_bytes));
     assert_eq!(allocs, 0, "Pool::decode must be 0 allocs");
 
+    let (_, allocs) = measure(|| Pool::decode_for(&latest_pool_bytes, IdlTarget::Latest));
+    assert_eq!(allocs, 0, "Pool::decode_for(Latest) must be 0 allocs");
+
     let (_, allocs) = measure(|| ClaimRecord::decode(&claim_bytes));
     assert_eq!(allocs, 0, "ClaimRecord::decode must be 0 allocs");
 
     let (_, allocs) = measure(|| Global::decode(&global_bytes));
     assert_eq!(allocs, 0, "Global::decode must be 0 allocs");
+
+    let (_, allocs) = measure(|| Global::decode_for(&latest_global_bytes, IdlTarget::Latest));
+    assert_eq!(allocs, 0, "Global::decode_for(Latest) must be 0 allocs");
 
     let (_, allocs) = measure(|| preview_stake(1_000_000_000, RATE_SCALE));
     assert_eq!(allocs, 0, "preview_stake must be 0 allocs");
@@ -183,9 +196,6 @@ fn check_instruction_builder_allocation_budgets() {
     let (_, allocs) = measure(|| admin::set_rates(&user, 0, 105_000, 104_500));
     assert_eq!(allocs, 2, "admin::set_rates must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::update_limit(&user, 1, 5_000));
-    assert_eq!(allocs, 2, "admin::update_limit must be 2 allocs");
-
     let (_, allocs) = measure(|| admin::fulfill_sol(&user, 0, 4, &claimer));
     assert_eq!(allocs, 2, "admin::fulfill_sol must be 2 allocs");
 
@@ -197,25 +207,86 @@ fn check_instruction_builder_allocation_budgets() {
 
     let (_, allocs) = measure(|| admin::withdraw_token(&user, 1, 250, &mint, &dest));
     assert_eq!(allocs, 2, "admin::withdraw_token must be 2 allocs");
+}
 
-    let (_, allocs) = measure(|| admin::update_admin(&user, &admin_pk));
-    assert_eq!(allocs, 2, "admin::update_admin must be 2 allocs");
+fn check_case2_builder_allocation_budgets() {
+    let user = Pubkey([3u8; 32]);
+    let admin_pk = Pubkey([4u8; 32]);
+    let mint = Pubkey([5u8; 32]);
+    let receipt = Pubkey([6u8; 32]);
+    let claimer = Pubkey([7u8; 32]);
 
-    let (_, allocs) = measure(|| admin::update_manager(&user, 0, &admin_pk));
-    assert_eq!(allocs, 2, "admin::update_manager must be 2 allocs");
+    // Case 2 (`IdlTarget::Latest`) 2-allocation instruction builders
+    let latest_cfg = ClientConfig::latest();
+    let unstake_params = UnstakeParams {
+        pool_id: 1,
+        stake_mint: Some(mint),
+        receipt_mint: receipt,
+        nonce: 42,
+        receipt_amount: 1_000,
+    };
+    let (_, allocs) =
+        measure(|| unstake_with_params(&user, &unstake_params, None, &latest_cfg));
+    assert_eq!(allocs, 2, "unstake_with_params(Latest) must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::update_oracle(&user, 0, Some(&admin_pk)));
-    assert_eq!(allocs, 2, "admin::update_oracle must be 2 allocs");
+    let (_, allocs) = measure(|| admin::set_unwind_authority(&user, &admin_pk));
+    assert_eq!(allocs, 2, "admin::set_unwind_authority must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::update_withdrawer(&user, 0, Some(&admin_pk)));
-    assert_eq!(allocs, 2, "admin::update_withdrawer must be 2 allocs");
+    let (_, allocs) = measure(|| admin::propose_admin(&user, Some(&admin_pk)));
+    assert_eq!(allocs, 2, "admin::propose_admin must be 2 allocs");
 
-    let (_, allocs) = measure(|| admin::migrate_pool(&user, 0));
-    assert_eq!(allocs, 2, "admin::migrate_pool must be 2 allocs");
+    let (_, allocs) = measure(|| admin::accept_admin(&user));
+    assert_eq!(allocs, 2, "admin::accept_admin must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::set_max_supply(&user, 1, 5_000));
+    assert_eq!(allocs, 2, "admin::set_max_supply must be 2 allocs");
+
+    let (_, allocs) = measure(|| {
+        admin::fulfill_sol_from_treasury_with_config(&user, 0, 4, &claimer, true, &latest_cfg)
+    });
+    assert_eq!(
+        allocs, 2,
+        "admin::fulfill_sol_from_treasury_with_config must be 2 allocs"
+    );
+
+    let (_, allocs) = measure(|| {
+        admin::fulfill_token_from_treasury_with_config(
+            &user,
+            1,
+            42,
+            &mint,
+            &claimer,
+            true,
+            &latest_cfg,
+        )
+    });
+    assert_eq!(
+        allocs, 2,
+        "admin::fulfill_token_from_treasury_with_config must be 2 allocs"
+    );
+
+    let (_, allocs) = measure(|| admin::set_manager(&user, 0, &admin_pk));
+    assert_eq!(allocs, 2, "admin::set_manager must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::set_oracle(&user, 0, Some(&admin_pk)));
+    assert_eq!(allocs, 2, "admin::set_oracle must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::set_withdrawer(&user, 0, Some(&admin_pk)));
+    assert_eq!(allocs, 2, "admin::set_withdrawer must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::freeze(&user, Some(0)));
+    assert_eq!(allocs, 2, "admin::freeze must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::unfreeze(&user, None));
+    assert_eq!(allocs, 2, "admin::unfreeze must be 2 allocs");
+
+    let (_, allocs) = measure(|| admin::unwind(&user));
+    assert_eq!(allocs, 2, "admin::unwind must be 2 allocs");
 }
 
 #[test]
 fn hot_path_allocation_budgets() {
     check_zero_allocation_hot_paths();
     check_instruction_builder_allocation_budgets();
+    check_case2_builder_allocation_budgets();
 }

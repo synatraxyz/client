@@ -22,9 +22,10 @@ use synatra_client::{
     global_address, global_address_for, idl_for, pool_address, pool_address_for, preview_stake,
     preview_unstake, program_id, stake, stake_sol, stake_sol_with_config, stake_token,
     stake_token_with_config, stake_with_config, system_program_id, token_program_id, unstake,
-    unstake_with_config, AccountMeta, ClaimRecord, ClientConfig, Error, Field, Global, IdlSurface,
-    IdlTarget, Instruction, Pool, Pubkey, DEFAULT_PROGRAM_ID, IDL_DEPLOYED_JSON, IDL_LATEST_JSON,
-    NATIVE_SOL_MINT, RATE_SCALE,
+    unstake_pool_with_config, unstake_with_config, unstake_with_params, AccountMeta, ClaimRecord,
+    ClientConfig, Error, Field, Global, IdlSurface, IdlTarget, Instruction, Pool, ProtocolState,
+    Pubkey, RollingRateWindow, UnstakeParams, DEFAULT_PROGRAM_ID, IDL_DEPLOYED_JSON,
+    IDL_LATEST_JSON, NATIVE_SOL_MINT, RATE_SCALE, WRAPPED_SOL_MINT,
 };
 
 // Compile-time layout and Copy trait guards.
@@ -33,10 +34,13 @@ const _: () = {
     assert!(align_of::<Pubkey>() == 1);
     assert!(size_of::<ClientConfig>() == 33);
     assert!(size_of::<AccountMeta>() == 34);
-    assert!(size_of::<Field>() == 40);
-    assert!(size_of::<Global>() == 48);
+    assert!(size_of::<ProtocolState>() == 1);
+    assert!(size_of::<RollingRateWindow>() == 64);
+    assert!(size_of::<Field>() == 72);
+    assert!(size_of::<Global>() == 112);
     assert!(size_of::<ClaimRecord>() == 72);
-    assert!(size_of::<Pool>() == 200);
+    assert!(size_of::<Pool>() == 336);
+    assert!(size_of::<UnstakeParams>() == 96);
 };
 
 #[allow(dead_code)]
@@ -45,10 +49,13 @@ const _: () = {
     assert_copy::<Pubkey>();
     assert_copy::<ClientConfig>();
     assert_copy::<AccountMeta>();
+    assert_copy::<ProtocolState>();
+    assert_copy::<RollingRateWindow>();
     assert_copy::<Field>();
     assert_copy::<Global>();
     assert_copy::<Pool>();
     assert_copy::<ClaimRecord>();
+    assert_copy::<UnstakeParams>();
     assert_copy::<IdlTarget>();
     assert_copy::<IdlSurface>();
 };
@@ -79,6 +86,9 @@ fn sample_pool(stake_token: Pubkey) -> Pool {
         receipt_max_supply: 1_000_000_000,
         nonce: 42,
         withdrawer: non_default_key(13),
+        stake_window: RollingRateWindow::ZERO,
+        unstake_window: RollingRateWindow::ZERO,
+        frozen: false,
     }
 }
 
@@ -111,16 +121,26 @@ fn assert_matches_idl_spec(ix: &Instruction, spec: &Value, expected_program: Pub
         spec["name"]
     );
     for (actual, want) in ix.accounts.iter().zip(idl_accounts.iter()) {
+        let is_optional_none =
+            want["optional"].as_bool().unwrap_or(false) && actual.pubkey == expected_program;
         assert_eq!(
             actual.is_signer,
-            want["signer"].as_bool().unwrap_or(false),
+            if is_optional_none {
+                false
+            } else {
+                want["signer"].as_bool().unwrap_or(false)
+            },
             "{}.{}",
             spec["name"],
             want["name"]
         );
         assert_eq!(
             actual.is_writable,
-            want["writable"].as_bool().unwrap_or(false),
+            if is_optional_none {
+                false
+            } else {
+                want["writable"].as_bool().unwrap_or(false)
+            },
             "{}.{}",
             spec["name"],
             want["name"]
@@ -235,8 +255,8 @@ fn static_builders_match_all_canonical_idl_instructions() {
                 "set_rates" => {
                     admin::set_rates_with_config(&signer, 0, 105_000, 104_500, &cfg).unwrap()
                 }
-                "update_limit" => {
-                    admin::update_limit_with_config(&manager, 1, 5_000, &cfg).unwrap()
+                "set_max_supply" => {
+                    admin::set_max_supply_with_config(&manager, 1, 5_000, &cfg).unwrap()
                 }
                 "fulfill_sol" => {
                     admin::fulfill_sol_with_config(&signer, 0, 4, &claimer, &cfg).unwrap()
@@ -257,18 +277,25 @@ fn static_builders_match_all_canonical_idl_instructions() {
                     &cfg,
                 )
                 .unwrap(),
-                "update_admin" => admin::update_admin_with_config(&signer, &admin, &cfg).unwrap(),
-                "update_manager" => {
-                    admin::update_manager_with_config(&signer, 0, &manager, &cfg).unwrap()
+                "set_unwind_authority" => {
+                    admin::set_unwind_authority_with_config(&signer, &oracle, &cfg).unwrap()
                 }
-                "update_oracle" => {
-                    admin::update_oracle_with_config(&signer, 0, Some(&oracle), &cfg).unwrap()
+                "propose_admin" => {
+                    admin::propose_admin_with_config(&signer, Some(&admin), &cfg).unwrap()
                 }
-                "update_withdrawer" => {
-                    admin::update_withdrawer_with_config(&signer, 0, Some(&destination), &cfg)
-                        .unwrap()
+                "accept_admin" => admin::accept_admin_with_config(&admin, &cfg).unwrap(),
+                "set_manager" => {
+                    admin::set_manager_with_config(&signer, 0, &manager, &cfg).unwrap()
                 }
-                "migrate_pool" => admin::migrate_pool_with_config(&signer, 0, &cfg).unwrap(),
+                "set_oracle" => {
+                    admin::set_oracle_with_config(&signer, 0, Some(&oracle), &cfg).unwrap()
+                }
+                "set_withdrawer" => {
+                    admin::set_withdrawer_with_config(&signer, 0, Some(&destination), &cfg).unwrap()
+                }
+                "freeze" => admin::freeze_with_config(&signer, Some(0), &cfg).unwrap(),
+                "unfreeze" => admin::unfreeze_with_config(&signer, Some(0), &cfg).unwrap(),
+                "unwind" => admin::unwind_with_config(&oracle, &cfg).unwrap(),
                 other => panic!("unexpected instruction {other} in IDL"),
             };
             assert_matches_idl_spec(&ix, spec, custom_program);
@@ -307,6 +334,15 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                         );
                         assert_eq!(Field::U64(got.nonce), map["nonce"]);
                         assert_eq!(Field::Pubkey(got.withdrawer), map["withdrawer"]);
+                        assert_eq!(
+                            Field::RollingRateWindow(got.stake_window),
+                            map["stake_window"]
+                        );
+                        assert_eq!(
+                            Field::RollingRateWindow(got.unstake_window),
+                            map["unstake_window"]
+                        );
+                        assert_eq!(Field::Bool(got.frozen), map["frozen"]);
                     }
                     "ClaimRecord" => {
                         let got = ClaimRecord::decode(payload).unwrap();
@@ -326,6 +362,9 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
                             .unwrap();
                         assert_eq!(Field::Pubkey(got.admin), map["admin"]);
                         assert_eq!(Field::U64(got.count), map["count"]);
+                        assert_eq!(Field::Pubkey(got.pending_admin), map["pending_admin"]);
+                        assert_eq!(Field::Pubkey(got.unwind_authority), map["unwind_authority"]);
+                        assert_eq!(Field::ProtocolState(got.state), map["state"]);
                         assert!(!got.allow_public_pool_creation);
                     }
                     other => panic!("unexpected account {other}"),
@@ -335,17 +374,22 @@ fn typed_decoders_match_decode_account_for_including_trailing_bytes() {
     }
 
     // Legacy 176-byte Pool decodes on both Deployed and Latest with withdrawer = system_program_id(),
-    // while partial-extension lengths 177..=207 fail closed with Error::TooShort.
-    let full_pool = b64(&v["accounts"][0]["data"]);
-    assert_eq!(full_pool.len(), 208);
-    let legacy_pool = &full_pool[..176];
+    // while partial-extension lengths fail closed with Error::TooShort.
+    let deployed_pool = b64(&v["accounts"][0]["data"]);
+    let latest_pool = b64(&v["latestAccounts"][0]["data"]);
+    assert_eq!(deployed_pool.len(), 325);
+    assert_eq!(latest_pool.len(), 325);
+    let legacy_pool = &deployed_pool[..176];
     let legacy_decoded = Pool::decode(legacy_pool).unwrap();
     assert_eq!(legacy_decoded.withdrawer, system_program_id());
-    for target in [IdlTarget::Deployed, IdlTarget::Latest] {
+    for (target, full_pool) in [
+        (IdlTarget::Deployed, &deployed_pool),
+        (IdlTarget::Latest, &latest_pool),
+    ] {
         let legacy_map =
             decode_account_for("Pool", legacy_pool, target, IdlSurface::Public).unwrap();
         assert_eq!(legacy_map["withdrawer"], Field::Pubkey(system_program_id()));
-        for bad_len in [175usize, 177, 190, 207] {
+        for bad_len in [175usize, 177, 190, 207, 208, 324] {
             let mut buf = vec![0u8; bad_len];
             let copy_len = bad_len.min(full_pool.len());
             buf[..copy_len].copy_from_slice(&full_pool[..copy_len]);
@@ -395,6 +439,9 @@ fn public_and_admin_wrappers_and_config_builders() {
         receipt_max_supply: 1_000_000,
         nonce: 0,
         withdrawer: destination,
+        stake_window: RollingRateWindow::ZERO,
+        unstake_window: RollingRateWindow::ZERO,
+        frozen: false,
     };
     let spl_pool = sample_pool(spl_mint);
     assert_eq!(
@@ -421,10 +468,17 @@ fn public_and_admin_wrappers_and_config_builders() {
 
     // Non-_with_config admin wrappers
     assert_eq!(
-        admin::initialize(&signer, &admin_pk, 1, false).unwrap(),
-        admin::initialize_with_config(&signer, &admin_pk, 1, false, &ClientConfig::deployed())
+        admin::initialize(&signer, &admin_pk, 0, false).unwrap(),
+        admin::initialize_with_config(&signer, &admin_pk, 0, false, &ClientConfig::deployed())
             .unwrap()
     );
+    assert!(matches!(
+        admin::initialize(&signer, &admin_pk, 1, false),
+        Err(Error::UnsupportedInstruction {
+            target: IdlTarget::Deployed,
+            ..
+        })
+    ));
     let params = CreatePoolParams {
         pool_id: 0,
         manager,
@@ -447,8 +501,8 @@ fn public_and_admin_wrappers_and_config_builders() {
             .unwrap()
     );
     assert_eq!(
-        admin::update_limit(&manager, 0, 999).unwrap(),
-        admin::update_limit_with_config(&manager, 0, 999, &ClientConfig::deployed()).unwrap()
+        admin::set_max_supply(&manager, 0, 999).unwrap(),
+        admin::set_max_supply_with_config(&manager, 0, 999, &ClientConfig::deployed()).unwrap()
     );
     assert_eq!(
         admin::fulfill_sol(&signer, 0, 4, &claimer).unwrap(),
@@ -484,31 +538,62 @@ fn public_and_admin_wrappers_and_config_builders() {
         .unwrap()
     );
     assert_eq!(
-        admin::update_admin(&signer, &admin_pk).unwrap(),
-        admin::update_admin_with_config(&signer, &admin_pk, &ClientConfig::latest()).unwrap()
+        admin::set_unwind_authority(&signer, &oracle).unwrap(),
+        admin::set_unwind_authority_with_config(&signer, &oracle, &ClientConfig::deployed()).unwrap()
     );
     assert_eq!(
-        admin::update_manager(&signer, 0, &manager).unwrap(),
-        admin::update_manager_with_config(&signer, 0, &manager, &ClientConfig::latest()).unwrap()
-    );
-    assert_eq!(
-        admin::update_oracle(&signer, 0, Some(&oracle)).unwrap(),
-        admin::update_oracle_with_config(&signer, 0, Some(&oracle), &ClientConfig::latest())
+        admin::propose_admin(&signer, Some(&admin_pk)).unwrap(),
+        admin::propose_admin_with_config(&signer, Some(&admin_pk), &ClientConfig::deployed())
             .unwrap()
     );
     assert_eq!(
-        admin::update_withdrawer(&signer, 0, Some(&destination)).unwrap(),
-        admin::update_withdrawer_with_config(
-            &signer,
-            0,
-            Some(&destination),
-            &ClientConfig::latest()
-        )
-        .unwrap()
+        admin::accept_admin(&admin_pk).unwrap(),
+        admin::accept_admin_with_config(&admin_pk, &ClientConfig::deployed()).unwrap()
     );
     assert_eq!(
-        admin::migrate_pool(&signer, 0).unwrap(),
-        admin::migrate_pool_with_config(&signer, 0, &ClientConfig::latest()).unwrap()
+        admin::set_max_supply(&manager, 0, 999).unwrap(),
+        admin::set_max_supply_with_config(&manager, 0, 999, &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::set_manager(&signer, 0, &manager).unwrap(),
+        admin::set_manager_with_config(&signer, 0, &manager, &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::set_oracle(&signer, 0, Some(&oracle)).unwrap(),
+        admin::set_oracle_with_config(&signer, 0, Some(&oracle), &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::set_withdrawer(&signer, 0, Some(&destination)).unwrap(),
+        admin::set_withdrawer_with_config(&signer, 0, Some(&destination), &ClientConfig::latest())
+            .unwrap()
+    );
+    assert_eq!(
+        admin::freeze(&manager, Some(0)).unwrap(),
+        admin::freeze_with_config(&manager, Some(0), &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::unfreeze(&signer, None).unwrap(),
+        admin::unfreeze_with_config(&signer, None, &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        admin::unwind(&oracle).unwrap(),
+        admin::unwind_with_config(&oracle, &ClientConfig::latest()).unwrap()
+    );
+    assert_eq!(
+        unstake_pool_with_config(&spl_pool, &signer, 500, true, Some(&payer), &cfg).unwrap(),
+        unstake_with_params(
+            &signer,
+            &UnstakeParams {
+                pool_id: spl_pool.id,
+                stake_mint: Some(spl_pool.stake_token),
+                receipt_mint: spl_pool.receipt_token,
+                nonce: spl_pool.nonce,
+                receipt_amount: 500,
+            },
+            Some(&payer),
+            &cfg
+        )
+        .unwrap()
     );
 
     // fulfill / fulfill_with_config & withdraw / withdraw_with_config (SOL + SPL)
@@ -787,18 +872,17 @@ fn admin_and_public_safety_guards() {
         })
     );
 
-    // update_admin / update_manager / update_oracle / update_withdrawer / migrate_pool guards
+    // propose_admin / set_manager / set_oracle / set_withdrawer guards
     assert_eq!(
-        admin::update_admin(&signer, &default),
+        admin::propose_admin(&signer, Some(&default)),
         Err(Error::DefaultPubkey("new_admin"))
     );
     assert_eq!(
-        admin::update_manager(&signer, 0, &default),
+        admin::set_manager(&signer, 0, &default),
         Err(Error::DefaultPubkey("new_manager"))
     );
-    assert!(admin::update_oracle(&signer, 0, None).is_ok());
-    assert!(admin::update_withdrawer(&signer, 0, None).is_ok());
-    assert!(admin::migrate_pool(&signer, 0).is_ok());
+    assert!(admin::set_oracle(&signer, 0, None).is_ok());
+    assert!(admin::set_withdrawer(&signer, 0, None).is_ok());
 
     // Default burn address rejection across admin & public builders
     assert_eq!(
@@ -915,6 +999,40 @@ fn admin_and_public_safety_guards() {
         ),
         Err(Error::DefaultPubkey("stake_token"))
     );
+    let wsol_mint: Pubkey = WRAPPED_SOL_MINT.parse().unwrap();
+    assert_eq!(
+        admin::create_pool(
+            &signer,
+            &CreatePoolParams {
+                stake_token: wsol_mint,
+                ..base_pool
+            }
+        ),
+        Err(Error::InvalidStakeToken)
+    );
+    assert_eq!(
+        admin::set_unwind_authority(&signer, &default),
+        Err(Error::DefaultPubkey("unwind_authority"))
+    );
+    assert_eq!(
+        admin::propose_admin(&signer, Some(&default)),
+        Err(Error::DefaultPubkey("new_admin"))
+    );
+    assert_eq!(
+        admin::set_manager(&signer, 0, &default),
+        Err(Error::DefaultPubkey("new_manager"))
+    );
+    assert_eq!(
+        admin::set_oracle(&signer, 0, Some(&default)),
+        Err(Error::DefaultPubkey("new_oracle"))
+    );
+    assert_eq!(
+        admin::set_withdrawer(&signer, 0, Some(&default)),
+        Err(Error::DefaultPubkey("new_withdrawer"))
+    );
+    assert_eq!(ProtocolState::Active.as_str(), "Active");
+    assert_eq!(ProtocolState::Frozen.as_str(), "Frozen");
+    assert_eq!(ProtocolState::Unwind.as_str(), "Unwind");
     assert_eq!(
         admin::create_pool(
             &signer,
@@ -1048,14 +1166,9 @@ fn error_display_messages_are_accurate() {
 }
 
 #[test]
-fn deployed_idl_equals_latest_and_rustdoc_has_no_stale_latest_only_claims() {
+fn canonical_idls_and_rustdoc_target_claims_are_accurate() {
     let deployed = idl_for(IdlTarget::Deployed, IdlSurface::Admin);
     let latest = idl_for(IdlTarget::Latest, IdlSurface::Admin);
-    assert_eq!(deployed, latest);
-    assert_eq!(
-        idl_for(IdlTarget::Deployed, IdlSurface::Public),
-        idl_for(IdlTarget::Latest, IdlSurface::Public)
-    );
 
     let deployed_names: BTreeSet<&str> = deployed["instructions"]
         .as_array()
@@ -1063,7 +1176,19 @@ fn deployed_idl_equals_latest_and_rustdoc_has_no_stale_latest_only_claims() {
         .iter()
         .filter_map(|ix| ix["name"].as_str())
         .collect();
-    assert!(!deployed_names.is_empty());
+    let latest_names: BTreeSet<&str> = latest["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|ix| ix["name"].as_str())
+        .collect();
+    assert_eq!(deployed_names.len(), 20);
+    assert_eq!(latest_names.len(), 20);
+
+    let deployed_only: BTreeSet<&str> =
+        deployed_names.difference(&latest_names).copied().collect();
+    let latest_only: BTreeSet<&str> = latest_names.difference(&deployed_names).copied().collect();
+    let shared: BTreeSet<&str> = deployed_names.intersection(&latest_names).copied().collect();
 
     let rust_sources = [
         ("rust/src/lib.rs", include_str!("../src/lib.rs")),
@@ -1071,27 +1196,6 @@ fn deployed_idl_equals_latest_and_rustdoc_has_no_stale_latest_only_claims() {
     ];
     for (file, src) in rust_sources {
         let mut doc_block = String::new();
-        let flush_check = |block: &mut String| {
-            if block.is_empty() {
-                return;
-            }
-            let lower = block.to_ascii_lowercase();
-            let mentions_deployed = deployed_names.iter().any(|name| block.contains(name));
-            assert!(
-                !(lower.contains("latest`-only")
-                    || lower.contains("latest-only")
-                    || lower.contains("latest only")),
-                "{file}: stale latest-only rustdoc block:\n{block}"
-            );
-            if mentions_deployed && block.contains("UnsupportedInstruction") {
-                assert!(
-                    !(block.contains("IdlTarget::Deployed") || lower.contains("on `deployed`")),
-                    "{file}: stale UnsupportedInstruction on Deployed rustdoc block:\n{block}"
-                );
-            }
-            block.clear();
-        };
-
         for line in src.lines() {
             let trimmed = line.trim_start();
             if let Some(doc) = trimmed
@@ -1100,10 +1204,48 @@ fn deployed_idl_equals_latest_and_rustdoc_has_no_stale_latest_only_claims() {
             {
                 doc_block.push_str(doc);
                 doc_block.push('\n');
-            } else {
-                flush_check(&mut doc_block);
+            } else if trimmed.starts_with("#[") {
+                // Skip outer attributes between rustdoc and fn signature.
+            } else if !doc_block.is_empty() {
+                let fn_name = trimmed
+                    .split("fn ")
+                    .nth(1)
+                    .and_then(|rest| rest.split('(').next())
+                    .unwrap_or("");
+                let is_deployed_only = deployed_only
+                    .iter()
+                    .any(|n| fn_name == *n || fn_name == format!("{n}_with_config"));
+                let is_latest_only = latest_only
+                    .iter()
+                    .any(|n| fn_name == *n || fn_name == format!("{n}_with_config"));
+                let is_shared_base = shared
+                    .iter()
+                    .any(|n| fn_name == *n || fn_name == format!("{n}_with_config"));
+
+                if is_deployed_only && doc_block.contains("UnsupportedInstruction") {
+                    assert!(
+                        !doc_block.contains("IdlTarget::Deployed"),
+                        "{file}:{fn_name}: deployed-only fn claims UnsupportedInstruction on Deployed"
+                    );
+                }
+                if is_latest_only && doc_block.contains("UnsupportedInstruction") {
+                    assert!(
+                        !doc_block.contains("IdlTarget::Latest"),
+                        "{file}:{fn_name}: latest-only fn claims UnsupportedInstruction on Latest"
+                    );
+                }
+                if is_shared_base
+                    && !doc_block.contains("allow_public_pool_creation")
+                    && !doc_block.contains("nonce != 0")
+                    && !doc_block.contains("count != 0")
+                {
+                    assert!(
+                        !doc_block.contains("UnsupportedInstruction"),
+                        "{file}:{fn_name}: shared base fn claims unconditional UnsupportedInstruction"
+                    );
+                }
+                doc_block.clear();
             }
         }
-        flush_check(&mut doc_block);
     }
 }

@@ -32,6 +32,7 @@ const INVALID = [
 const INVALID_NON_NEGATIVE = INVALID.filter((v) => v !== 0 && v !== 0n)
 
 const client = new SynatraClient('http://127.0.0.1:1', Keypair.generate())
+const deployedAdmin = new SynatraAdminClient('http://127.0.0.1:1', Keypair.generate(), '', 0, false)
 const admin = new SynatraAdminClient('http://127.0.0.1:1', Keypair.generate(), '', 0, false, {
   idlTarget: 'latest',
 })
@@ -112,8 +113,15 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
     }
 
     for (const badNonNeg of INVALID_NON_NEGATIVE) {
-      await expect(admin.buildInitializeInstruction(key, badNonNeg, false, { signer: key })).rejects.toThrow()
-      await expect(admin.buildUpdateLimitInstruction(0, badNonNeg, { manager })).rejects.toThrow()
+      await expect(
+        deployedAdmin.buildInitializeInstruction(key, badNonNeg, false, { signer: key })
+      ).rejects.toThrow()
+      await expect(
+        deployedAdmin.buildSetMaxSupplyInstruction(0, badNonNeg, { signer: manager })
+      ).rejects.toThrow()
+      await expect(
+        admin.buildSetMaxSupplyInstruction(0, badNonNeg, { signer: manager })
+      ).rejects.toThrow()
       await expect(
         admin.buildFulfillSolInstruction(0, badNonNeg, {
           signer: key,
@@ -137,7 +145,7 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
       ).rejects.toThrow()
       if (badNonNeg !== undefined) {
         await expect(
-          admin.buildCreatePoolInstruction(
+          deployedAdmin.buildCreatePoolInstruction(
             {
               poolId: 0,
               manager: key,
@@ -157,12 +165,16 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
 
     for (const goodNonNeg of VALID_NON_NEGATIVE) {
       expect(accepts(() => parseNonNegativeU64(goodNonNeg))).toBe(true)
-      const ix = await admin.buildUpdateLimitInstruction(0, goodNonNeg, { manager })
-      expect(ix.keys[0].pubkey.equals(manager)).toBe(true)
+      const deployedIx = await deployedAdmin.buildSetMaxSupplyInstruction(0, goodNonNeg, {
+        signer: manager,
+      })
+      expect(deployedIx.keys[0].pubkey.equals(manager)).toBe(true)
+      const latestIx = await admin.buildSetMaxSupplyInstruction(0, goodNonNeg, { signer: manager })
+      expect(latestIx.keys[0].pubkey.equals(manager)).toBe(true)
     }
 
     // createPool defaults nonce=0 when omitted (undefined) and rejects stakeToken === receiptToken & nonce === U64_MAX
-    const defaultNonceIx = await admin.buildCreatePoolInstruction(
+    const defaultNonceIx = await deployedAdmin.buildCreatePoolInstruction(
       {
         poolId: 0,
         manager: key,
@@ -175,7 +187,7 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
       },
       { signer: key }
     )
-    expect(Buffer.from(defaultNonceIx.data).readBigUInt64LE(8 + 32 + 32 + 24)).toBe(0n)
+    expect(Buffer.from(defaultNonceIx.data).readBigUInt64LE(8 + 32 + 16)).toBe(1_000_000n)
     await expect(
       admin.buildCreatePoolInstruction(
         {
@@ -205,18 +217,48 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
         { signer: key }
       )
     ).rejects.toThrow(/u64::MAX/)
+    await expect(
+      admin.buildCreatePoolInstruction(
+        {
+          poolId: 0,
+          manager: key,
+          stakeToken: key,
+          receiptToken: receiptKey,
+          stakeRate: 100_000,
+          unstakeRate: 100_000,
+          receiptMaxSupply: 1_000_000,
+          nonce: 1,
+        },
+        { signer: key }
+      )
+    ).rejects.toThrow(/nonce is not supported/)
 
     // Strict boolean and non-empty pubkey checks
-    await expect(admin.buildInitializeInstruction(key, 0, 'false', { signer: key })).rejects.toThrow(
-      /boolean/
-    )
     await expect(
-      admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer: key, includeGlobal: 'true' })
+      deployedAdmin.buildInitializeInstruction(key, 0, 'false', { signer: key })
     ).rejects.toThrow(/boolean/)
-    await expect(admin.buildUpdateAdminInstruction('', { signer: key })).rejects.toThrow()
-    await expect(admin.buildUpdateManagerInstruction(0, '', { signer: key })).rejects.toThrow()
-    await expect(admin.buildUpdateOracleInstruction(0, '', { signer: key })).rejects.toThrow()
-    await expect(admin.buildUpdateWithdrawerInstruction(0, '', { signer: key })).rejects.toThrow()
+    await expect(
+      admin.buildFulfillSolInstruction(0, 0, {
+        signer: key,
+        fromTreasury: 'true',
+        claimRecord: { claimer: key },
+      })
+    ).rejects.toThrow(/boolean/)
+    await expect(deployedAdmin.buildProposeAdminInstruction('', { signer: key })).rejects.toThrow()
+    await expect(
+      deployedAdmin.buildSetManagerInstruction(0, '', { signer: key })
+    ).rejects.toThrow()
+    await expect(
+      deployedAdmin.buildSetOracleInstruction(0, '', { signer: key })
+    ).rejects.toThrow()
+    await expect(
+      deployedAdmin.buildSetWithdrawerInstruction(0, '', { signer: key })
+    ).rejects.toThrow()
+    await expect(admin.buildSetUnwindAuthorityInstruction('', { signer: key })).rejects.toThrow()
+    await expect(admin.buildProposeAdminInstruction('', { signer: key })).rejects.toThrow()
+    await expect(admin.buildSetManagerInstruction(0, '', { signer: key })).rejects.toThrow()
+    await expect(admin.buildSetOracleInstruction(0, '', { signer: key })).rejects.toThrow()
+    await expect(admin.buildSetWithdrawerInstruction(0, '', { signer: key })).rejects.toThrow()
 
     // Honors opts.manager on manager-callable instructions and rejects unsupported opts.payer
     const setRatesIx = await admin.buildSetRatesInstruction(0, 100_000, 100_000, { manager })
@@ -226,10 +268,12 @@ describe('every u64 amount entry point shares parsePositiveU64', () => {
       claimRecord: { claimer: key },
     })
     expect(fulfillSolIx.keys[0].pubkey.equals(manager)).toBe(true)
-    const rolesIx = await admin.buildUpdateManagerInstruction(0, key, { manager })
+    const rolesIx = await admin.buildSetManagerInstruction(0, key, { manager })
     expect(rolesIx.keys[0].pubkey.equals(manager)).toBe(true)
-    const migrateIx = await admin.buildMigratePoolInstruction(0, { manager })
-    expect(migrateIx.keys[0].pubkey.equals(manager)).toBe(true)
+    const freezePoolIx = await admin.buildFreezeInstruction(0, { manager })
+    expect(freezePoolIx.keys[0].pubkey.equals(manager)).toBe(true)
+    const deployedFreezeIx = await deployedAdmin.buildFreezeInstruction(0, { manager })
+    expect(deployedFreezeIx.keys[0].pubkey.equals(manager)).toBe(true)
 
     await expect(
       admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer: key, payer })

@@ -1,9 +1,9 @@
 {
   "metadata": {
-    "name": "synthetic_staking_2",
-    "version": "2.0.0",
+    "name": "synatra_staking",
+    "version": "3.0.0",
     "spec": "0.1.0",
-    "description": "Synthetic Staking V2 Protocol by Synatra"
+    "description": "Synatra Staking V3 Protocol"
   },
   "instructions": [
     {
@@ -28,6 +28,24 @@
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool",
@@ -168,6 +186,24 @@
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool"
@@ -471,6 +507,13 @@
     },
     {
       "name": "unstake",
+      "docs": [
+        "`Active`: burns the receipts and opens a claim. `Unwind`: pays in full from the treasury",
+        "if it can, otherwise opens a claim for the whole amount. Emits `InstantUnstaked` when paid.",
+        "",
+        "On SPL token pools, supply `pool_stake_ata` and `user_stake_ata` (`Some`) to allow instant",
+        "treasury payout during `Unwind`, or `None` for both to open a claim record."
+      ],
       "discriminator": [
         90,
         95,
@@ -484,12 +527,31 @@
       "accounts": [
         {
           "name": "signer",
+          "writable": true,
           "signer": true
         },
         {
           "name": "payer",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "global",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  108,
+                  111,
+                  98,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
         },
         {
           "name": "pool",
@@ -598,11 +660,20 @@
           "writable": true
         },
         {
-          "name": "associated_token_program",
+          "name": "pool_stake_ata",
           "docs": [
-            "Retained at index 6 for wire backwards-compatibility with deployed `unstake` clients."
+            "Optional pool stake-token ATA for instant SPL treasury payout during `Unwind`."
           ],
-          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "user_stake_ata",
+          "docs": [
+            "Optional user stake-token ATA for instant SPL treasury payout during `Unwind`."
+          ],
+          "writable": true,
+          "optional": true
         },
         {
           "name": "token_program",
@@ -689,6 +760,16 @@
       "code": 6018,
       "name": "PoolTypeMismatch",
       "msg": "Pool stake token does not match this instruction type"
+    },
+    {
+      "code": 6023,
+      "name": "PoolFrozen",
+      "msg": "Pool is frozen"
+    },
+    {
+      "code": 6024,
+      "name": "PoolUnwinding",
+      "msg": "Pool is unwinding"
     }
   ],
   "types": [
@@ -768,6 +849,47 @@
           {
             "name": "withdrawer",
             "type": "pubkey"
+          },
+          {
+            "name": "stake_window",
+            "type": {
+              "defined": {
+                "name": "RollingRateWindow"
+              }
+            }
+          },
+          {
+            "name": "unstake_window",
+            "type": {
+              "defined": {
+                "name": "RollingRateWindow"
+              }
+            }
+          },
+          {
+            "name": "frozen",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RollingRateWindow",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "head_hour",
+            "type": "u64"
+          },
+          {
+            "name": "buckets",
+            "type": {
+              "array": [
+                "u16",
+                25
+              ]
+            }
           }
         ]
       }

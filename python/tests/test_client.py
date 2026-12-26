@@ -44,7 +44,10 @@ class IdlTest(unittest.TestCase):
 
         dev_idl = sc.resolve_idl(target='latest', surface='admin', program_id=VECTORS['devnetProgramId'])
         self.assertEqual(dev_idl['address'], VECTORS['devnetProgramId'])
-        self.assertEqual(len(dev_idl['instructions']), 16)
+        self.assertEqual(len(dev_idl['instructions']), 20)
+
+        deployed_admin_idl = sc.resolve_idl(target='deployed', surface='admin')
+        self.assertEqual(len(deployed_admin_idl['instructions']), 20)
 
         # Public top-level module must not expose admin mutators
         self.assertFalse(hasattr(sc, 'set_rates_instruction'))
@@ -220,19 +223,27 @@ class PublicInstructionTest(unittest.TestCase):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
         ysol, yusd = (sc.Pubkey(m) for m in VECTORS['receiptMints'])
         payer = sc.Pubkey(VECTORS['payer'])
-        by_name = {i['name']: i for i in VECTORS['latestPublicInstructions']}
-        self.check(
-            sc.stake_sol_instruction(USER, 0, ysol, 1_000_000_000, payer=payer, idl_target='latest'),
-            by_name['stake_sol'],
-        )
-        self.check(
-            sc.stake_token_instruction(USER, 1, usdc, yusd, 1_000_000_000, idl_target='latest'),
-            by_name['stake_token'],
-        )
-        self.check(
-            sc.unstake_instruction(USER, 1, yusd, 42, 1_000_000_000, idl_target='latest'),
-            by_name['unstake'],
-        )
+        for v in VECTORS['latestPublicInstructions']:
+            if v['name'] == 'stake_sol':
+                ix = sc.stake_sol_instruction(USER, 0, ysol, 1_000_000_000, payer=payer, idl_target='latest')
+            elif v['name'] == 'stake_token':
+                ix = sc.stake_token_instruction(USER, 1, usdc, yusd, 1_000_000_000, idl_target='latest')
+            elif v['name'] == 'unstake':
+                is_sol = bool(v.get('isSol', False))
+                from_treasury = bool(v.get('fromTreasury', False))
+                stake_mint = (sc.NATIVE_SOL_MINT if is_sol else usdc) if from_treasury else None
+                ix = sc.unstake_instruction(
+                    USER,
+                    v['poolId'],
+                    ysol if is_sol else yusd,
+                    v['nonce'],
+                    1_000_000_000,
+                    stake_mint=stake_mint,
+                    idl_target='latest',
+                )
+            else:
+                self.fail(f'unhandled public vector {v["name"]}')
+            self.check(ix, v)
 
     def test_large_u64_public_instructions(self):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
@@ -280,6 +291,7 @@ class PublicInstructionTest(unittest.TestCase):
         devnet = sc.Pubkey(VECTORS['devnetProgramId'])
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
         ysol, yusd = (sc.Pubkey(m) for m in VECTORS['receiptMints'])
+        dev_global = sc.global_address(devnet)
         dev_pool_0 = sc.pool_address(0, devnet)
         dev_pool_1 = sc.pool_address(1, devnet)
         dev_claim = sc.claim_address(1, 42, devnet)
@@ -287,17 +299,20 @@ class PublicInstructionTest(unittest.TestCase):
         for pid in (devnet, str(devnet)):
             ix_sol = sc.stake_sol_instruction(USER, 0, ysol, 1_000_000_000, program_id=pid)
             self.assertEqual(ix_sol.program_id, devnet)
-            self.assertEqual(ix_sol.accounts[2].pubkey, dev_pool_0)
+            self.assertEqual(ix_sol.accounts[2].pubkey, dev_global)
+            self.assertEqual(ix_sol.accounts[3].pubkey, dev_pool_0)
 
             ix_tok = sc.stake_token_instruction(USER, 1, usdc, yusd, 1_000_000_000, program_id=pid)
             self.assertEqual(ix_tok.program_id, devnet)
-            self.assertEqual(ix_tok.accounts[2].pubkey, dev_pool_1)
-            self.assertEqual(ix_tok.accounts[7].pubkey, sc.get_associated_token_address(dev_pool_1, usdc))
+            self.assertEqual(ix_tok.accounts[2].pubkey, dev_global)
+            self.assertEqual(ix_tok.accounts[3].pubkey, dev_pool_1)
+            self.assertEqual(ix_tok.accounts[8].pubkey, sc.get_associated_token_address(dev_pool_1, usdc))
 
             ix_unstake = sc.unstake_instruction(USER, 1, yusd, 42, 1_000_000_000, program_id=pid)
             self.assertEqual(ix_unstake.program_id, devnet)
-            self.assertEqual(ix_unstake.accounts[2].pubkey, dev_pool_1)
-            self.assertEqual(ix_unstake.accounts[5].pubkey, dev_claim)
+            self.assertEqual(ix_unstake.accounts[2].pubkey, dev_global)
+            self.assertEqual(ix_unstake.accounts[3].pubkey, dev_pool_1)
+            self.assertEqual(ix_unstake.accounts[6].pubkey, dev_claim)
 
             ix_dispatch_sol = sc.stake_instruction(
                 {'id': 0, 'stake_token': sc.NATIVE_SOL_MINT, 'receipt_token': ysol},
@@ -347,24 +362,30 @@ class AdminInstructionTest(unittest.TestCase):
                     p['pool_id'],
                     int(p['stake_rate']),
                     int(p['unstake_rate']),
-                    include_global=bool(p.get('include_global', False)),
                     idl_target=target,
                 )
-            elif name == 'update_limit':
-                ix = sc_admin.update_limit_instruction(
-                    p['manager'],
-                    p['pool_id'],
-                    int(p['new_limit']),
-                    include_global=bool(p.get('include_global', False)),
-                    idl_target=target,
+            elif name == 'set_max_supply':
+                ix = sc_admin.set_max_supply_instruction(
+                    p['signer'], p['pool_id'], int(p['new_max_supply']), idl_target=target
                 )
             elif name == 'fulfill_sol':
                 ix = sc_admin.fulfill_sol_instruction(
-                    p['signer'], p['pool_id'], p['nonce'], p['claimer'], idl_target=target
+                    p['signer'],
+                    p['pool_id'],
+                    p['nonce'],
+                    p['claimer'],
+                    from_treasury=bool(p.get('from_treasury', False)),
+                    idl_target=target,
                 )
             elif name == 'fulfill_token':
                 ix = sc_admin.fulfill_token_instruction(
-                    p['signer'], p['pool_id'], p['nonce'], p['stake_token'], p['claimer'], idl_target=target
+                    p['signer'],
+                    p['pool_id'],
+                    p['nonce'],
+                    p['stake_token'],
+                    p['claimer'],
+                    from_treasury=bool(p.get('from_treasury', False)),
+                    idl_target=target,
                 )
             elif name == 'withdraw_sol':
                 ix = sc_admin.withdraw_sol_instruction(
@@ -372,7 +393,6 @@ class AdminInstructionTest(unittest.TestCase):
                     p['pool_id'],
                     int(p['amount']),
                     p['destination'],
-                    include_global=bool(p.get('include_global', False)),
                     idl_target=target,
                 )
             elif name == 'withdraw_token':
@@ -382,25 +402,40 @@ class AdminInstructionTest(unittest.TestCase):
                     int(p['amount']),
                     p['token_mint'],
                     p['destination'],
-                    include_global=bool(p.get('include_global', False)),
                     idl_target=target,
                 )
-            elif name == 'update_admin':
-                ix = sc_admin.update_admin_instruction(p['signer'], p['new_admin'], idl_target=target)
-            elif name == 'update_manager':
-                ix = sc_admin.update_manager_instruction(
+            elif name == 'set_unwind_authority':
+                ix = sc_admin.set_unwind_authority_instruction(
+                    p['signer'], p['unwind_authority'], idl_target=target
+                )
+            elif name == 'propose_admin':
+                ix = sc_admin.propose_admin_instruction(
+                    p['signer'], p['new_admin'], idl_target=target
+                )
+            elif name == 'accept_admin':
+                ix = sc_admin.accept_admin_instruction(p['signer'], idl_target=target)
+            elif name == 'set_manager':
+                ix = sc_admin.set_manager_instruction(
                     p['signer'], p['pool_id'], p['new_manager'], idl_target=target
                 )
-            elif name == 'update_oracle':
-                ix = sc_admin.update_oracle_instruction(
+            elif name == 'set_oracle':
+                ix = sc_admin.set_oracle_instruction(
                     p['signer'], p['pool_id'], p['new_oracle'], idl_target=target
                 )
-            elif name == 'update_withdrawer':
-                ix = sc_admin.update_withdrawer_instruction(
+            elif name == 'set_withdrawer':
+                ix = sc_admin.set_withdrawer_instruction(
                     p['signer'], p['pool_id'], p['new_withdrawer'], idl_target=target
                 )
-            elif name == 'migrate_pool':
-                ix = sc_admin.migrate_pool_instruction(p['signer'], p['pool_id'], idl_target=target)
+            elif name == 'freeze':
+                ix = sc_admin.freeze_instruction(
+                    p['signer'], p['pool_id'], idl_target=target
+                )
+            elif name == 'unfreeze':
+                ix = sc_admin.unfreeze_instruction(
+                    p['signer'], p['pool_id'], idl_target=target
+                )
+            elif name == 'unwind':
+                ix = sc_admin.unwind_instruction(p['signer'], idl_target=target)
             else:
                 self.fail(f'unhandled admin instruction {name}')
 
@@ -408,31 +443,16 @@ class AdminInstructionTest(unittest.TestCase):
             self.assertEqual(metas(ix), v['keys'], f'{target}:{name} keys')
             self.assertEqual(ix.data.hex(), v['data'], f'{target}:{name} data')
 
-    def test_promoted_instructions_match_between_deployed_and_latest(self):
-        self.assertEqual(
-            sc_admin.update_admin_instruction(USER, USER, idl_target='deployed'),
-            sc_admin.update_admin_instruction(USER, USER, idl_target='latest'),
-        )
-        self.assertEqual(
-            sc_admin.update_manager_instruction(USER, 0, USER, idl_target='deployed'),
-            sc_admin.update_manager_instruction(USER, 0, USER, idl_target='latest'),
-        )
-        self.assertEqual(
-            sc_admin.update_oracle_instruction(USER, 0, USER, idl_target='deployed'),
-            sc_admin.update_oracle_instruction(USER, 0, USER, idl_target='latest'),
-        )
-        self.assertEqual(
-            sc_admin.update_withdrawer_instruction(USER, 0, USER, idl_target='deployed'),
-            sc_admin.update_withdrawer_instruction(USER, 0, USER, idl_target='latest'),
-        )
-        self.assertEqual(
-            sc_admin.migrate_pool_instruction(USER, 0, idl_target='deployed'),
-            sc_admin.migrate_pool_instruction(USER, 0, idl_target='latest'),
-        )
-        self.assertEqual(
-            sc_admin.set_rates_instruction(USER, 0, 100_000, 100_000, include_global=True, idl_target='deployed'),
-            sc_admin.set_rates_instruction(USER, 0, 100_000, 100_000, include_global=True, idl_target='latest'),
-        )
+    def test_cross_target_parity(self):
+        for target in ('deployed', 'latest'):
+            self.assertEqual(
+                sc_admin.set_unwind_authority_instruction(USER, USER, idl_target=target),
+                sc_admin.set_unwind_authority_instruction(USER, USER),
+            )
+            self.assertEqual(
+                sc_admin.unwind_instruction(USER, idl_target=target),
+                sc_admin.unwind_instruction(USER),
+            )
 
     def test_rejects_zero_rates_replay_mismatches_and_invalid_roles(self):
         usdc = sc.Pubkey(VECTORS['atas'][1]['mint'])
@@ -459,12 +479,12 @@ class AdminInstructionTest(unittest.TestCase):
             )
         # Valid partial claim_record omitting pool_id / fulfilled remains accepted
         ix = sc_admin.fulfill_instruction(USER, {'id': 0, 'stake_token': sc.NATIVE_SOL_MINT}, {'nonce': 1, 'claimer': USER})
-        self.assertEqual(ix.accounts[2].pubkey, sc.claim_address(0, 1))
+        self.assertEqual(ix.accounts[3].pubkey, sc.claim_address(0, 1))
 
         with self.assertRaises(ValueError):
-            sc_admin.update_admin_instruction(USER, zero)
+            sc_admin.propose_admin_instruction(USER, zero)
         with self.assertRaises(ValueError):
-            sc_admin.update_manager_instruction(USER, 0, zero)
+            sc_admin.set_manager_instruction(USER, 0, zero)
         with self.assertRaises(ValueError):
             sc_admin.create_pool_instruction(
                 USER, 0, USER, zero, usdc, yusd, 100_000, 100_000, 1000, idl_target='latest'
@@ -524,85 +544,89 @@ class AdminInstructionTest(unittest.TestCase):
 
             ix_rates = sc_admin.set_rates_instruction(USER, 1, 101_000, 100_500, program_id=pid)
             self.assertEqual(ix_rates.program_id, devnet)
-            self.assertEqual(ix_rates.accounts[1].pubkey, dev_pool_1)
+            self.assertEqual(ix_rates.accounts[1].pubkey, dev_global)
+            self.assertEqual(ix_rates.accounts[2].pubkey, dev_pool_1)
 
-            ix_limit = sc_admin.update_limit_instruction(USER, 1, 2_000_000, program_id=pid)
+            ix_limit = sc_admin.set_max_supply_instruction(USER, 1, 2_000_000, program_id=pid)
             self.assertEqual(ix_limit.program_id, devnet)
-            self.assertEqual(ix_limit.accounts[1].pubkey, dev_pool_1)
+            self.assertEqual(ix_limit.accounts[2].pubkey, dev_pool_1)
 
             ix_fsol = sc_admin.fulfill_sol_instruction(USER, 1, 42, USER, program_id=pid)
             self.assertEqual(ix_fsol.program_id, devnet)
-            self.assertEqual(ix_fsol.accounts[1].pubkey, dev_pool_1)
-            self.assertEqual(ix_fsol.accounts[2].pubkey, dev_claim)
+            self.assertEqual(ix_fsol.accounts[2].pubkey, dev_pool_1)
+            self.assertEqual(ix_fsol.accounts[3].pubkey, dev_claim)
             self.assertEqual(sc_admin.fulfill_instruction(USER, sol_pool, claim, program_id=pid), ix_fsol)
 
             ix_ftok = sc_admin.fulfill_token_instruction(USER, 1, 42, usdc, USER, program_id=pid)
             self.assertEqual(ix_ftok.program_id, devnet)
-            self.assertEqual(ix_ftok.accounts[1].pubkey, dev_pool_1)
-            self.assertEqual(ix_ftok.accounts[2].pubkey, dev_claim)
+            self.assertEqual(ix_ftok.accounts[2].pubkey, dev_pool_1)
+            self.assertEqual(ix_ftok.accounts[3].pubkey, dev_claim)
             self.assertEqual(sc_admin.fulfill_instruction(USER, tok_pool, claim, program_id=pid), ix_ftok)
 
             ix_wsol = sc_admin.withdraw_sol_instruction(USER, 1, 10_000, USER, program_id=pid)
             self.assertEqual(ix_wsol.program_id, devnet)
-            self.assertEqual(ix_wsol.accounts[1].pubkey, dev_pool_1)
+            self.assertEqual(ix_wsol.accounts[2].pubkey, dev_pool_1)
             self.assertEqual(sc_admin.withdraw_instruction(USER, sol_pool, 10_000, USER, program_id=pid), ix_wsol)
 
             ix_wtok = sc_admin.withdraw_token_instruction(USER, 1, 10_000, usdc, USER, program_id=pid)
             self.assertEqual(ix_wtok.program_id, devnet)
-            self.assertEqual(ix_wtok.accounts[1].pubkey, dev_pool_1)
-            self.assertEqual(ix_wtok.accounts[4].pubkey, sc.get_associated_token_address(dev_pool_1, usdc))
+            self.assertEqual(ix_wtok.accounts[2].pubkey, dev_pool_1)
+            self.assertEqual(ix_wtok.accounts[5].pubkey, sc.get_associated_token_address(dev_pool_1, usdc))
             self.assertEqual(sc_admin.withdraw_instruction(USER, tok_pool, 10_000, USER, program_id=pid), ix_wtok)
 
-            ix_admin = sc_admin.update_admin_instruction(USER, USER, program_id=pid)
+            ix_admin = sc_admin.propose_admin_instruction(USER, USER, program_id=pid)
             self.assertEqual(ix_admin.program_id, devnet)
             self.assertEqual(ix_admin.accounts[1].pubkey, dev_global)
 
-            ix_mgr = sc_admin.update_manager_instruction(USER, 1, ysol, program_id=pid)
+            ix_mgr = sc_admin.set_manager_instruction(USER, 1, ysol, program_id=pid)
             self.assertEqual(ix_mgr.program_id, devnet)
             self.assertEqual(ix_mgr.accounts[1].pubkey, dev_global)
             self.assertEqual(ix_mgr.accounts[2].pubkey, dev_pool_1)
 
-            ix_ora = sc_admin.update_oracle_instruction(USER, 1, None, program_id=pid)
+            ix_ora = sc_admin.set_oracle_instruction(USER, 1, None, program_id=pid)
             self.assertEqual(ix_ora.program_id, devnet)
             self.assertEqual(ix_ora.accounts[2].pubkey, dev_pool_1)
 
-            ix_wdr = sc_admin.update_withdrawer_instruction(USER, 1, ysol, program_id=pid)
+            ix_wdr = sc_admin.set_withdrawer_instruction(USER, 1, ysol, program_id=pid)
             self.assertEqual(ix_wdr.program_id, devnet)
             self.assertEqual(ix_wdr.accounts[2].pubkey, dev_pool_1)
-
-            ix_mig = sc_admin.migrate_pool_instruction(USER, 1, program_id=pid)
-            self.assertEqual(ix_mig.program_id, devnet)
-            self.assertEqual(ix_mig.accounts[2].pubkey, dev_pool_1)
 
 
 class AccountAndMathTest(unittest.TestCase):
     def test_decode_all_accounts(self):
-        for v in VECTORS['accounts']:
-            decoded = sc.decode_account(v['name'], base64.b64decode(v['data']))
-            expected = {
-                k: val if isinstance(val, bool) else int(val) if len(val) < 32 else sc.Pubkey(val)
-                for k, val in v['fields'].items()
-            }
-            self.assertEqual(decoded, expected, v['name'])
+        for target, key_name in (('deployed', 'accounts'), ('latest', 'latestAccounts')):
+            for v in VECTORS[key_name]:
+                decoded = sc.decode_account(v['name'], base64.b64decode(v['data']), idl_target=target)
+                expected = {}
+                for k, val in v['fields'].items():
+                    if isinstance(val, bool):
+                        expected[k] = val
+                    elif k == 'state':
+                        expected[k] = val
+                    elif isinstance(val, dict) and 'head_hour' in val:
+                        expected[k] = {'head_hour': int(val['head_hour']), 'buckets': list(val['buckets'])}
+                    elif len(val) < 32:
+                        expected[k] = int(val)
+                    else:
+                        expected[k] = sc.Pubkey(val)
+                self.assertEqual(decoded, expected, f'{target}:{v["name"]}')
         global_vec = next(a for a in VECTORS['accounts'] if a['name'] == 'Global')
         self.assertEqual(sc_admin.decode_global(base64.b64decode(global_vec['data']))['count'], 6)
 
-        for v in VECTORS['latestAccounts']:
-            decoded = sc.decode_account(v['name'], base64.b64decode(v['data']), idl_target='latest')
-            expected = {
-                k: val if isinstance(val, bool) else int(val) if len(val) < 32 else sc.Pubkey(val)
-                for k, val in v['fields'].items()
-            }
-            self.assertEqual(decoded, expected, f'latest:{v["name"]}')
-
-        # 176-byte legacy Pool decodes on both `deployed` and `latest` with withdrawer = 11111111..., while 177..207 fails closed
-        full_pool_bytes = base64.b64decode(VECTORS['accounts'][0]['data'])
-        self.assertEqual(len(full_pool_bytes), 208)
-        legacy_pool_bytes = full_pool_bytes[:176]
-        for target in ('deployed', 'latest'):
-            decoded_legacy = sc.decode_account('Pool', legacy_pool_bytes, idl_target=target)
+        # 176-byte legacy Pool decodes on both `deployed` and `latest` with withdrawer = 11111111..., while partial sizes fail closed
+        deployed_pool_bytes = base64.b64decode(VECTORS['accounts'][0]['data'])
+        latest_pool_bytes = base64.b64decode(VECTORS['latestAccounts'][0]['data'])
+        self.assertEqual(len(deployed_pool_bytes), 325)
+        self.assertEqual(len(latest_pool_bytes), 325)
+        for target, full_pool_bytes in (
+            ('deployed', deployed_pool_bytes),
+            ('latest', latest_pool_bytes),
+        ):
+            decoded_legacy = sc.decode_account('Pool', full_pool_bytes[:176], idl_target=target)
             self.assertEqual(decoded_legacy['withdrawer'], sc.Pubkey(b'\x00' * 32))
-            for bad_len in (175, 177, 195, 207):
+            self.assertIs(decoded_legacy['frozen'], False)
+            self.assertEqual(decoded_legacy['stake_window'], {'head_hour': 0, 'buckets': [0] * 25})
+            for bad_len in (175, 177, 195, 207, 208, 324):
                 with self.assertRaises(ValueError):
                     sc.decode_account('Pool', (full_pool_bytes + b'\x00' * 40)[:bad_len], idl_target=target)
             self.assertEqual(
@@ -778,11 +802,23 @@ class AccountAndMathTest(unittest.TestCase):
                                 p['destination'],
                                 idl_target=target,
                             )
-                        elif name == 'update_admin':
-                            sc_admin.update_admin_instruction(signer, p['new_admin'], idl_target=target)
-                        elif name == 'update_manager':
-                            sc_admin.update_manager_instruction(
+                        elif name == 'set_unwind_authority':
+                            sc_admin.set_unwind_authority_instruction(
+                                signer, p['unwind_authority'], idl_target=target
+                            )
+                        elif name == 'propose_admin':
+                            sc_admin.propose_admin_instruction(signer, p['new_admin'], idl_target=target)
+                        elif name == 'set_manager':
+                            sc_admin.set_manager_instruction(
                                 signer, int(p['pool_id']), p['new_manager'], idl_target=target
+                            )
+                        elif name == 'set_oracle':
+                            sc_admin.set_oracle_instruction(
+                                signer, int(p['pool_id']), p['new_oracle'], idl_target=target
+                            )
+                        elif name == 'set_withdrawer':
+                            sc_admin.set_withdrawer_instruction(
+                                signer, int(p['pool_id']), p['new_withdrawer'], idl_target=target
                             )
                         else:
                             self.fail(f'unhandled negative matrix instruction {name}')

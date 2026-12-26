@@ -979,7 +979,7 @@ export function createSynatraMcpRuntime(options = {}) {
   }
 
   function formatOnChainPool(pool, poolId, apiMeta = null) {
-    return {
+    const formatted = {
       poolId,
       symbol: extractPoolSymbol(apiMeta),
       poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
@@ -995,6 +995,10 @@ export function createSynatraMcpRuntime(options = {}) {
       receiptMaxSupply: String(pool.receiptMaxSupply),
       nonce: pool.nonce,
     }
+    if (pool.frozen !== undefined) {
+      formatted.frozen = Boolean(pool.frozen)
+    }
+    return formatted
   }
 
   async function fetchPoolsBatch(poolIds) {

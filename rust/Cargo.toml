@@ -1,6 +1,6 @@
 [package]
 name = "synatra-client"
-version = "0.3.0"
+version = "3.0.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Rust client for the Synatra staking program on Solana: public & admin codecs, PDAs, instructions, accounts."

@@ -63,47 +63,33 @@ describe('Public vs Admin Surface Separation', () => {
     expect(client.idl.instructions.map((i) => i.name)).toEqual(['stake_sol', 'stake_token', 'unstake'])
   })
 
-  test('SynatraAdminClient loads full promoted deployed IDL and matches latest role builders', async () => {
+  test('SynatraAdminClient exposes identical 20-instruction v3 ABI on deployed and latest IDL targets', async () => {
     const admin = new SynatraAdminClient(RPC_URL)
     const latestAdmin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
       idlTarget: 'latest',
     })
     expect(admin.surface).toBe('admin')
     expect(admin.idlTarget).toBe('deployed')
-    expect(admin.idl.instructions.length).toBe(16)
-
-    const signer = Keypair.generate().publicKey
-    const target = Keypair.generate().publicKey
-    expect(await admin.buildUpdateAdminInstruction(target, { signer })).toEqual(
-      await latestAdmin.buildUpdateAdminInstruction(target, { signer })
+    expect(admin.idl.instructions.length).toBe(20)
+    expect(latestAdmin.idl.instructions.length).toBe(20)
+    expect(admin.idl.instructions.map((i) => i.name)).toEqual(
+      latestAdmin.idl.instructions.map((i) => i.name)
     )
-    expect(await admin.buildUpdateManagerInstruction(0, target, { signer })).toEqual(
-      await latestAdmin.buildUpdateManagerInstruction(0, target, { signer })
+    expect(() => admin._requireMethod('nonexistentMethod')).toThrow(
+      /not available on IDL target "deployed"/
     )
-    expect(await admin.buildUpdateOracleInstruction(0, target, { signer })).toEqual(
-      await latestAdmin.buildUpdateOracleInstruction(0, target, { signer })
-    )
-    expect(await admin.buildUpdateWithdrawerInstruction(0, target, { signer })).toEqual(
-      await latestAdmin.buildUpdateWithdrawerInstruction(0, target, { signer })
-    )
-    expect(await admin.buildMigratePoolInstruction(0, { signer })).toEqual(
-      await latestAdmin.buildMigratePoolInstruction(0, { signer })
-    )
-    expect(
-      await admin.buildSetRatesInstruction(0, 100_000, 100_000, { signer, includeGlobal: true })
-    ).toEqual(
-      await latestAdmin.buildSetRatesInstruction(0, 100_000, 100_000, {
-        signer,
-        includeGlobal: true,
-      })
+    expect(() => latestAdmin._requireMethod('nonexistentMethod')).toThrow(
+      /not available on IDL target "latest"/
     )
   })
 
-  test('SynatraAdminClient builds unsigned instructions for all admin methods with zero private keys', async () => {
+  test('SynatraAdminClient builds unsigned instructions for all 20-ABI admin methods on both targets with zero private keys', async () => {
+    const deployedAdmin = new SynatraAdminClient(RPC_URL)
     const admin = new SynatraAdminClient(RPC_URL, null, undefined, 0, false, {
       idlTarget: 'latest',
     })
-    expect(admin.idl.instructions.length).toBe(16)
+    expect(deployedAdmin.idl.instructions.length).toBe(20)
+    expect(admin.idl.instructions.length).toBe(20)
 
     const signer = Keypair.generate().publicKey
     const manager = Keypair.generate().publicKey
@@ -113,10 +99,10 @@ describe('Public vs Admin Surface Separation', () => {
     const claimer = Keypair.generate().publicKey
     const destination = Keypair.generate().publicKey
 
-    const initIx = await admin.buildInitializeInstruction(signer, 0, false, { signer })
+    const initIx = await admin.buildInitializeInstruction(signer, { signer })
     expect(initIx.programId.equals(admin.programPublicKey)).toBe(true)
 
-    const createIx = await admin.buildCreatePoolInstruction(
+    const createSplIx = await admin.buildCreatePoolInstruction(
       {
         poolId: 2,
         manager,
@@ -126,20 +112,35 @@ describe('Public vs Admin Surface Separation', () => {
         stakeRate: 100_000,
         unstakeRate: 100_000,
         receiptMaxSupply: 1_000_000_000,
-        nonce: 0,
       },
       { signer }
     )
-    expect(createIx.keys.some((k) => k.pubkey.equals(getPoolPda(admin.programPublicKey, 2)))).toBe(true)
+    expect(createSplIx.keys.some((k) => k.pubkey.equals(getPoolPda(admin.programPublicKey, 2)))).toBe(true)
+    expect(createSplIx.keys[3].pubkey.equals(stakeToken)).toBe(true)
+
+    const createSolIx = await admin.buildCreatePoolInstruction(
+      {
+        poolId: 0,
+        manager,
+        stakeToken: null,
+        receiptToken,
+        stakeRate: 100_000,
+        unstakeRate: 100_000,
+        receiptMaxSupply: 1_000_000_000,
+      },
+      { signer }
+    )
+    expect(createSolIx.keys[3].pubkey.equals(admin.programPublicKey)).toBe(true)
 
     const ratesIx = await admin.buildSetRatesInstruction(0, 105_000, 104_500, { signer })
     expect(ratesIx.programId.equals(admin.programPublicKey)).toBe(true)
 
-    const limitIx = await admin.buildUpdateLimitInstruction(0, 5_000_000, { manager })
-    expect(limitIx.programId.equals(admin.programPublicKey)).toBe(true)
+    const maxSupplyIx = await admin.buildSetMaxSupplyInstruction(0, 5_000_000, { signer: manager })
+    expect(maxSupplyIx.programId.equals(admin.programPublicKey)).toBe(true)
 
     const fulfillSolIx = await admin.buildFulfillInstruction(0, 4, {
       signer,
+      fromTreasury: true,
       pool: { stakeToken: new PublicKey(SOL_MINT), receiptToken },
       claimRecord: { claimer },
     })
@@ -149,10 +150,14 @@ describe('Public vs Admin Surface Separation', () => {
 
     const fulfillTokIx = await admin.buildFulfillInstruction(1, 7, {
       signer,
+      fromTreasury: true,
       pool: { stakeToken, receiptToken },
       claimRecord: { claimer },
     })
-    expect(fulfillTokIx.keys.length).toBe(10)
+    expect(fulfillTokIx.keys.length).toBe(11)
+    expect(
+      fulfillTokIx.keys[6].pubkey.equals(getAta(getPoolPda(admin.programPublicKey, 1), stakeToken))
+    ).toBe(true)
 
     const withdrawSolIx = await admin.buildWithdrawInstruction(0, 500_000, destination, {
       manager,
@@ -166,20 +171,20 @@ describe('Public vs Admin Surface Separation', () => {
     })
     expect(withdrawTokIx.keys.some((k) => k.pubkey.equals(destination))).toBe(true)
 
-    const updateAdminIx = await admin.buildUpdateAdminInstruction(signer, { signer })
-    expect(updateAdminIx.programId.equals(admin.programPublicKey)).toBe(true)
+    expect((await admin.buildSetUnwindAuthorityInstruction(oracle, { signer })).keys).toHaveLength(2)
+    expect((await admin.buildProposeAdminInstruction(manager, { signer })).keys).toHaveLength(2)
+    expect((await admin.buildProposeAdminInstruction(null, { signer })).keys).toHaveLength(2)
+    expect((await admin.buildAcceptAdminInstruction({ signer: manager })).keys).toHaveLength(2)
+    expect((await admin.buildSetManagerInstruction(0, manager, { signer })).keys).toHaveLength(3)
+    expect((await admin.buildSetOracleInstruction(0, oracle, { signer })).keys).toHaveLength(3)
+    expect((await admin.buildSetWithdrawerInstruction(0, destination, { signer })).keys).toHaveLength(3)
+    expect((await admin.buildFreezeInstruction(0, { signer: manager })).keys).toHaveLength(3)
+    expect((await admin.buildFreezeInstruction(null, { signer })).keys[2].pubkey.equals(admin.programPublicKey)).toBe(true)
+    expect((await admin.buildUnfreezeInstruction(0, { signer })).keys).toHaveLength(3)
+    expect((await admin.buildUnwindInstruction({ signer: oracle })).keys).toHaveLength(2)
 
-    const updateManagerIx = await admin.buildUpdateManagerInstruction(0, manager, { signer })
-    expect(updateManagerIx.programId.equals(admin.programPublicKey)).toBe(true)
-
-    const updateOracleIx = await admin.buildUpdateOracleInstruction(0, oracle, { signer })
-    expect(updateOracleIx.programId.equals(admin.programPublicKey)).toBe(true)
-
-    const updateWithdrawerIx = await admin.buildUpdateWithdrawerInstruction(0, destination, { signer })
-    expect(updateWithdrawerIx.programId.equals(admin.programPublicKey)).toBe(true)
-
-    const migratePoolIx = await admin.buildMigratePoolInstruction(0, { signer })
-    expect(migratePoolIx.programId.equals(admin.programPublicKey)).toBe(true)
+    expect((await deployedAdmin.buildUnwindInstruction({ signer: oracle })).keys).toHaveLength(2)
+    expect((await deployedAdmin.buildSetMaxSupplyInstruction(0, 5_000_000, { signer: manager })).keys).toHaveLength(3)
   })
 
   test('public client builds unsigned stake/unstake instructions and composes Jupiter compute budget', async () => {
@@ -764,12 +769,12 @@ describe('Public vs Admin Surface Separation', () => {
         expect(group[i].keys.map((k) => k.pubkey.toBase58())).toEqual(group[0].keys.map((k) => k.pubkey.toBase58()))
       }
     }
-    expect(solStakeIxs[0].keys).toHaveLength(8) // stake_sol
-    expect(splStakeIxs[0].keys).toHaveLength(11) // stake_token
-    expect(solFulfillIxs[0].keys).toHaveLength(5) // fulfill_sol
-    expect(splFulfillIxs[0].keys).toHaveLength(10) // fulfill_token
-    expect(solWithdrawIxs[0].keys).toHaveLength(3) // withdraw_sol
-    expect(splWithdrawIxs[0].keys).toHaveLength(9) // withdraw_token
+    expect(solStakeIxs[0].keys).toHaveLength(9) // stake_sol
+    expect(splStakeIxs[0].keys).toHaveLength(12) // stake_token
+    expect(solFulfillIxs[0].keys).toHaveLength(6) // fulfill_sol
+    expect(splFulfillIxs[0].keys).toHaveLength(11) // fulfill_token
+    expect(solWithdrawIxs[0].keys).toHaveLength(4) // withdraw_sol
+    expect(splWithdrawIxs[0].keys).toHaveLength(10) // withdraw_token
 
     // Ambiguous raw Wrapped SOL mint without native SOL marker is rejected loudly
     await expect(
@@ -861,11 +866,27 @@ describe('Public vs Admin Surface Separation', () => {
       })
     ).rejects.toThrow(/Pool type mismatch/)
 
-    await expect(admin.buildUpdateAdminInstruction(PublicKey.default, { signer })).rejects.toThrow(
-      /default public key/
-    )
+    const deployedAdmin = new SynatraAdminClient(RPC_URL, null, '')
     await expect(
-      admin.buildUpdateManagerInstruction(0, PublicKey.default, { signer })
+      deployedAdmin.buildProposeAdminInstruction(PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      deployedAdmin.buildSetManagerInstruction(0, PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildSetUnwindAuthorityInstruction(PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildProposeAdminInstruction(PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildSetManagerInstruction(0, PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildSetOracleInstruction(0, PublicKey.default, { signer })
+    ).rejects.toThrow(/default public key/)
+    await expect(
+      admin.buildSetWithdrawerInstruction(0, PublicKey.default, { signer })
     ).rejects.toThrow(/default public key/)
     await expect(
       admin.buildCreatePoolInstruction(
@@ -1106,7 +1127,7 @@ describe('Public vs Admin Surface Separation', () => {
     expect(order).toEqual(['pool:start', 'claim:start'])
     releasePool()
     const ix = await ixPromise
-    expect(ix.keys).toHaveLength(10)
+    expect(ix.keys).toHaveLength(11)
   })
 
   test('hardens zap() parallelism/CU/ALT, pool discovery, Global check, validation, and getWithdrawableSol (#40)', async () => {
@@ -1427,21 +1448,24 @@ describe('Public vs Admin Surface Separation', () => {
     const claimer = Keypair.generate().publicKey
     const destination = Keypair.generate().publicKey
 
-    // 1. All 12 signed admin mutators (deployed + latest)
+    // 1. All signed admin mutators (deployed + latest Case 2)
     const sentPayloads = []
+    const deployedMutAdmin = new SynatraAdminClient(RPC_URL, signer, '', 1500, false)
     const admin = new SynatraAdminClient(RPC_URL, signer, '', 1500, false, {
       idlTarget: 'latest',
     })
-    admin.connection.getLatestBlockhash = async () => ({
-      blockhash: Keypair.generate().publicKey.toBase58(),
-      lastValidBlockHeight: 500,
-    })
-    admin.connection.sendRawTransaction = async (raw) => {
-      const tx = VersionedTransaction.deserialize(raw)
-      sentPayloads.push(tx)
-      return `sig-admin-${sentPayloads.length}`
+    for (const inst of [deployedMutAdmin, admin]) {
+      inst.connection.getLatestBlockhash = async () => ({
+        blockhash: Keypair.generate().publicKey.toBase58(),
+        lastValidBlockHeight: 500,
+      })
+      inst.connection.sendRawTransaction = async (raw) => {
+        const tx = VersionedTransaction.deserialize(raw)
+        sentPayloads.push(tx)
+        return `sig-admin-${sentPayloads.length}`
+      }
+      inst.connection.confirmTransaction = async () => ({ value: { err: null } })
     }
-    admin.connection.confirmTransaction = async () => ({ value: { err: null } })
 
     const solPool = {
       id: 0,
@@ -1465,15 +1489,17 @@ describe('Public vs Admin Surface Separation', () => {
       receiptMaxSupply: 1_000_000,
       nonce: 2,
     }
-    admin.getPool = async (poolId) => (Number(poolId) === 0 ? solPool : splPool)
-    admin.getClaimRecord = async (poolId, nonce) => ({
-      poolId: Number(poolId),
-      nonce: Number(nonce),
-      claimer,
-      fulfilled: false,
-    })
+    for (const inst of [deployedMutAdmin, admin]) {
+      inst.getPool = async (poolId) => (Number(poolId) === 0 ? solPool : splPool)
+      inst.getClaimRecord = async (poolId, nonce) => ({
+        poolId: Number(poolId),
+        nonce: Number(nonce),
+        claimer,
+        fulfilled: false,
+      })
+    }
 
-    expect(await admin.initialize(signer.publicKey, 0, false)).toBe('sig-admin-1')
+    expect(await admin.initialize(signer.publicKey)).toBe('sig-admin-1')
     expect(
       await admin.createPool({
         poolId: 2,
@@ -1487,22 +1513,29 @@ describe('Public vs Admin Surface Separation', () => {
       })
     ).toBe('sig-admin-2')
     expect(await admin.setRates(0, 105_000, 104_500)).toBe('sig-admin-3')
-    expect(await admin.updateLimit(1, 5_000_000)).toBe('sig-admin-4')
-    expect(await admin.fulfillSol(0, 1)).toBe('sig-admin-5')
-    expect(await admin.fulfillToken(1, 2)).toBe('sig-admin-6')
+    expect(await admin.setMaxSupply(1, 5_000_000)).toBe('sig-admin-4')
+    expect(await admin.fulfillSol(0, 1, { fromTreasury: true })).toBe('sig-admin-5')
+    expect(await admin.fulfillToken(1, 2, { fromTreasury: true })).toBe('sig-admin-6')
     expect(await admin.fulfill(0, 1)).toBe('sig-admin-7')
-    expect(await admin.fulfill(1, 2)).toBe('sig-admin-8')
+    expect(await admin.fulfill(1, 2, { fromTreasury: true })).toBe('sig-admin-8')
     expect(await admin.withdrawSol(0, 1_000, destination)).toBe('sig-admin-9')
     expect(await admin.withdrawToken(1, 1_000, stakeToken, destination)).toBe('sig-admin-10')
     expect(await admin.withdraw(0, 1_000, destination)).toBe('sig-admin-11')
     expect(await admin.withdraw(1, 1_000, destination)).toBe('sig-admin-12')
-    expect(await admin.updateAdmin(manager)).toBe('sig-admin-13')
-    expect(await admin.updateManager(0, manager)).toBe('sig-admin-14')
-    expect(await admin.updateOracle(0, oracle)).toBe('sig-admin-15')
-    expect(await admin.updateWithdrawer(0, destination)).toBe('sig-admin-16')
-    expect(await admin.migratePool(0)).toBe('sig-admin-17')
+    expect(await admin.setUnwindAuthority(oracle)).toBe('sig-admin-13')
+    expect(await admin.proposeAdmin(manager)).toBe('sig-admin-14')
+    expect(await admin.acceptAdmin()).toBe('sig-admin-15')
+    expect(await admin.setManager(0, manager)).toBe('sig-admin-16')
+    expect(await admin.setOracle(0, oracle)).toBe('sig-admin-17')
+    expect(await admin.setWithdrawer(0, destination)).toBe('sig-admin-18')
+    expect(await admin.freeze(0)).toBe('sig-admin-19')
+    expect(await admin.unfreeze(0)).toBe('sig-admin-20')
+    expect(await admin.unwind()).toBe('sig-admin-21')
 
-    expect(sentPayloads).toHaveLength(17)
+    expect(await deployedMutAdmin.setMaxSupply(1, 5_000_000)).toBe('sig-admin-22')
+    expect(await deployedMutAdmin.unwind()).toBe('sig-admin-23')
+
+    expect(sentPayloads).toHaveLength(23)
     for (const tx of sentPayloads) {
       // Every signed admin tx includes priority fee + instruction and valid signature
       expect(tx.message.compiledInstructions.length).toBe(2)
@@ -1566,13 +1599,14 @@ describe('Public vs Admin Surface Separation', () => {
     await expect(client.getPool(0)).rejects.toThrow('Invalid Pool account owner')
 
     const vectors = JSON.parse(fs.readFileSync(path.join(ROOT, 'test', 'vectors.json'), 'utf8'))
-    const fullPool208 = Buffer.from(vectors.accounts.find((a) => a.name === 'Pool').data, 'base64')
-    expect(fullPool208.length).toBe(208)
-    const buf176 = new Uint8Array(fullPool208.subarray(0, 176))
-    const buf177 = new Uint8Array(fullPool208.subarray(0, 177))
-    const buf207 = new Uint8Array(fullPool208.subarray(0, 207))
+    const fullPool325 = Buffer.from(vectors.accounts.find((a) => a.name === 'Pool').data, 'base64')
+    expect(fullPool325.length).toBe(325)
+    const buf176 = new Uint8Array(fullPool325.subarray(0, 176))
+    const buf177 = new Uint8Array(fullPool325.subarray(0, 177))
+    const buf208 = new Uint8Array(fullPool325.subarray(0, 208))
+    const buf324 = new Uint8Array(fullPool325.subarray(0, 324))
     const buf336 = new Uint8Array(336).fill(0xa5)
-    buf336.set(fullPool208, 0)
+    buf336.set(fullPool325, 0)
 
     for (const buf of [buf176, buf336]) {
       client.connection.getAccountInfo = async () => ({
@@ -1587,7 +1621,7 @@ describe('Public vs Admin Surface Separation', () => {
       )
       await expect(client.getPool(1)).resolves.toEqual(expected)
     }
-    for (const badBuf of [buf177, buf207]) {
+    for (const badBuf of [buf177, buf208, buf324]) {
       client.connection.getAccountInfo = async () => ({
         data: badBuf,
         owner: client.programPublicKey,
