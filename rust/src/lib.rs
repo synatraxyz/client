@@ -908,8 +908,8 @@ pub fn unstake_with_config(
 }
 
 /// Burn `receipt_amount` receipt tokens from a decoded [`Pool`], optionally populating SPL
-/// treasury ATAs (`from_treasury = true`) for instant payout during protocol unwind on
-/// [`IdlTarget::Latest`].
+/// treasury ATAs (`from_treasury = true`) for instant payout during protocol unwind (supported on
+/// both [`IdlTarget::Deployed`] and [`IdlTarget::Latest`]).
 ///
 /// # Errors
 ///
@@ -1147,7 +1147,7 @@ pub fn decode_account_for(
             out.insert("state".to_owned(), Field::ProtocolState(g.state));
             Ok(out)
         }
-        ("Pool", _) => {
+        ("Pool", IdlSurface::Public | IdlSurface::Admin) => {
             let p = Pool::decode_for(data, target)?;
             out.insert("id".to_owned(), Field::U64(p.id));
             out.insert("manager".to_owned(), Field::Pubkey(p.manager));
@@ -1173,7 +1173,7 @@ pub fn decode_account_for(
             out.insert("frozen".to_owned(), Field::Bool(p.frozen));
             Ok(out)
         }
-        ("ClaimRecord", _) => {
+        ("ClaimRecord", IdlSurface::Public | IdlSurface::Admin) => {
             let c = ClaimRecord::decode(data)?;
             out.insert("pool_id".to_owned(), Field::U64(c.pool_id));
             out.insert("claimer".to_owned(), Field::Pubkey(c.claimer));
@@ -1183,7 +1183,7 @@ pub fn decode_account_for(
             out.insert("fulfilled".to_owned(), Field::Bool(c.fulfilled));
             Ok(out)
         }
-        _ => Err(Error::UnknownAccount(name.to_owned())),
+        (_, IdlSurface::Public | IdlSurface::Admin) => Err(Error::UnknownAccount(name.to_owned())),
     }
 }
 
@@ -1249,13 +1249,13 @@ impl Global {
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or
     /// [`Error::InvalidAccountData`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
-        let Some(disc) = data.get(..8) else {
+        let Some((disc, rest)) = data.split_first_chunk::<8>() else {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         };
-        if disc != GLOBAL_DISCRIMINATOR {
+        if *disc != GLOBAL_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
         }
-        let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let mut cursor = Cursor::new(rest);
         let admin = cursor.read_pubkey("Global")?;
         let count = cursor.read_u64("Global")?;
         let pending_admin = cursor.read_pubkey("Global")?;
@@ -1295,13 +1295,13 @@ impl Pool {
     ///
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
-        let Some(disc) = data.get(..8) else {
+        let Some((disc, rest)) = data.split_first_chunk::<8>() else {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         };
-        if disc != POOL_DISCRIMINATOR {
+        if *disc != POOL_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
         }
-        let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let mut cursor = Cursor::new(rest);
         let id = cursor.read_u64("Pool")?;
         let manager = cursor.read_pubkey("Pool")?;
         let oracle = cursor.read_pubkey("Pool")?;
@@ -1362,13 +1362,13 @@ impl ClaimRecord {
     ///
     /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
-        let Some(disc) = data.get(..8) else {
+        let Some((disc, rest)) = data.split_first_chunk::<8>() else {
             return Err(Error::WrongDiscriminator("ClaimRecord".to_owned()));
         };
-        if disc != CLAIM_RECORD_DISCRIMINATOR {
+        if *disc != CLAIM_RECORD_DISCRIMINATOR {
             return Err(Error::WrongDiscriminator("ClaimRecord".to_owned()));
         }
-        let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
+        let mut cursor = Cursor::new(rest);
         Ok(Self {
             pool_id: cursor.read_u64("ClaimRecord")?,
             claimer: cursor.read_pubkey("ClaimRecord")?,

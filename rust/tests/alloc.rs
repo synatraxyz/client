@@ -225,8 +225,7 @@ fn check_case2_builder_allocation_budgets() {
         nonce: 42,
         receipt_amount: 1_000,
     };
-    let (_, allocs) =
-        measure(|| unstake_with_params(&user, &unstake_params, None, &latest_cfg));
+    let (_, allocs) = measure(|| unstake_with_params(&user, &unstake_params, None, &latest_cfg));
     assert_eq!(allocs, 2, "unstake_with_params(Latest) must be 2 allocs");
 
     let (_, allocs) = measure(|| admin::set_unwind_authority(&user, &admin_pk));

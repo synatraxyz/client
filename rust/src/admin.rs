@@ -387,7 +387,11 @@ pub fn fulfill_token_from_treasury_with_config(
         meta(claim_record, false, true),
         meta(*stake_token, false, false),
         meta(*claimer, false, false),
-        meta(associated_token_address(source_owner, stake_token), false, true),
+        meta(
+            associated_token_address(source_owner, stake_token),
+            false,
+            true,
+        ),
         meta(claimer_ata, false, true),
         meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
         meta(TOKEN_PROGRAM_ID, false, false),
@@ -721,7 +725,10 @@ pub fn set_unwind_authority_with_config(
 /// # Errors
 ///
 /// See [`set_unwind_authority_with_config`].
-pub fn set_unwind_authority(signer: &Pubkey, unwind_authority: &Pubkey) -> Result<Instruction, Error> {
+pub fn set_unwind_authority(
+    signer: &Pubkey,
+    unwind_authority: &Pubkey,
+) -> Result<Instruction, Error> {
     set_unwind_authority_with_config(signer, unwind_authority, &ClientConfig::deployed())
 }
 
@@ -824,7 +831,11 @@ pub fn set_manager_with_config(
 /// # Errors
 ///
 /// See [`set_manager_with_config`].
-pub fn set_manager(signer: &Pubkey, pool_id: u64, new_manager: &Pubkey) -> Result<Instruction, Error> {
+pub fn set_manager(
+    signer: &Pubkey,
+    pool_id: u64,
+    new_manager: &Pubkey,
+) -> Result<Instruction, Error> {
     set_manager_with_config(signer, pool_id, new_manager, &ClientConfig::deployed())
 }
 

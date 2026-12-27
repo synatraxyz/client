@@ -143,10 +143,7 @@ export class SynatraAdminClient extends SynatraCore {
   }
 
   decodePoolAccount(data) {
-    return normalizePoolAccount(
-      decodePoolAccountBytes(this.program.coder.accounts, this.idlTarget, data),
-      this.idlTarget
-    )
+    return normalizePoolAccount(decodePoolAccountBytes(this.program.coder.accounts, data))
   }
 
   decodeClaimRecordAccount(data) {
@@ -193,11 +190,7 @@ export class SynatraAdminClient extends SynatraCore {
     if (!accountInfo.owner || !accountInfo.owner.equals(this.programPublicKey)) {
       throw new Error('Invalid pool account owner')
     }
-    const decoded = decodePoolAccountBytes(
-      this.program.coder.accounts,
-      this.idlTarget,
-      accountInfo.data
-    )
+    const decoded = decodePoolAccountBytes(this.program.coder.accounts, accountInfo.data)
     if (decoded.stakeToken.toBase58() !== SOLANA_TOKEN_ADDRESS) {
       throw new Error('Pool is not a native SOL pool')
     }
