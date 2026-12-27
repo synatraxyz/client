@@ -21,9 +21,11 @@ pub mod admin;
 
 use std::collections::BTreeMap;
 use std::fmt;
+#[cfg(feature = "idl-json")]
 use std::sync::OnceLock;
 
 use curve25519_dalek::edwards::CompressedEdwardsY;
+#[cfg(feature = "idl-json")]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -344,12 +346,25 @@ impl fmt::Debug for Pubkey {
     }
 }
 
+/// Return the raw canonical cluster-agnostic IDL JSON string for a given target and surface.
+#[must_use]
+pub const fn idl_json_for(target: IdlTarget, surface: IdlSurface) -> &'static str {
+    match (target, surface) {
+        (IdlTarget::Deployed, IdlSurface::Public) => IDL_DEPLOYED_PUBLIC_JSON,
+        (IdlTarget::Deployed, IdlSurface::Admin) => IDL_DEPLOYED_JSON,
+        (IdlTarget::Latest, IdlSurface::Public) => IDL_LATEST_PUBLIC_JSON,
+        (IdlTarget::Latest, IdlSurface::Admin) => IDL_LATEST_JSON,
+    }
+}
+
+#[cfg(feature = "idl-json")]
 #[allow(clippy::expect_used)] // Compile-time embedded canonical IDL strings are verified by tests.
 fn parse_bundled_idl(raw: &str) -> Value {
     serde_json::from_str(raw).expect("the bundled IDL is valid JSON")
 }
 
 /// The parsed legacy bundled public IDL (`synatra-idl.json`).
+#[cfg(feature = "idl-json")]
 #[must_use]
 pub fn idl() -> &'static Value {
     static IDL: OnceLock<Value> = OnceLock::new();
@@ -357,6 +372,7 @@ pub fn idl() -> &'static Value {
 }
 
 /// Return the parsed canonical cluster-agnostic IDL for a given target and surface.
+#[cfg(feature = "idl-json")]
 #[must_use]
 pub fn idl_for(target: IdlTarget, surface: IdlSurface) -> &'static Value {
     match (target, surface) {
@@ -1102,138 +1118,73 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn parse_discriminator(value: &Value, name: &str) -> Result<[u8; 8], Error> {
-    let arr = value
-        .as_array()
-        .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing discriminator array")))?;
-    if arr.len() != 8 {
-        return Err(Error::InvalidAccountData(format!(
-            "{name}: expected 8-byte discriminator, got {}",
-            arr.len()
-        )));
-    }
-    let mut disc = [0u8; 8];
-    for (slot, byte_val) in disc.iter_mut().zip(arr.iter()) {
-        let raw = byte_val.as_u64().ok_or_else(|| {
-            Error::InvalidAccountData(format!("{name}: non-integer discriminator byte"))
-        })?;
-        *slot = u8::try_from(raw).map_err(|_| {
-            Error::InvalidAccountData(format!("{name}: discriminator byte {raw} out of u8 range"))
-        })?;
-    }
-    Ok(disc)
-}
-
 /// Decode an account's raw data using a specific IDL target and surface.
 ///
 /// # Errors
 ///
-/// Returns [`Error::UnknownAccount`] if `name` is missing from the IDL,
+/// Returns [`Error::UnknownAccount`] if `name` is not present on `surface`,
 /// [`Error::WrongDiscriminator`] if `data` is shorter than 8 bytes or has the wrong
 /// discriminator, [`Error::TooShort`] if `data` is truncated, [`Error::InvalidBool`] if a
-/// Borsh boolean byte is outside `0..=1`, or [`Error::InvalidAccountData`] if the IDL schema
-/// contains an unexpected field definition.
+/// Borsh boolean byte is outside `0..=1`, or [`Error::InvalidAccountData`] if an enum
+/// discriminant is invalid.
 pub fn decode_account_for(
     name: &str,
     data: &[u8],
     target: IdlTarget,
     surface: IdlSurface,
 ) -> Result<BTreeMap<String, Field>, Error> {
-    let idl = idl_for(target, surface);
-    let acc_entry = idl
-        .get("accounts")
-        .and_then(Value::as_array)
-        .and_then(|all| {
-            all.iter()
-                .find(|a| a.get("name").and_then(Value::as_str) == Some(name))
-        })
-        .ok_or_else(|| Error::UnknownAccount(name.to_owned()))?;
-    let discriminator =
-        parse_discriminator(acc_entry.get("discriminator").unwrap_or(&Value::Null), name)?;
-    let fields = idl
-        .get("types")
-        .and_then(Value::as_array)
-        .and_then(|all| {
-            all.iter()
-                .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
-        })
-        .and_then(|t| t.get("type"))
-        .and_then(|t| t.get("fields"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| Error::UnknownAccount(name.to_owned()))?;
-    let Some(disc) = data.get(..8) else {
-        return Err(Error::WrongDiscriminator(name.to_owned()));
-    };
-    if disc != discriminator {
-        return Err(Error::WrongDiscriminator(name.to_owned()));
-    }
-    let rest = data.get(8..).unwrap_or(&[]);
-    let mut cursor = Cursor::new(rest);
     let mut out = BTreeMap::new();
-    for field in fields {
-        let field_name = field
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing field name")))?;
-        if name == "Pool" && data.len() == 176 {
-            match field_name {
-                "withdrawer" => {
-                    out.insert(field_name.to_owned(), Field::Pubkey(SYSTEM_PROGRAM_ID));
-                    continue;
-                }
-                "stake_window" | "unstake_window" => {
-                    out.insert(
-                        field_name.to_owned(),
-                        Field::RollingRateWindow(RollingRateWindow::ZERO),
-                    );
-                    continue;
-                }
-                "frozen" => {
-                    out.insert(field_name.to_owned(), Field::Bool(false));
-                    continue;
-                }
-                _ => {}
-            }
+    match (name, surface) {
+        ("Global", IdlSurface::Admin) => {
+            let g = Global::decode_for(data, target)?;
+            out.insert("admin".to_owned(), Field::Pubkey(g.admin));
+            out.insert("count".to_owned(), Field::U64(g.count));
+            out.insert("pending_admin".to_owned(), Field::Pubkey(g.pending_admin));
+            out.insert(
+                "unwind_authority".to_owned(),
+                Field::Pubkey(g.unwind_authority),
+            );
+            out.insert("state".to_owned(), Field::ProtocolState(g.state));
+            Ok(out)
         }
-        let Some(raw_type) = field.get("type") else {
-            return Err(Error::InvalidAccountData(format!(
-                "{name}.{field_name}: missing field type"
-            )));
-        };
-        let value = if let Some(kind) = raw_type.as_str() {
-            match kind {
-                "u64" => Field::U64(cursor.read_u64(name)?),
-                "pubkey" => Field::Pubkey(cursor.read_pubkey(name)?),
-                "bool" => Field::Bool(cursor.read_bool(name)?),
-                other => {
-                    return Err(Error::InvalidAccountData(format!(
-                        "{name}.{field_name}: unsupported IDL type {other}"
-                    )));
-                }
-            }
-        } else if let Some(defined_name) = raw_type
-            .get("defined")
-            .and_then(|d| d.get("name").and_then(Value::as_str).or_else(|| d.as_str()))
-        {
-            match defined_name {
-                "ProtocolState" => Field::ProtocolState(cursor.read_protocol_state(name)?),
-                "RollingRateWindow" => {
-                    Field::RollingRateWindow(cursor.read_rolling_rate_window(name)?)
-                }
-                other => {
-                    return Err(Error::InvalidAccountData(format!(
-                        "{name}.{field_name}: unsupported defined IDL type {other}"
-                    )));
-                }
-            }
-        } else {
-            return Err(Error::InvalidAccountData(format!(
-                "{name}.{field_name}: unsupported IDL type {raw_type}"
-            )));
-        };
-        out.insert(field_name.to_owned(), value);
+        ("Pool", _) => {
+            let p = Pool::decode_for(data, target)?;
+            out.insert("id".to_owned(), Field::U64(p.id));
+            out.insert("manager".to_owned(), Field::Pubkey(p.manager));
+            out.insert("oracle".to_owned(), Field::Pubkey(p.oracle));
+            out.insert("stake_token".to_owned(), Field::Pubkey(p.stake_token));
+            out.insert("receipt_token".to_owned(), Field::Pubkey(p.receipt_token));
+            out.insert("stake_rate".to_owned(), Field::U64(p.stake_rate));
+            out.insert("unstake_rate".to_owned(), Field::U64(p.unstake_rate));
+            out.insert(
+                "receipt_max_supply".to_owned(),
+                Field::U64(p.receipt_max_supply),
+            );
+            out.insert("nonce".to_owned(), Field::U64(p.nonce));
+            out.insert("withdrawer".to_owned(), Field::Pubkey(p.withdrawer));
+            out.insert(
+                "stake_window".to_owned(),
+                Field::RollingRateWindow(p.stake_window),
+            );
+            out.insert(
+                "unstake_window".to_owned(),
+                Field::RollingRateWindow(p.unstake_window),
+            );
+            out.insert("frozen".to_owned(), Field::Bool(p.frozen));
+            Ok(out)
+        }
+        ("ClaimRecord", _) => {
+            let c = ClaimRecord::decode(data)?;
+            out.insert("pool_id".to_owned(), Field::U64(c.pool_id));
+            out.insert("claimer".to_owned(), Field::Pubkey(c.claimer));
+            out.insert("nonce".to_owned(), Field::U64(c.nonce));
+            out.insert("receipt_amount".to_owned(), Field::U64(c.receipt_amount));
+            out.insert("unstake_rate".to_owned(), Field::U64(c.unstake_rate));
+            out.insert("fulfilled".to_owned(), Field::Bool(c.fulfilled));
+            Ok(out)
+        }
+        _ => Err(Error::UnknownAccount(name.to_owned())),
     }
-    Ok(out)
 }
 
 /// Decode a `Pool`, `ClaimRecord`, or `Global` account's raw data into its IDL fields.

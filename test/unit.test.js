@@ -5,7 +5,7 @@
  */
 
 import { SynatraClient, SOLANA_TOKEN_ADDRESS, getAta, getPda } from "../SynatraClient.js";
-import { BN, asPublicKey } from "../src/core.js";
+import { asPublicKey } from "../src/core.js";
 import { Keypair, PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 
@@ -205,17 +205,21 @@ describe("SynatraClient", () => {
     }
 
     async function makePoolAccountInfo(client, { id, stakeToken, receiptToken, stakeRate = 105_000, unstakeRate = 104_500, nonce = 7 }) {
+      const zeroWindow = { headHour: 0n, buckets: Array(25).fill(0) };
       const data = await client.program.coder.accounts.encode('pool', {
-        id: new BN(id),
+        id: BigInt(id),
         manager: testKeypair.publicKey,
         oracle: testKeypair.publicKey,
         stakeToken,
         receiptToken,
-        stakeRate: new BN(stakeRate),
-        unstakeRate: new BN(unstakeRate),
-        receiptMaxSupply: new BN(10_000_000_000),
-        nonce: new BN(nonce),
+        stakeRate: BigInt(stakeRate),
+        unstakeRate: BigInt(unstakeRate),
+        receiptMaxSupply: 10_000_000_000n,
+        nonce: BigInt(nonce),
         withdrawer: testKeypair.publicKey,
+        stakeWindow: zeroWindow,
+        unstakeWindow: zeroWindow,
+        frozen: false,
       });
       return { data, owner: client.programPublicKey, lamports: 1, executable: false };
     }

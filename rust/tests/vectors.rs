@@ -54,24 +54,44 @@ fn check_vec(ix: Instruction, want: &Value, label: &str) {
 
 #[test]
 fn bundled_idls_match_repo_idls() {
-    let root: Value = serde_json::from_str(include_str!("../../synatra-idl.json")).unwrap();
-    assert_eq!(idl(), &root);
+    assert_eq!(IDL_JSON, include_str!("../../synatra-idl.json"));
     assert_eq!(
-        idl_for(IdlTarget::Deployed, IdlSurface::Admin),
-        &serde_json::from_str::<Value>(include_str!("../../idl/deployed.json")).unwrap()
+        idl_json_for(IdlTarget::Deployed, IdlSurface::Admin),
+        include_str!("../../idl/deployed.json")
     );
     assert_eq!(
-        idl_for(IdlTarget::Deployed, IdlSurface::Public),
-        &serde_json::from_str::<Value>(include_str!("../../idl/deployed-public.json")).unwrap()
+        idl_json_for(IdlTarget::Deployed, IdlSurface::Public),
+        include_str!("../../idl/deployed-public.json")
     );
     assert_eq!(
-        idl_for(IdlTarget::Latest, IdlSurface::Admin),
-        &serde_json::from_str::<Value>(include_str!("../../idl/latest.json")).unwrap()
+        idl_json_for(IdlTarget::Latest, IdlSurface::Admin),
+        include_str!("../../idl/latest.json")
     );
     assert_eq!(
-        idl_for(IdlTarget::Latest, IdlSurface::Public),
-        &serde_json::from_str::<Value>(include_str!("../../idl/latest-public.json")).unwrap()
+        idl_json_for(IdlTarget::Latest, IdlSurface::Public),
+        include_str!("../../idl/latest-public.json")
     );
+    #[cfg(feature = "idl-json")]
+    {
+        let root: Value = serde_json::from_str(include_str!("../../synatra-idl.json")).unwrap();
+        assert_eq!(idl(), &root);
+        assert_eq!(
+            idl_for(IdlTarget::Deployed, IdlSurface::Admin),
+            &serde_json::from_str::<Value>(include_str!("../../idl/deployed.json")).unwrap()
+        );
+        assert_eq!(
+            idl_for(IdlTarget::Deployed, IdlSurface::Public),
+            &serde_json::from_str::<Value>(include_str!("../../idl/deployed-public.json")).unwrap()
+        );
+        assert_eq!(
+            idl_for(IdlTarget::Latest, IdlSurface::Admin),
+            &serde_json::from_str::<Value>(include_str!("../../idl/latest.json")).unwrap()
+        );
+        assert_eq!(
+            idl_for(IdlTarget::Latest, IdlSurface::Public),
+            &serde_json::from_str::<Value>(include_str!("../../idl/latest-public.json")).unwrap()
+        );
+    }
     assert_eq!(
         program_id().to_string(),
         vectors()["programId"].as_str().unwrap()

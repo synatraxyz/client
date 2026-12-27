@@ -1,8 +1,6 @@
-import { Buffer } from 'buffer'
 import { ADMIN_IDLS } from './src/idls-admin.js'
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
-  BN,
   JUPITER_V6_ALLOWED_PROGRAMS,
   PublicKey,
   RATE_SCALE,
@@ -48,7 +46,6 @@ export {
   toExactU64,
 }
 
-// Anchor verifies the discriminator, but can accept a partial trailing u64.
 // Require the full IDL layout and expose only this view, including for slices of larger buffers.
 function decodeAccount(coder, name, data) {
   if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
@@ -58,7 +55,17 @@ function decodeAccount(coder, name, data) {
   if (data.byteLength < size) {
     throw new RangeError(`${name} account requires at least ${size} bytes, got ${data.byteLength}`)
   }
-  return coder.decode(name, Buffer.from(data.buffer, data.byteOffset, size))
+  return coder.decode(name, data.subarray(0, size))
+}
+
+function isNumericLikeObject(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof value.toString === 'function' &&
+    value.toString !== Object.prototype.toString &&
+    /^-?\d+$/.test(value.toString(10))
+  )
 }
 
 function normalizeProtocolState(state) {
@@ -269,7 +276,7 @@ export class SynatraAdminClient extends SynatraCore {
         (count !== null &&
           typeof count === 'object' &&
           !Array.isArray(count) &&
-          !BN.isBN(count)))
+          !isNumericLikeObject(count)))
     ) {
       resolvedOpts = count || {}
     } else {

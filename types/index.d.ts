@@ -1,4 +1,3 @@
-import type { AnchorProvider, Program, Provider } from '@coral-xyz/anchor';
 import type {
   Commitment,
   Connection,
@@ -13,6 +12,49 @@ export type IdlTarget = 'deployed' | 'latest';
 export type IdlSurface = 'public' | 'admin';
 export type U64 = number | string;
 export type U64Input = number | bigint | string;
+
+export interface ProviderLike {
+  connection: Connection;
+  wallet?: WalletLike | Record<string, unknown>;
+  publicKey?: PublicKey;
+  opts?: { commitment?: Commitment; [key: string]: unknown };
+}
+
+export interface AccountsCoderLike {
+  size(accountName: string): number;
+  decode<T = Record<string, unknown>>(accountName: string, data: Uint8Array): T;
+  encode(accountName: string, account: Record<string, unknown>): Promise<Uint8Array>;
+}
+
+export interface InstructionCoderLike {
+  encode(instructionName: string, args: unknown[] | Record<string, unknown>): Uint8Array;
+}
+
+export interface MethodBuilderLike {
+  accounts(accounts: Record<string, PublicKey | string | null | undefined>): {
+    instruction(): Promise<TransactionInstruction>;
+  };
+  accountsStrict?(accounts: Record<string, PublicKey | string | null | undefined>): {
+    instruction(): Promise<TransactionInstruction>;
+  };
+  instruction(): Promise<TransactionInstruction>;
+}
+
+export interface AccountNamespaceLike {
+  fetch(address: PublicKey | string): Promise<Record<string, unknown>>;
+}
+
+export interface ProgramLike {
+  programId: PublicKey;
+  idl: Record<string, unknown>;
+  provider: ProviderLike;
+  coder: {
+    accounts: AccountsCoderLike;
+    instruction: InstructionCoderLike;
+  };
+  methods: Record<string, (...args: unknown[]) => MethodBuilderLike>;
+  account: Record<string, AccountNamespaceLike>;
+}
 
 export interface WalletLike {
   publicKey: PublicKey;
@@ -130,8 +172,8 @@ export declare class SynatraClient {
   programPublicKey: PublicKey;
   idl: Record<string, unknown>;
   connection: Connection;
-  provider: AnchorProvider;
-  program: Program;
+  provider: ProviderLike;
+  program: ProgramLike;
   priorityFeeMicroLamports: number;
   globalPublicKey: PublicKey;
   userPublicKey: PublicKey | undefined;
@@ -152,7 +194,7 @@ export declare class SynatraClient {
 
   setWallet(wallet: WalletLike | null | undefined): void;
   removeWallet(): void;
-  setProvider(provider: Provider): void;
+  setProvider(provider: ProviderLike): void;
   setPriorityFee(priorityFeeMicroLamports: number): void;
 
   getPool(poolId: U64Input): Promise<PoolAccount | null>;

@@ -179,7 +179,7 @@ simulation with `--enable-build`. It is not part of the npm package.
 
 ## Security & Dependency Notes
 
-- **Anchor isolation & `toml@3.0.0` advisory (`#53`)**: `@coral-xyz/anchor` runtime usage is isolated strictly to `src/core.js`. The 6 upstream advisories against transitive `toml@3.0.0` (`GHSA-v5mp-jgw5-2x6j`, `GHSA-h895-cgqg-jf52`, `GHSA-82x6-q7mm-w9cf`, `GHSA-9qmh-m7c6-f92p`, `GHSA-4qx8-w7c3-pj3p`, `GHSA-9j65-hcg3-gc64`) are **not reachable at runtime** because `synatra-client` never invokes `anchor.workspace` (`Anchor.toml` loading). Tracking removal of `@coral-xyz/anchor` for `3.0.0` in [synatraxyz/client#53](https://github.com/synatraxyz/client/issues/53).
+- **Minimal production dependencies (`#53`)**: `@coral-xyz/anchor` and `buffer` have been removed from production `dependencies` (only `@solana/web3.js` remains). All instruction and account serialization uses the pure `Uint8Array`/`DataView` Borsh IDL codec in `src/codec.js`, verified byte-for-byte against `@coral-xyz/anchor` (dev-only) and `test/vectors.json`. `npm audit --omit=dev` reports zero production vulnerabilities.
 - **Router `zap()` hardening**: `zap(poolId, swapInstructions, stakeAmount, opts)` validates instruction structure, canonical Base64 data, and Base58 public keys, rejects instructions targeting `programPublicKey` or foreign signers, and accepts `{ allowedProgramIds: JUPITER_V6_ALLOWED_PROGRAMS }` to strictly allowlist router program IDs.
 
 ## Testing

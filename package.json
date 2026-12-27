@@ -55,7 +55,7 @@
     "test:offline": "npm run typecheck && node --experimental-vm-modules node_modules/jest/bin/jest.js",
     "check:offline": "npm run idl:check && npm run api:types:check && npm run test:offline && npm run test:python && npm run test:rust",
     "test:python": "cd python && python3 -m unittest discover -s tests",
-    "test:rust": "cargo test --manifest-path rust/Cargo.toml",
+    "test:rust": "cargo test --manifest-path rust/Cargo.toml && cargo test --manifest-path rust/Cargo.toml --features idl-json",
     "test:all": "npm run check:offline",
     "audit:prod": "npm audit --omit=dev",
     "idl:sync": "node scripts/sync-idls.mjs",
@@ -94,11 +94,10 @@
   },
   "homepage": "https://github.com/synatraxyz/client#readme",
   "dependencies": {
-    "@coral-xyz/anchor": "^0.32.1",
-    "@solana/web3.js": "^1.98.0",
-    "buffer": "6.0.3"
+    "@solana/web3.js": "^1.98.0"
   },
   "devDependencies": {
+    "@coral-xyz/anchor": "^0.32.1",
     "@solana/spl-token": "^0.4.9",
     "jest": "^29.7.0",
     "typescript": "^5.9.2"

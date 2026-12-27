@@ -41,10 +41,8 @@ export function runTypecheck() {
     fs.mkdirSync(nmDir, { recursive: true })
     fs.symlinkSync(ROOT, path.join(nmDir, 'synatra-client'), 'dir')
     fs.symlinkSync(path.join(ROOT, 'node_modules', '@solana'), path.join(nmDir, '@solana'), 'dir')
-    fs.symlinkSync(path.join(ROOT, 'node_modules', '@coral-xyz'), path.join(nmDir, '@coral-xyz'), 'dir')
 
-    const fixture = `import type { Wallet } from '@coral-xyz/anchor';
-import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
+    const fixture = `import { PublicKey, Transaction, VersionedTransaction } from '@solana/web3.js';
 import {
   JUPITER_V6_ALLOWED_PROGRAMS,
   SynatraClient,
@@ -80,8 +78,15 @@ import {
 } from 'synatra-client/api';
 import { SynatraWsClient, type WsMessage, type WsStatus } from 'synatra-client/api/ws';
 
+// Structural Anchor-like wallet (without requiring @coral-xyz/anchor installed)
+interface AnchorCompatibleWallet {
+  publicKey: PublicKey;
+  signTransaction<T extends Transaction | VersionedTransaction>(tx: T): Promise<T>;
+  signAllTransactions<T extends Transaction | VersionedTransaction>(txs: T[]): Promise<T[]>;
+}
+
 async function checkConsumer(
-  anchorWallet: Wallet,
+  anchorWallet: AnchorCompatibleWallet,
   pk: PublicKey,
   partialPool: PoolLike,
   controller: AbortController
