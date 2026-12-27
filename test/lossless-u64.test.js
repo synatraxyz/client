@@ -1,12 +1,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as anchor from '@coral-xyz/anchor'
 import { Keypair, PublicKey } from '@solana/web3.js'
 import { MintLayout, MINT_SIZE, TOKEN_PROGRAM_ID } from '@solana/spl-token'
 import { SynatraClient, toExactU64 } from '../SynatraClient.js'
-import { BN, U64_MAX } from '../src/core.js'
+import { U64_MAX } from '../src/core.js'
 import { SynatraAdminClient } from '../admin.js'
 import { createSynatraMcpRuntime } from '../mcp/tools.js'
+
+const { BN } = anchor.default
+const ZERO_WINDOW = { headHour: 0n, buckets: Array(25).fill(0) }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -44,6 +48,9 @@ async function makePoolAccountInfo(client, values, stakeToken, receiptToken) {
       receiptMaxSupply: new BN(values.receiptMaxSupply),
       nonce: new BN(values.nonce),
       withdrawer: values.withdrawer ?? PublicKey.default,
+      stakeWindow: ZERO_WINDOW,
+      unstakeWindow: ZERO_WINDOW,
+      frozen: false,
     }),
     owner: client.programPublicKey,
     lamports: 1,
@@ -89,6 +96,7 @@ describe('Lossless u64 reads', () => {
   test('SDK and MCP runtime contain no disallowed Number(...)/.toNumber(...)/parseInt(...) calls', () => {
     const hits = [
       ...findDisallowedNumberCalls('src/core.js'),
+      ...findDisallowedNumberCalls('src/codec.js'),
       ...findDisallowedNumberCalls('admin.js'),
       ...findDisallowedNumberCalls('SynatraClient.js'),
       ...findDisallowedNumberCalls('mcp/tools.js'),
@@ -230,6 +238,10 @@ describe('Lossless u64 reads', () => {
         unstakeRate: new BN(values.unstakeRate),
         receiptMaxSupply: new BN(values.receiptMaxSupply),
         nonce: new BN(values.nonce),
+        withdrawer: PublicKey.default,
+        stakeWindow: ZERO_WINDOW,
+        unstakeWindow: ZERO_WINDOW,
+        frozen: false,
       }),
       owner: client.programPublicKey,
       lamports: 1,

@@ -2,7 +2,7 @@
 name = "synatra-client"
 version = "3.0.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.85"
 description = "Rust client for the Synatra staking program on Solana: public & admin codecs, PDAs, instructions, accounts."
 license = "MIT"
 repository = "https://github.com/synatraxyz/client"
@@ -10,15 +10,20 @@ readme = "README.md"
 publish = false
 include = ["src/**", "idl/*.json", "synatra-idl.json", "README.md", "Cargo.toml"]
 
+[features]
+default = []
+idl-json = ["dep:serde_json"]
+
 [dependencies]
 bs58 = { version = "0.5", default-features = false }
-curve25519-dalek = { version = "4", default-features = false }
-serde_json = "1.0.157"
+curve25519-dalek = { version = "5.1", default-features = false }
+serde_json = { version = "1.0.157", optional = true }
 sha2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 base64 = "0.22"
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+serde_json = "1.0.157"
 
 [[bench]]
 name = "codec"

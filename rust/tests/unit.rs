@@ -19,12 +19,12 @@ use synatra_client::{
     admin::{self, CreatePoolParams},
     associated_token_address, associated_token_program_id, claim_address, claim_address_for,
     create_program_address, decode_account, decode_account_for, find_program_address,
-    global_address, global_address_for, idl_for, pool_address, pool_address_for, preview_stake,
-    preview_unstake, program_id, stake, stake_sol, stake_sol_with_config, stake_token,
-    stake_token_with_config, stake_with_config, system_program_id, token_program_id, unstake,
-    unstake_pool_with_config, unstake_with_config, unstake_with_params, AccountMeta, ClaimRecord,
-    ClientConfig, Error, Field, Global, IdlSurface, IdlTarget, Instruction, Pool, ProtocolState,
-    Pubkey, RollingRateWindow, UnstakeParams, DEFAULT_PROGRAM_ID, IDL_DEPLOYED_JSON,
+    global_address, global_address_for, idl_json_for, pool_address, pool_address_for,
+    preview_stake, preview_unstake, program_id, stake, stake_sol, stake_sol_with_config,
+    stake_token, stake_token_with_config, stake_with_config, system_program_id, token_program_id,
+    unstake, unstake_pool_with_config, unstake_with_config, unstake_with_params, AccountMeta,
+    ClaimRecord, ClientConfig, Error, Field, Global, IdlSurface, IdlTarget, Instruction, Pool,
+    ProtocolState, Pubkey, RollingRateWindow, UnstakeParams, DEFAULT_PROGRAM_ID, IDL_DEPLOYED_JSON,
     IDL_LATEST_JSON, NATIVE_SOL_MINT, RATE_SCALE, WRAPPED_SOL_MINT,
 };
 
@@ -210,7 +210,7 @@ fn static_builders_match_all_canonical_idl_instructions() {
         (IdlTarget::Latest, IdlSurface::Public),
     ] {
         let cfg = ClientConfig::new(custom_program, target);
-        let idl = idl_for(target, surface);
+        let idl: Value = serde_json::from_str(idl_json_for(target, surface)).unwrap();
         for spec in idl["instructions"].as_array().unwrap() {
             let name = spec["name"].as_str().unwrap();
             let ix = match name {
@@ -1167,8 +1167,10 @@ fn error_display_messages_are_accurate() {
 
 #[test]
 fn canonical_idls_and_rustdoc_target_claims_are_accurate() {
-    let deployed = idl_for(IdlTarget::Deployed, IdlSurface::Admin);
-    let latest = idl_for(IdlTarget::Latest, IdlSurface::Admin);
+    let deployed: Value =
+        serde_json::from_str(idl_json_for(IdlTarget::Deployed, IdlSurface::Admin)).unwrap();
+    let latest: Value =
+        serde_json::from_str(idl_json_for(IdlTarget::Latest, IdlSurface::Admin)).unwrap();
 
     let deployed_names: BTreeSet<&str> = deployed["instructions"]
         .as_array()

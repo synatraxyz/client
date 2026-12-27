@@ -169,21 +169,22 @@ describe('Doc governance & repo invariants', () => {
     }
   })
 
-  test('@coral-xyz/anchor runtime imports stay isolated strictly to src/core.js (#53)', () => {
-    const jsFiles = walkFiles(ROOT, { stopAtSubmodules: true }).filter(
+  test('zero @coral-xyz/anchor or buffer runtime imports exist in shipped JS/TS and prod dependencies (#53)', () => {
+    const jsAndTypesFiles = walkFiles(ROOT, { stopAtSubmodules: true }).filter(
       (rel) =>
-        /\.(?:[cm]?js)$/.test(rel) &&
+        (/\.(?:[cm]?js|d\.ts)$/.test(rel)) &&
         !rel.startsWith('test/') &&
         !rel.startsWith('python/') &&
         !rel.startsWith('rust/')
     )
-    const runtimeImportRe =
-      /(?:^|\n)\s*import\s+(?!type\b)[^;\n]*['"]@coral-xyz\/anchor['"]|require\(\s*['"]@coral-xyz\/anchor['"]\s*\)/
-    const importers = jsFiles.filter((rel) => runtimeImportRe.test(readUtf8(rel)))
-    expect(importers).toEqual(['src/core.js'])
-    expect(readUtf8('admin.js')).not.toContain('@coral-xyz/anchor')
-    expect(readUtf8('SynatraClient.js')).not.toContain('@coral-xyz/anchor')
-    expect(readUtf8('api.js')).not.toContain('@coral-xyz/anchor')
+    const anchorImportRe = /['"]@coral-xyz\/anchor['"]/
+    const bufferImportRe = /(?:^|\n)\s*import\s+[^;\n]*['"]buffer['"]|require\(\s*['"]buffer['"]\s*\)/
+    expect(jsAndTypesFiles.filter((rel) => anchorImportRe.test(readUtf8(rel)))).toEqual([])
+    expect(jsAndTypesFiles.filter((rel) => bufferImportRe.test(readUtf8(rel)))).toEqual([])
+
+    const pkg = JSON.parse(readUtf8('package.json'))
+    expect(pkg.dependencies).not.toHaveProperty('@coral-xyz/anchor')
+    expect(pkg.dependencies).not.toHaveProperty('buffer')
   })
 
   test('no non-test JS outside decodePoolAccountBytes calls account.pool.fetch or coder.accounts.decode("pool") (#83)', () => {

@@ -1,17 +1,4 @@
-import { Buffer } from 'buffer'
-import * as anchor from '@coral-xyz/anchor'
-import { PUBLIC_IDLS } from './idls-public.js'
-import { SYNATRA_API_URL } from '../api.js'
-
-// Read optional CJS-interop (.default) and Node-only (Wallet) properties off a
-// shallow copy so browser ESM bundlers (Rollup/Vite) do not emit missing-export
-// warnings against @coral-xyz/anchor's browser entry.
-const anchorNs = { ...anchor }
-const anchorMod = anchorNs.default || anchorNs
-const { Program, web3, AnchorProvider } = anchorMod
-const BN = anchorMod.BN || anchorNs.BN
-const Wallet = anchorMod.Wallet || anchorNs.Wallet
-const {
+import {
   AddressLookupTableAccount,
   AddressLookupTableProgram,
   ComputeBudgetProgram,
@@ -21,9 +8,12 @@ const {
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
-} = web3
+} from '@solana/web3.js'
+import { createIdlProgram } from './codec.js'
+import { PUBLIC_IDLS } from './idls-public.js'
+import { SYNATRA_API_URL } from '../api.js'
 
-export { BN, PublicKey, SYNATRA_API_URL, SystemProgram }
+export { PublicKey, SYNATRA_API_URL, SystemProgram }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
 export const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
@@ -431,7 +421,7 @@ export function decodePoolAccountBytes(coder, idlTarget, data) {
   const minSize =
     typeof coder?.size === 'function' ? coder.size('pool') : CASE2_POOL_ACCOUNT_SIZE
   if (data.byteLength === LEGACY_POOL_ACCOUNT_SIZE) {
-    const padded = Buffer.alloc(minSize)
+    const padded = new Uint8Array(minSize)
     padded.set(data, 0)
     return coder.decode('pool', padded)
   }
@@ -440,7 +430,7 @@ export function decodePoolAccountBytes(coder, idlTarget, data) {
       `pool account requires ${LEGACY_POOL_ACCOUNT_SIZE} bytes (legacy) or at least ${minSize} bytes, got ${data.byteLength}`
     )
   }
-  return coder.decode('pool', Buffer.from(data.buffer, data.byteOffset, minSize))
+  return coder.decode('pool', data.subarray(0, minSize))
 }
 
 function normalizeRollingRateWindow(window) {
@@ -526,15 +516,16 @@ export class SynatraCore {
     })
     /** @type {import('@solana/web3.js').Connection} */
     this.connection = new Connection(rpcUrl, commitment)
-    /** @type {import('@coral-xyz/anchor').AnchorProvider} */
-    const WalletCtor = Wallet || KeypairWallet
-    this.provider = new AnchorProvider(
-      this.connection,
-      userKeypair ? new WalletCtor(userKeypair) : {},
-      { commitment }
-    )
-    /** @type {import('@coral-xyz/anchor').Program} */
-    this.program = new Program(this.idl, this.provider)
+    /** @type {{ connection: import('@solana/web3.js').Connection, wallet: Object, publicKey: import('@solana/web3.js').PublicKey|undefined, opts: { commitment: string } }} */
+    const wallet = userKeypair ? new KeypairWallet(userKeypair) : {}
+    this.provider = {
+      connection: this.connection,
+      wallet,
+      publicKey: userKeypair ? userKeypair.publicKey : undefined,
+      opts: { commitment },
+    }
+    /** @type {ReturnType<typeof createIdlProgram>} */
+    this.program = createIdlProgram(this.idl, this.programPublicKey, this.provider)
     /** @type {number} */
     this.priorityFeeMicroLamports = validatePriorityFee(priorityFeeMicroLamports)
     /** @type {import('@solana/web3.js').PublicKey} */
@@ -560,7 +551,7 @@ export class SynatraCore {
   }
 
   /**
-   * @param {import('@coral-xyz/anchor').Wallet|null} wallet
+   * @param {Object|null} wallet
    * @returns {void}
    */
   setWallet(wallet) {
@@ -583,7 +574,7 @@ export class SynatraCore {
   }
 
   /**
-   * @param {import('@coral-xyz/anchor').Provider} provider
+   * @param {Object} provider
    * @returns {void}
    */
   setProvider(provider) {
@@ -591,7 +582,7 @@ export class SynatraCore {
       throw new TypeError('provider must be an object')
     }
     this.provider = provider
-    this.program = new Program(this.idl, this.provider)
+    this.program = createIdlProgram(this.idl, this.programPublicKey, this.provider)
     if (provider.connection) this.connection = provider.connection
     this.userPublicKey = provider.wallet?.publicKey ?? provider.publicKey ?? undefined
   }
@@ -653,7 +644,7 @@ export class SynatraCore {
   }
 
   _toBn(value) {
-    return new BN(typeof value === 'bigint' ? value.toString(10) : value)
+    return parseNonNegativeU64(value, 'value')
   }
 
   async _validateTokenBalance(tokenMint, requiredAmount, ownerKey = this.userPublicKey) {

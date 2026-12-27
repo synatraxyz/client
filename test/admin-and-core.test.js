@@ -13,7 +13,6 @@ import {
 import { JUPITER_V6_ALLOWED_PROGRAMS, SynatraClient, RATE_SCALE, SYNATRA_PROGRAM_ADDRESS, getAta, getPda, getPoolPda, getClaimRecordPda, previewStake, previewUnstake, resolveIdl, toExactU64 } from '../SynatraClient.js'
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID as CORE_ASSOCIATED_TOKEN_PROGRAM_ID,
-  BN,
   KeypairWallet,
   SPL_MINT_SIZE,
   TOKEN_PROGRAM_ID as CORE_TOKEN_PROGRAM_ID,
@@ -25,6 +24,9 @@ import {
   parseSplMintAccount,
 } from '../src/core.js'
 import { JUPITER_V6_ALLOWED_PROGRAMS as ADMIN_JUPITER_V6_ALLOWED_PROGRAMS, SynatraAdminClient } from '../admin.js'
+
+const { BN } = anchor.default
+const ZERO_WINDOW = { headHour: 0n, buckets: Array(25).fill(0) }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
@@ -258,6 +260,10 @@ describe('Public vs Admin Surface Separation', () => {
         unstakeRate: new BN(104_500),
         receiptMaxSupply: new BN(5_000_000),
         nonce: new BN(id),
+        withdrawer: PublicKey.default,
+        stakeWindow: ZERO_WINDOW,
+        unstakeWindow: ZERO_WINDOW,
+        frozen: false,
       }),
       owner: client.programPublicKey,
       lamports: 1,
@@ -798,6 +804,10 @@ describe('Public vs Admin Surface Separation', () => {
       unstakeRate: new BN(100_000),
       receiptMaxSupply: new BN(1_000_000),
       nonce: new BN(1),
+      withdrawer: PublicKey.default,
+      stakeWindow: ZERO_WINDOW,
+      unstakeWindow: ZERO_WINDOW,
+      frozen: false,
     })
     client.connection.getMultipleAccountsInfo = async (keys) =>
       keys.map((k) =>
@@ -989,6 +999,9 @@ describe('Public vs Admin Surface Separation', () => {
       receiptMaxSupply: new BN(1_000_000),
       nonce: new BN(0),
       withdrawer: PublicKey.default,
+      stakeWindow: ZERO_WINDOW,
+      unstakeWindow: ZERO_WINDOW,
+      frozen: false,
     }
     const encodedPoolBytes = await c2.program.coder.accounts.encode('pool', rawPool)
     const encodedSnapshot = Buffer.from(encodedPoolBytes)
@@ -1303,6 +1316,10 @@ describe('Public vs Admin Surface Separation', () => {
       unstakeRate: new BN(100_000),
       receiptMaxSupply: new BN(1_000_000),
       nonce: new BN(0),
+      withdrawer: PublicKey.default,
+      stakeWindow: ZERO_WINDOW,
+      unstakeWindow: ZERO_WINDOW,
+      frozen: false,
     })
     admin.connection.getAccountInfo = async () => ({
       data: splPoolData,
@@ -1322,6 +1339,10 @@ describe('Public vs Admin Surface Separation', () => {
       unstakeRate: new BN(100_000),
       receiptMaxSupply: new BN(1_000_000),
       nonce: new BN(0),
+      withdrawer: PublicKey.default,
+      stakeWindow: ZERO_WINDOW,
+      unstakeWindow: ZERO_WINDOW,
+      frozen: false,
     })
     admin.connection.getAccountInfo = async () => ({
       data: solPoolData,
