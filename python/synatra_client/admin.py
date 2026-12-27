@@ -1,16 +1,15 @@
 """Full-IDL offline admin/manager/oracle/withdrawer instruction builders for the Synatra staking program.
 
 Mirrors `synatra-client/admin` in JS: builds unsigned instructions with zero private keys
-using `idl/deployed.json` (default) or `idl/latest.json` (for unreleased `main` changes).
+using `idl/deployed.json` (default) or `idl/latest.json`.
 """
 
-from typing import List, Optional, Union
+from typing import Optional, Union
 
 from .client import (
     NATIVE_SOL_MINT,
     PROGRAM_ID,
-    _ZERO_PUBKEY,
-    AccountMeta,
+    WRAPPED_SOL_MINT,
     Instruction,
     Pubkey,
     _amount,
@@ -30,16 +29,6 @@ from .client import (
 _U64_MAX = 2**64 - 1
 
 
-def _optional_global_remaining(
-    include_global: bool, _idl_target: str, program_id: Pubkey
-) -> List[AccountMeta]:
-    if not isinstance(include_global, bool):
-        raise ValueError('include_global must be a bool')
-    if not include_global:
-        return []
-    return [AccountMeta(global_address(program_id), False, False)]
-
-
 def decode_global(
     data: Union[bytes, bytearray, memoryview], *, idl_target: str = 'deployed'
 ) -> dict:
@@ -50,7 +39,7 @@ def decode_global(
 def initialize_instruction(
     signer: Union[Pubkey, str],
     admin: Union[Pubkey, str],
-    count: int,
+    count: int = 0,
     allow_public_pool_creation: bool = False,
     *,
     idl_target: str = 'deployed',
@@ -58,18 +47,20 @@ def initialize_instruction(
 ) -> Instruction:
     """Build an unsigned `initialize` instruction."""
     admin_key = _reject_default(_as_pubkey(admin), 'admin')
+    parsed_count = _uint(count)
     if _bool(allow_public_pool_creation):
         raise ValueError(
             'allow_public_pool_creation=True is no longer supported by the on-chain initialize instruction'
         )
-    args = {'admin': admin_key, 'count': _uint(count)}
+    if parsed_count != 0:
+        raise ValueError('count is not supported (on-chain count starts at 0)')
     return _build_instruction(
         'initialize',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
         },
-        args,
+        {'admin': admin_key},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -81,7 +72,7 @@ def create_pool_instruction(
     pool_id: int,
     manager: Union[Pubkey, str],
     oracle: Optional[Union[Pubkey, str]],
-    stake_token: Union[Pubkey, str],
+    stake_token: Optional[Union[Pubkey, str]],
     receipt_token: Union[Pubkey, str],
     stake_rate: int,
     unstake_rate: int,
@@ -94,14 +85,26 @@ def create_pool_instruction(
 ) -> Instruction:
     """Build an unsigned `create_pool` instruction."""
     manager_key = _reject_default(_as_pubkey(manager), 'manager')
-    stake_key = _reject_default(_as_pubkey(stake_token), 'stake_token')
     receipt_key = _reject_default(_as_pubkey(receipt_token), 'receipt_token')
     parsed_nonce = _uint(nonce)
+
+    if stake_token is None:
+        stake_key = NATIVE_SOL_MINT
+        stake_account: Optional[Pubkey] = None
+    else:
+        stake_key = _reject_default(_as_pubkey(stake_token), 'stake_token')
+        if stake_key == WRAPPED_SOL_MINT:
+            raise ValueError(
+                'stake_token cannot be WRAPPED_SOL_MINT; pass NATIVE_SOL_MINT or None for native SOL pools'
+            )
+        stake_account = None if stake_key == NATIVE_SOL_MINT else stake_key
 
     if stake_key == receipt_key:
         raise ValueError('stake_token cannot equal receipt_token')
     if parsed_nonce == _U64_MAX:
         raise ValueError('nonce cannot be u64::MAX')
+    if parsed_nonce != 0:
+        raise ValueError('nonce is not supported (new pools always start at nonce 0)')
     opt_oracle = (
         _reject_default(_as_pubkey(oracle), 'oracle') if oracle is not None else None
     )
@@ -110,16 +113,6 @@ def create_pool_instruction(
         if withdrawer is not None
         else None
     )
-    args = {
-        'manager': manager_key,
-        'stake_token': stake_key,
-        'stake_rate': _amount(stake_rate),
-        'unstake_rate': _amount(unstake_rate),
-        'receipt_max_supply': _uint(receipt_max_supply),
-        'nonce': parsed_nonce,
-        'oracle': opt_oracle,
-        'withdrawer': opt_withdrawer,
-    }
 
     return _build_instruction(
         'create_pool',
@@ -127,9 +120,17 @@ def create_pool_instruction(
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
+            'stake_token': stake_account,
             'receipt_token': receipt_key,
         },
-        args,
+        {
+            'manager': manager_key,
+            'stake_rate': _amount(stake_rate),
+            'unstake_rate': _amount(unstake_rate),
+            'receipt_max_supply': _uint(receipt_max_supply),
+            'oracle': opt_oracle,
+            'withdrawer': opt_withdrawer,
+        },
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -142,7 +143,6 @@ def set_rates_instruction(
     stake_rate: int,
     unstake_rate: int,
     *,
-    include_global: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
@@ -151,37 +151,36 @@ def set_rates_instruction(
         'set_rates',
         {
             'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
         },
         {
             'stake_rate': _amount(stake_rate),
             'unstake_rate': _amount(unstake_rate),
         },
-        remaining_accounts=_optional_global_remaining(include_global, idl_target, program_id),
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
 
 
-def update_limit_instruction(
-    manager: Union[Pubkey, str],
+def set_max_supply_instruction(
+    signer: Union[Pubkey, str],
     pool_id: int,
-    new_limit: int,
+    new_max_supply: int,
     *,
-    include_global: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_limit` instruction."""
+    """Build an unsigned `set_max_supply` instruction."""
     return _build_instruction(
-        'update_limit',
+        'set_max_supply',
         {
-            'manager': _as_pubkey(manager),
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
         },
-        {'new_limit': _uint(new_limit)},
-        remaining_accounts=_optional_global_remaining(include_global, idl_target, program_id),
+        {'new_max_supply': _uint(new_max_supply)},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -194,19 +193,22 @@ def fulfill_sol_instruction(
     nonce: int,
     claimer: Union[Pubkey, str],
     *,
+    from_treasury: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `fulfill_sol` instruction."""
+    use_treasury = _bool(from_treasury)
     return _build_instruction(
         'fulfill_sol',
         {
             'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
             'claim_record': claim_address(pool_id, nonce, program_id),
             'claimer': _reject_default(_as_pubkey(claimer), 'claimer'),
         },
-        {},
+        {'from_treasury': use_treasury},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -220,28 +222,33 @@ def fulfill_token_instruction(
     stake_token: Union[Pubkey, str],
     claimer: Union[Pubkey, str],
     *,
+    from_treasury: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `fulfill_token` instruction."""
+    use_treasury = _bool(from_treasury)
     signer_key = _as_pubkey(signer)
     stake_mint = _reject_native_sol(
         _reject_default(_as_pubkey(stake_token), 'stake_token'),
         'stake_token',
     )
     claimer_key = _reject_default(_as_pubkey(claimer), 'claimer')
+    pool_key = pool_address(pool_id, program_id)
+    source_owner = pool_key if use_treasury else signer_key
     return _build_instruction(
         'fulfill_token',
         {
             'signer': signer_key,
-            'pool': pool_address(pool_id, program_id),
+            'global': global_address(program_id),
+            'pool': pool_key,
             'claim_record': claim_address(pool_id, nonce, program_id),
             'stake_token': stake_mint,
             'claimer': claimer_key,
-            'fulfiller_stake_ata': get_associated_token_address(signer_key, stake_mint),
+            'source_stake_ata': get_associated_token_address(source_owner, stake_mint),
             'claimer_stake_ata': get_associated_token_address(claimer_key, stake_mint),
         },
-        {},
+        {'from_treasury': use_treasury},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -253,6 +260,7 @@ def fulfill_instruction(
     pool: dict,
     claim_record: dict,
     *,
+    from_treasury: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
@@ -268,6 +276,7 @@ def fulfill_instruction(
             pool['id'],
             claim_record['nonce'],
             claim_record['claimer'],
+            from_treasury=from_treasury,
             idl_target=idl_target,
             program_id=program_id,
         )
@@ -277,6 +286,7 @@ def fulfill_instruction(
         claim_record['nonce'],
         pool['stake_token'],
         claim_record['claimer'],
+        from_treasury=from_treasury,
         idl_target=idl_target,
         program_id=program_id,
     )
@@ -288,20 +298,20 @@ def withdraw_sol_instruction(
     amount: int,
     destination: Union[Pubkey, str],
     *,
-    include_global: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `withdraw_sol` instruction."""
+    manager_key = _as_pubkey(manager)
     return _build_instruction(
         'withdraw_sol',
         {
-            'manager': _as_pubkey(manager),
+            'signer': manager_key,
+            'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
             'destination': _reject_default(_as_pubkey(destination), 'destination'),
         },
         {'amount': _amount(amount)},
-        remaining_accounts=_optional_global_remaining(include_global, idl_target, program_id),
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -315,11 +325,11 @@ def withdraw_token_instruction(
     token_mint: Union[Pubkey, str],
     destination: Union[Pubkey, str],
     *,
-    include_global: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
     """Build an unsigned `withdraw_token` instruction."""
+    manager_key = _as_pubkey(manager)
     pool = pool_address(pool_id, program_id)
     token = _reject_native_sol(
         _reject_default(_as_pubkey(token_mint), 'token_mint'),
@@ -329,7 +339,8 @@ def withdraw_token_instruction(
     return _build_instruction(
         'withdraw_token',
         {
-            'manager': _as_pubkey(manager),
+            'signer': manager_key,
+            'global': global_address(program_id),
             'pool': pool,
             'token': token,
             'destination': dest,
@@ -337,7 +348,6 @@ def withdraw_token_instruction(
             'destination_ata': get_associated_token_address(dest, token),
         },
         {'amount': _amount(amount)},
-        remaining_accounts=_optional_global_remaining(include_global, idl_target, program_id),
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
@@ -350,7 +360,6 @@ def withdraw_instruction(
     amount: int,
     destination: Union[Pubkey, str],
     *,
-    include_global: bool = False,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
@@ -361,7 +370,6 @@ def withdraw_instruction(
             pool['id'],
             amount,
             destination,
-            include_global=include_global,
             idl_target=idl_target,
             program_id=program_id,
         )
@@ -371,35 +379,78 @@ def withdraw_instruction(
         amount,
         pool['stake_token'],
         destination,
-        include_global=include_global,
         idl_target=idl_target,
         program_id=program_id,
     )
 
 
-def update_admin_instruction(
+def set_unwind_authority_instruction(
     signer: Union[Pubkey, str],
-    new_admin: Union[Pubkey, str],
+    unwind_authority: Union[Pubkey, str],
     *,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_admin` instruction."""
-    admin_key = _reject_default(_as_pubkey(new_admin), 'new_admin')
+    """Build an unsigned `set_unwind_authority` instruction."""
+    authority_key = _reject_default(_as_pubkey(unwind_authority), 'unwind_authority')
     return _build_instruction(
-        'update_admin',
+        'set_unwind_authority',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
         },
-        {'new_admin': admin_key},
+        {'unwind_authority': authority_key},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
 
 
-def update_manager_instruction(
+def propose_admin_instruction(
+    signer: Union[Pubkey, str],
+    new_admin: Optional[Union[Pubkey, str]] = None,
+    *,
+    idl_target: str = 'deployed',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `propose_admin` instruction. Pass `None` to cancel."""
+    opt_admin = (
+        _reject_default(_as_pubkey(new_admin), 'new_admin') if new_admin is not None else None
+    )
+    return _build_instruction(
+        'propose_admin',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+        },
+        {'new_admin': opt_admin},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def accept_admin_instruction(
+    signer: Union[Pubkey, str],
+    *,
+    idl_target: str = 'deployed',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `accept_admin` instruction."""
+    return _build_instruction(
+        'accept_admin',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def set_manager_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
     new_manager: Union[Pubkey, str],
@@ -407,10 +458,10 @@ def update_manager_instruction(
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_manager` instruction."""
+    """Build an unsigned `set_manager` instruction."""
     manager_key = _reject_default(_as_pubkey(new_manager), 'new_manager')
     return _build_instruction(
-        'update_manager',
+        'set_manager',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
@@ -423,7 +474,7 @@ def update_manager_instruction(
     )
 
 
-def update_oracle_instruction(
+def set_oracle_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
     new_oracle: Optional[Union[Pubkey, str]] = None,
@@ -431,23 +482,25 @@ def update_oracle_instruction(
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_oracle` instruction. Pass `None` to remove."""
-    oracle_key = _as_pubkey(new_oracle) if new_oracle is not None else _ZERO_PUBKEY
+    """Build an unsigned `set_oracle` instruction. Pass `None` to clear."""
+    opt_oracle = (
+        _reject_default(_as_pubkey(new_oracle), 'new_oracle') if new_oracle is not None else None
+    )
     return _build_instruction(
-        'update_oracle',
+        'set_oracle',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
         },
-        {'new_oracle': oracle_key},
+        {'new_oracle': opt_oracle},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
 
 
-def update_withdrawer_instruction(
+def set_withdrawer_instruction(
     signer: Union[Pubkey, str],
     pool_id: int,
     new_withdrawer: Optional[Union[Pubkey, str]] = None,
@@ -455,36 +508,82 @@ def update_withdrawer_instruction(
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `update_withdrawer` instruction. Pass `None` to remove."""
-    withdrawer_key = _as_pubkey(new_withdrawer) if new_withdrawer is not None else _ZERO_PUBKEY
+    """Build an unsigned `set_withdrawer` instruction. Pass `None` to clear."""
+    opt_withdrawer = (
+        _reject_default(_as_pubkey(new_withdrawer), 'new_withdrawer')
+        if new_withdrawer is not None
+        else None
+    )
     return _build_instruction(
-        'update_withdrawer',
+        'set_withdrawer',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
             'pool': pool_address(pool_id, program_id),
         },
-        {'new_withdrawer': withdrawer_key},
+        {'new_withdrawer': opt_withdrawer},
         idl_target=idl_target,
         surface='admin',
         program_id=program_id,
     )
 
 
-def migrate_pool_instruction(
+def freeze_instruction(
     signer: Union[Pubkey, str],
-    pool_id: int,
+    pool_id: Optional[int] = None,
     *,
     idl_target: str = 'deployed',
     program_id: Pubkey = PROGRAM_ID,
 ) -> Instruction:
-    """Build an unsigned `migrate_pool` instruction."""
+    """Build an unsigned `freeze` instruction (`pool_id=None` freezes protocol-wide)."""
     return _build_instruction(
-        'migrate_pool',
+        'freeze',
         {
             'signer': _as_pubkey(signer),
             'global': global_address(program_id),
-            'pool': pool_address(pool_id, program_id),
+            'pool': pool_address(pool_id, program_id) if pool_id is not None else None,
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def unfreeze_instruction(
+    signer: Union[Pubkey, str],
+    pool_id: Optional[int] = None,
+    *,
+    idl_target: str = 'deployed',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `unfreeze` instruction (`pool_id=None` unfreezes protocol-wide)."""
+    return _build_instruction(
+        'unfreeze',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
+            'pool': pool_address(pool_id, program_id) if pool_id is not None else None,
+        },
+        {},
+        idl_target=idl_target,
+        surface='admin',
+        program_id=program_id,
+    )
+
+
+def unwind_instruction(
+    signer: Union[Pubkey, str],
+    *,
+    idl_target: str = 'deployed',
+    program_id: Pubkey = PROGRAM_ID,
+) -> Instruction:
+    """Build an unsigned `unwind` instruction."""
+    return _build_instruction(
+        'unwind',
+        {
+            'signer': _as_pubkey(signer),
+            'global': global_address(program_id),
         },
         {},
         idl_target=idl_target,
@@ -494,19 +593,23 @@ def migrate_pool_instruction(
 
 
 __all__ = [
+    'accept_admin_instruction',
     'create_pool_instruction',
     'decode_global',
+    'freeze_instruction',
     'fulfill_instruction',
     'fulfill_sol_instruction',
     'fulfill_token_instruction',
     'initialize_instruction',
-    'migrate_pool_instruction',
+    'propose_admin_instruction',
+    'set_manager_instruction',
+    'set_max_supply_instruction',
+    'set_oracle_instruction',
     'set_rates_instruction',
-    'update_admin_instruction',
-    'update_limit_instruction',
-    'update_manager_instruction',
-    'update_oracle_instruction',
-    'update_withdrawer_instruction',
+    'set_unwind_authority_instruction',
+    'set_withdrawer_instruction',
+    'unfreeze_instruction',
+    'unwind_instruction',
     'withdraw_instruction',
     'withdraw_sol_instruction',
     'withdraw_token_instruction',

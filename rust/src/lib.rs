@@ -4,9 +4,8 @@
 //! (`stake_sol`, `stake_token`, `unstake`, `stake`), previews fixed-point rates (`RATE_SCALE`),
 //! and decodes accounts (`Pool`, `ClaimRecord`, `Global`).
 //!
-//! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders (`initialize`,
-//! `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`, `update_admin`,
-//! `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+//! Admin surface ([`admin`]): full-IDL offline/unsigned instruction builders across
+//! [`IdlTarget::Deployed`] and [`IdlTarget::Latest`].
 //!
 //! Everything comes from the canonical cluster-agnostic IDL pipeline
 //! (`idl/{deployed,deployed-public,latest,latest-public}.json`): discriminators, account order
@@ -40,11 +39,14 @@ pub const IDL_LATEST_JSON: &str = include_str!("../idl/latest.json");
 /// Canonical cluster-agnostic reduced public latest (`main`) IDL.
 pub const IDL_LATEST_PUBLIC_JSON: &str = include_str!("../idl/latest-public.json");
 
-/// Default mainnet `synthetic_staking_2` program address.
+/// Default mainnet `synatra_staking` program address.
 pub const DEFAULT_PROGRAM_ID: &str = "synatfE5AvWtbDT9sSvDsF9gmeqR9qeq3FA84bhxWur";
 
 /// The sentinel mint which marks a pool that takes native SOL.
 pub const NATIVE_SOL_MINT: &str = "So11111111111111111111111111111111111111111";
+
+/// Wrapped SOL SPL mint (`So11111111111111111111111111111111111111112`).
+pub const WRAPPED_SOL_MINT: &str = "So11111111111111111111111111111111111111112";
 
 /// Fixed-point rate denominator (`100_000`).
 pub const RATE_SCALE: u64 = 100_000;
@@ -57,6 +59,8 @@ const PROGRAM_ID: Pubkey =
     Pubkey(bs58::decode(DEFAULT_PROGRAM_ID.as_bytes()).into_array_const_unwrap::<32>());
 pub(crate) const NATIVE_SOL_MINT_KEY: Pubkey =
     Pubkey(bs58::decode(NATIVE_SOL_MINT.as_bytes()).into_array_const_unwrap::<32>());
+pub(crate) const WRAPPED_SOL_MINT_KEY: Pubkey =
+    Pubkey(bs58::decode(WRAPPED_SOL_MINT.as_bytes()).into_array_const_unwrap::<32>());
 pub(crate) const TOKEN_PROGRAM_ID: Pubkey = Pubkey(
     bs58::decode(b"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA".as_slice())
         .into_array_const_unwrap::<32>(),
@@ -201,9 +205,13 @@ impl fmt::Display for Error {
                 f,
                 "instruction \"{name}\" is not available on IDL target \"deployed\"; use IdlTarget::Latest"
             ),
-            Self::UnsupportedInstruction { name, target } => {
-                write!(f, "instruction \"{name}\" is not available on IDL target \"{target}\"")
-            }
+            Self::UnsupportedInstruction {
+                name,
+                target: IdlTarget::Latest,
+            } => write!(
+                f,
+                "instruction \"{name}\" is not available on IDL target \"latest\"; use IdlTarget::Deployed"
+            ),
             Self::ArithmeticOverflow => f.write_str("arithmetic overflow"),
             Self::InvalidBool(b) => write!(f, "invalid boolean byte {b:#04x}; expected 0 or 1"),
             Self::InvalidAccountData(msg) => write!(f, "invalid account data: {msg}"),
@@ -651,12 +659,15 @@ pub fn stake_sol_with_config(
     }
     reject_default_pubkey(receipt_mint, "receipt_mint")?;
     let fee_payer = payer.copied().unwrap_or(*user);
+    let pool = pool_address_for(&config.program_id, pool_id);
+    let user_receipt_ata = associated_token_address(user, receipt_mint);
     let accounts = vec![
         meta(*user, true, true),
         meta(fee_payer, true, true),
-        meta(pool_address_for(&config.program_id, pool_id), false, true),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool, false, true),
         meta(*receipt_mint, false, true),
-        meta(associated_token_address(user, receipt_mint), false, true),
+        meta(user_receipt_ata, false, true),
         meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
         meta(TOKEN_PROGRAM_ID, false, false),
         meta(SYSTEM_PROGRAM_ID, false, false),
@@ -720,15 +731,19 @@ pub fn stake_token_with_config(
     }
     let fee_payer = payer.copied().unwrap_or(*user);
     let pool = pool_address_for(&config.program_id, pool_id);
+    let user_stake_ata = associated_token_address(user, stake_mint);
+    let user_receipt_ata = associated_token_address(user, receipt_mint);
+    let pool_stake_ata = associated_token_address(&pool, stake_mint);
     let accounts = vec![
         meta(*user, true, false),
         meta(fee_payer, true, true),
+        meta(global_address_for(&config.program_id), false, false),
         meta(pool, false, false),
         meta(*stake_mint, false, false),
         meta(*receipt_mint, false, true),
-        meta(associated_token_address(user, stake_mint), false, true),
-        meta(associated_token_address(user, receipt_mint), false, true),
-        meta(associated_token_address(&pool, stake_mint), false, true),
+        meta(user_stake_ata, false, true),
+        meta(user_receipt_ata, false, true),
+        meta(pool_stake_ata, false, true),
         meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
         meta(TOKEN_PROGRAM_ID, false, false),
         meta(SYSTEM_PROGRAM_ID, false, false),
@@ -768,6 +783,85 @@ pub fn stake_token(
     )
 }
 
+/// Parameters for building an `unstake` instruction, including optional SPL `stake_mint` for
+/// instant treasury payout during protocol unwind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnstakeParams {
+    pub pool_id: u64,
+    pub stake_mint: Option<Pubkey>,
+    pub receipt_mint: Pubkey,
+    pub nonce: u64,
+    pub receipt_amount: u64,
+}
+
+/// Build an unsigned `unstake` instruction from [`UnstakeParams`] with explicit config and
+/// optional fee payer.
+///
+/// # Errors
+///
+/// Returns [`Error::ZeroAmount`] if `params.receipt_amount == 0`,
+/// [`Error::DefaultPubkey`] if `stake_mint` or `receipt_mint` is the default pubkey, or
+/// [`Error::InvalidStakeToken`] if `stake_mint == Some(receipt_mint)`.
+pub fn unstake_with_params(
+    user: &Pubkey,
+    params: &UnstakeParams,
+    payer: Option<&Pubkey>,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    if params.receipt_amount == 0 {
+        return Err(Error::ZeroAmount);
+    }
+    reject_default_pubkey(&params.receipt_mint, "receipt_mint")?;
+    let fee_payer = payer.copied().unwrap_or(*user);
+    let pool = pool_address_for(&config.program_id, params.pool_id);
+    let user_receipt_ata = associated_token_address(user, &params.receipt_mint);
+    let claim_record = claim_address_for(&config.program_id, params.pool_id, params.nonce);
+    let (pool_stake_ata, user_stake_ata) = match params.stake_mint {
+        None => (
+            meta(config.program_id, false, false),
+            meta(config.program_id, false, false),
+        ),
+        Some(mint) => {
+            reject_default_pubkey(&mint, "stake_mint")?;
+            if mint == params.receipt_mint {
+                return Err(Error::InvalidStakeToken);
+            }
+            if mint == NATIVE_SOL_MINT_KEY {
+                (
+                    meta(config.program_id, false, false),
+                    meta(config.program_id, false, false),
+                )
+            } else {
+                (
+                    meta(associated_token_address(&pool, &mint), false, true),
+                    meta(associated_token_address(user, &mint), false, true),
+                )
+            }
+        }
+    };
+    let accounts = vec![
+        meta(*user, true, true),
+        meta(fee_payer, true, true),
+        meta(global_address_for(&config.program_id), false, false),
+        meta(pool, false, true),
+        meta(params.receipt_mint, false, true),
+        meta(user_receipt_ata, false, true),
+        meta(claim_record, false, true),
+        pool_stake_ata,
+        user_stake_ata,
+        meta(TOKEN_PROGRAM_ID, false, false),
+        meta(SYSTEM_PROGRAM_ID, false, false),
+    ];
+    let mut data = Vec::with_capacity(16);
+    data.extend_from_slice(&UNSTAKE_DISC);
+    data.extend_from_slice(&params.receipt_amount.to_le_bytes());
+    Ok(Instruction {
+        program_id: config.program_id,
+        accounts,
+        data,
+    })
+}
+
 /// Burn `receipt_amount` receipt tokens and open a claim with explicit config and optional payer.
 ///
 /// # Errors
@@ -783,33 +877,51 @@ pub fn unstake_with_config(
     payer: Option<&Pubkey>,
     config: &ClientConfig,
 ) -> Result<Instruction, Error> {
-    if receipt_amount == 0 {
-        return Err(Error::ZeroAmount);
-    }
-    reject_default_pubkey(receipt_mint, "receipt_mint")?;
-    let fee_payer = payer.copied().unwrap_or(*user);
-    let pool = pool_address_for(&config.program_id, pool_id);
-    let user_receipt_ata = associated_token_address(user, receipt_mint);
-    let claim_record = claim_address_for(&config.program_id, pool_id, nonce);
-    let accounts = vec![
-        meta(*user, true, false),
-        meta(fee_payer, true, true),
-        meta(pool, false, true),
-        meta(*receipt_mint, false, true),
-        meta(user_receipt_ata, false, true),
-        meta(claim_record, false, true),
-        meta(ASSOCIATED_TOKEN_PROGRAM_ID, false, false),
-        meta(TOKEN_PROGRAM_ID, false, false),
-        meta(SYSTEM_PROGRAM_ID, false, false),
-    ];
-    let mut data = Vec::with_capacity(16);
-    data.extend_from_slice(&UNSTAKE_DISC);
-    data.extend_from_slice(&receipt_amount.to_le_bytes());
-    Ok(Instruction {
-        program_id: config.program_id,
-        accounts,
-        data,
-    })
+    unstake_with_params(
+        user,
+        &UnstakeParams {
+            pool_id,
+            stake_mint: None,
+            receipt_mint: *receipt_mint,
+            nonce,
+            receipt_amount,
+        },
+        payer,
+        config,
+    )
+}
+
+/// Burn `receipt_amount` receipt tokens from a decoded [`Pool`], optionally populating SPL
+/// treasury ATAs (`from_treasury = true`) for instant payout during protocol unwind on
+/// [`IdlTarget::Latest`].
+///
+/// # Errors
+///
+/// Propagates validation errors from [`unstake_with_params`].
+pub fn unstake_pool_with_config(
+    pool: &Pool,
+    user: &Pubkey,
+    receipt_amount: u64,
+    from_treasury: bool,
+    payer: Option<&Pubkey>,
+    config: &ClientConfig,
+) -> Result<Instruction, Error> {
+    unstake_with_params(
+        user,
+        &UnstakeParams {
+            pool_id: pool.id,
+            stake_mint: if from_treasury {
+                Some(pool.stake_token)
+            } else {
+                None
+            },
+            receipt_mint: pool.receipt_token,
+            nonce: pool.nonce,
+            receipt_amount,
+        },
+        payer,
+        config,
+    )
 }
 
 /// Burn `receipt_amount` receipt tokens and open a claim; `nonce` is the pool's nonce now.
@@ -872,12 +984,50 @@ pub fn stake(pool: &Pool, user: &Pubkey, amount: u64) -> Result<Instruction, Err
     stake_with_config(pool, user, amount, None, &ClientConfig::deployed())
 }
 
+/// Lifecycle state of the protocol (`Global.state`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolState {
+    Active = 0,
+    Frozen = 1,
+    Unwind = 2,
+}
+
+impl ProtocolState {
+    /// Canonical IDL variant name (`"Active"`, `"Frozen"`, or `"Unwind"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "Active",
+            Self::Frozen => "Frozen",
+            Self::Unwind => "Unwind",
+        }
+    }
+}
+
+/// Rolling 25-hour rate-movement window (`Pool.stake_window` and `Pool.unstake_window`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RollingRateWindow {
+    pub head_hour: u64,
+    pub buckets: [u16; 25],
+}
+
+impl RollingRateWindow {
+    /// Zeroed window used for legacy un-migrated `176`-byte pool accounts.
+    pub const ZERO: Self = Self {
+        head_hour: 0,
+        buckets: [0; 25],
+    };
+}
+
 /// A decoded account field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     U64(u64),
     Pubkey(Pubkey),
     Bool(bool),
+    ProtocolState(ProtocolState),
+    RollingRateWindow(RollingRateWindow),
 }
 
 const fn decode_bool(byte: u8) -> Result<bool, Error> {
@@ -885,6 +1035,17 @@ const fn decode_bool(byte: u8) -> Result<bool, Error> {
         0 => Ok(false),
         1 => Ok(true),
         other => Err(Error::InvalidBool(other)),
+    }
+}
+
+fn decode_protocol_state(byte: u8) -> Result<ProtocolState, Error> {
+    match byte {
+        0 => Ok(ProtocolState::Active),
+        1 => Ok(ProtocolState::Frozen),
+        2 => Ok(ProtocolState::Unwind),
+        other => Err(Error::InvalidAccountData(format!(
+            "Global.state: invalid ProtocolState variant byte {other:#04x}"
+        ))),
     }
 }
 
@@ -913,6 +1074,10 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_le_bytes(self.take::<8>(account)?))
     }
 
+    fn read_u16(&mut self, account: &str) -> Result<u16, Error> {
+        Ok(u16::from_le_bytes(self.take::<2>(account)?))
+    }
+
     fn read_pubkey(&mut self, account: &str) -> Result<Pubkey, Error> {
         Ok(Pubkey(self.take::<32>(account)?))
     }
@@ -920,6 +1085,20 @@ impl<'a> Cursor<'a> {
     fn read_bool(&mut self, account: &str) -> Result<bool, Error> {
         let [byte] = self.take::<1>(account)?;
         decode_bool(byte)
+    }
+
+    fn read_protocol_state(&mut self, account: &str) -> Result<ProtocolState, Error> {
+        let [byte] = self.take::<1>(account)?;
+        decode_protocol_state(byte)
+    }
+
+    fn read_rolling_rate_window(&mut self, account: &str) -> Result<RollingRateWindow, Error> {
+        let head_hour = self.read_u64(account)?;
+        let mut buckets = [0u16; 25];
+        for slot in &mut buckets {
+            *slot = self.read_u16(account)?;
+        }
+        Ok(RollingRateWindow { head_hour, buckets })
     }
 }
 
@@ -996,22 +1175,61 @@ pub fn decode_account_for(
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::InvalidAccountData(format!("{name}: missing field name")))?;
-        if name == "Pool" && field_name == "withdrawer" && data.len() == 176 {
-            out.insert(field_name.to_owned(), Field::Pubkey(SYSTEM_PROGRAM_ID));
-            continue;
-        }
-        let kind = field.get("type").and_then(Value::as_str).ok_or_else(|| {
-            Error::InvalidAccountData(format!("{name}.{field_name}: missing field type"))
-        })?;
-        let value = match kind {
-            "u64" => Field::U64(cursor.read_u64(name)?),
-            "pubkey" => Field::Pubkey(cursor.read_pubkey(name)?),
-            "bool" => Field::Bool(cursor.read_bool(name)?),
-            other => {
-                return Err(Error::InvalidAccountData(format!(
-                    "{name}.{field_name}: unsupported IDL type {other}"
-                )));
+        if name == "Pool" && data.len() == 176 {
+            match field_name {
+                "withdrawer" => {
+                    out.insert(field_name.to_owned(), Field::Pubkey(SYSTEM_PROGRAM_ID));
+                    continue;
+                }
+                "stake_window" | "unstake_window" => {
+                    out.insert(
+                        field_name.to_owned(),
+                        Field::RollingRateWindow(RollingRateWindow::ZERO),
+                    );
+                    continue;
+                }
+                "frozen" => {
+                    out.insert(field_name.to_owned(), Field::Bool(false));
+                    continue;
+                }
+                _ => {}
             }
+        }
+        let Some(raw_type) = field.get("type") else {
+            return Err(Error::InvalidAccountData(format!(
+                "{name}.{field_name}: missing field type"
+            )));
+        };
+        let value = if let Some(kind) = raw_type.as_str() {
+            match kind {
+                "u64" => Field::U64(cursor.read_u64(name)?),
+                "pubkey" => Field::Pubkey(cursor.read_pubkey(name)?),
+                "bool" => Field::Bool(cursor.read_bool(name)?),
+                other => {
+                    return Err(Error::InvalidAccountData(format!(
+                        "{name}.{field_name}: unsupported IDL type {other}"
+                    )));
+                }
+            }
+        } else if let Some(defined_name) = raw_type
+            .get("defined")
+            .and_then(|d| d.get("name").and_then(Value::as_str).or_else(|| d.as_str()))
+        {
+            match defined_name {
+                "ProtocolState" => Field::ProtocolState(cursor.read_protocol_state(name)?),
+                "RollingRateWindow" => {
+                    Field::RollingRateWindow(cursor.read_rolling_rate_window(name)?)
+                }
+                other => {
+                    return Err(Error::InvalidAccountData(format!(
+                        "{name}.{field_name}: unsupported defined IDL type {other}"
+                    )));
+                }
+            }
+        } else {
+            return Err(Error::InvalidAccountData(format!(
+                "{name}.{field_name}: unsupported IDL type {raw_type}"
+            )));
         };
         out.insert(field_name.to_owned(), value);
     }
@@ -1032,6 +1250,9 @@ pub fn decode_account(name: &str, data: &[u8]) -> Result<BTreeMap<String, Field>
 pub struct Global {
     pub admin: Pubkey,
     pub count: u64,
+    pub pending_admin: Pubkey,
+    pub unwind_authority: Pubkey,
+    pub state: ProtocolState,
     /// Deprecated: removed from the on-chain `Global` layout; always decodes as `false`.
     pub allow_public_pool_creation: bool,
 }
@@ -1039,7 +1260,7 @@ pub struct Global {
 /// A Synatra pool account. Rates are integers scaled by 100000 (`RATE_SCALE`).
 ///
 /// Legacy un-migrated `176`-byte pools decode with `withdrawer` set to the default pubkey
-/// (`11111111111111111111111111111111`), matching on-chain semantics.
+/// (`11111111111111111111111111111111`), zeroed rolling windows, and `frozen = false`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pool {
     pub id: u64,
@@ -1052,6 +1273,9 @@ pub struct Pool {
     pub receipt_max_supply: u64,
     pub nonce: u64,
     pub withdrawer: Pubkey,
+    pub stake_window: RollingRateWindow,
+    pub unstake_window: RollingRateWindow,
+    pub frozen: bool,
 }
 
 /// A claim opened by an unstake; `fulfilled` means it has been paid.
@@ -1066,13 +1290,13 @@ pub struct ClaimRecord {
 }
 
 impl Global {
-    /// Decode a [`Global`] account (`48` bytes: `8`-byte discriminator + `32`-byte `admin` +
-    /// `8`-byte `count`) directly from raw Borsh account bytes for [`IdlTarget::Deployed`] or
-    /// [`IdlTarget::Latest`] without heap allocation.
+    /// Decode a [`Global`] account directly from raw Borsh account bytes (`>= 113` bytes) without
+    /// heap allocation.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or
+    /// [`Error::InvalidAccountData`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Global".to_owned()));
@@ -1083,35 +1307,42 @@ impl Global {
         let mut cursor = Cursor::new(data.get(8..).unwrap_or(&[]));
         let admin = cursor.read_pubkey("Global")?;
         let count = cursor.read_u64("Global")?;
+        let pending_admin = cursor.read_pubkey("Global")?;
+        let unwind_authority = cursor.read_pubkey("Global")?;
+        let state = cursor.read_protocol_state("Global")?;
         Ok(Self {
             admin,
             count,
+            pending_admin,
+            unwind_authority,
+            state,
             allow_public_pool_creation: false,
         })
     }
 
-    /// Decode a [`Global`] account directly from raw Borsh account bytes without heap allocation.
+    /// Decode a [`Global`] account directly from raw Borsh account bytes (`IdlTarget::Deployed`)
+    /// without heap allocation.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or
+    /// [`Error::InvalidAccountData`].
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
         Self::decode_for(data, IdlTarget::Deployed)
     }
 }
 
 impl Pool {
-    /// Decode a [`Pool`] account directly from raw Borsh account bytes for a specific
-    /// [`IdlTarget`] without heap allocation.
+    /// Decode a [`Pool`] account directly from raw Borsh account bytes (`>= 325` bytes, or `176`
+    /// legacy bytes) without heap allocation.
     ///
-    /// Both [`IdlTarget::Deployed`] and [`IdlTarget::Latest`] accept `176`-byte legacy pools
-    /// (`withdrawer` defaults to `11111111111111111111111111111111`) and `>= 208`-byte
-    /// migrated/new pools (decoding `withdrawer` and ignoring trailing internal rolling-window
-    /// bytes), while rejecting truncated `< 176` or partial `177..=207` buffers.
+    /// Accepts `176`-byte legacy pools (`withdrawer` defaults to
+    /// `11111111111111111111111111111111`, zeroed rate windows, and `frozen = false`) while
+    /// rejecting truncated `< 176` or partial intermediate `177..=324` buffers.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
     pub fn decode_for(data: &[u8], _target: IdlTarget) -> Result<Self, Error> {
         let Some(disc) = data.get(..8) else {
             return Err(Error::WrongDiscriminator("Pool".to_owned()));
@@ -1129,10 +1360,20 @@ impl Pool {
         let unstake_rate = cursor.read_u64("Pool")?;
         let receipt_max_supply = cursor.read_u64("Pool")?;
         let nonce = cursor.read_u64("Pool")?;
-        let withdrawer = if cursor.bytes.is_empty() {
-            SYSTEM_PROGRAM_ID
+        let (withdrawer, stake_window, unstake_window, frozen) = if cursor.bytes.is_empty() {
+            (
+                SYSTEM_PROGRAM_ID,
+                RollingRateWindow::ZERO,
+                RollingRateWindow::ZERO,
+                false,
+            )
         } else {
-            cursor.read_pubkey("Pool")?
+            (
+                cursor.read_pubkey("Pool")?,
+                cursor.read_rolling_rate_window("Pool")?,
+                cursor.read_rolling_rate_window("Pool")?,
+                cursor.read_bool("Pool")?,
+            )
         };
         Ok(Self {
             id,
@@ -1145,18 +1386,21 @@ impl Pool {
             receipt_max_supply,
             nonce,
             withdrawer,
+            stake_window,
+            unstake_window,
+            frozen,
         })
     }
 
-    /// Decode a [`Pool`] account directly from raw Borsh account bytes without heap allocation
-    /// (accepts `176`-byte legacy and `>= 208`-byte migrated pools, rejects partial `177..=207`
-    /// buffers).
+    /// Decode a [`Pool`] account directly from raw Borsh account bytes (`IdlTarget::Deployed`)
+    /// without heap allocation (accepts `176`-byte legacy and `>= 325`-byte pools, rejects
+    /// partial `177..=324` buffers).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::WrongDiscriminator`] or [`Error::TooShort`].
+    /// Returns [`Error::WrongDiscriminator`], [`Error::TooShort`], or [`Error::InvalidBool`].
     pub fn decode(data: &[u8]) -> Result<Self, Error> {
-        Self::decode_for(data, IdlTarget::Latest)
+        Self::decode_for(data, IdlTarget::Deployed)
     }
 }
 

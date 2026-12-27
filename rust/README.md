@@ -55,11 +55,11 @@ let ix = admin::set_rates(&manager, 0, 105_000, 104_500)?;
 let ix = admin::fulfill(&fulfiller, &pool, &claim_record)?;
 let ix = admin::withdraw(&manager, &pool, 1_000_000, &destination)?;
 
-// Role management & pool migration instructions (convenience wrappers target IdlTarget::Latest;
+// Role management & lifecycle instructions (convenience wrappers target IdlTarget::Deployed;
 // *_with_config builders support both Deployed and Latest):
-let ix = admin::update_oracle(&manager, 0, Some(&new_oracle))?;
-let ix = admin::update_withdrawer(&manager, 0, Some(&withdrawer))?;
-let ix = admin::migrate_pool(&manager, 0)?;
+let ix = admin::set_oracle(&manager, 0, Some(&new_oracle))?;
+let ix = admin::set_withdrawer(&manager, 0, Some(&withdrawer))?;
+let ix = admin::freeze(&manager, Some(0))?;
 ```
 
 An unstake does not pay out at once: it opens a claim record (`claim_address(pool_id, nonce)`)

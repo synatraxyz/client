@@ -40,6 +40,11 @@ export interface ResolveIdlOptions {
   programAddress?: string | PublicKey;
 }
 
+export interface RollingRateWindow {
+  headHour: U64;
+  buckets: number[];
+}
+
 export interface PoolLike {
   id?: U64Input;
   manager?: PublicKey | string;
@@ -51,6 +56,7 @@ export interface PoolLike {
   unstakeRate?: U64Input;
   receiptMaxSupply?: U64Input;
   nonce?: U64Input;
+  frozen?: boolean;
 }
 
 export interface ClaimRecordLike {
@@ -66,6 +72,11 @@ export interface BuildInstructionOptions {
   userPublicKey?: PublicKey | string;
   payerPublicKey?: PublicKey | string;
   pool?: PoolLike;
+  fromTreasury?: boolean;
+}
+
+export interface UnstakeOptions {
+  fromTreasury?: boolean;
 }
 
 export interface ZapOptions {
@@ -83,6 +94,9 @@ export interface PoolAccount {
   receiptMaxSupply: U64;
   nonce: U64;
   withdrawer: PublicKey;
+  stakeWindow: RollingRateWindow;
+  unstakeWindow: RollingRateWindow;
+  frozen: boolean;
 }
 
 export interface ClaimRecordAccount {
@@ -161,6 +175,6 @@ export declare class SynatraClient {
   buildStakeInstruction(poolId: U64Input, amount: U64Input, opts?: BuildInstructionOptions): Promise<TransactionInstruction>;
   buildUnstakeInstruction(poolId: U64Input, receiptAmount: U64Input, opts?: BuildInstructionOptions): Promise<TransactionInstruction>;
   stake(poolId: U64Input, amount: U64Input): Promise<string>;
-  unstake(poolId: U64Input, receiptAmount: U64Input): Promise<string>;
+  unstake(poolId: U64Input, receiptAmount: U64Input, opts?: UnstakeOptions): Promise<string>;
   zap(poolId: U64Input, swapInstructions: Record<string, unknown>, stakeAmount: U64Input, opts?: ZapOptions): Promise<string>;
 }

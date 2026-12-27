@@ -83,9 +83,15 @@ describe('cross-language vectors', () => {
             pool: { stakeToken: usdc, receiptToken: yusd, nonce: 0 },
           })
         } else if (v.name === 'unstake') {
+          const isSol = Boolean(v.isSol)
           ix = await pub.buildUnstakeInstruction(v.poolId, v.amount, {
             userPublicKey: user,
-            pool: { stakeToken: usdc, receiptToken: yusd, nonce: v.nonce },
+            fromTreasury: v.fromTreasury,
+            pool: {
+              stakeToken: isSol ? sol : usdc,
+              receiptToken: isSol ? ysol : yusd,
+              nonce: v.nonce,
+            },
           })
         }
         expect(normalizeKeys(ix)).toEqual(v.keys)
@@ -126,24 +132,24 @@ describe('cross-language vectors', () => {
           case 'set_rates':
             ix = await admin.buildSetRatesInstruction(p.pool_id, p.stake_rate, p.unstake_rate, {
               signer: p.signer,
-              includeGlobal: p.include_global,
             })
             break
-          case 'update_limit':
-            ix = await admin.buildUpdateLimitInstruction(p.pool_id, p.new_limit, {
-              manager: p.manager,
-              includeGlobal: p.include_global,
+          case 'set_max_supply':
+            ix = await admin.buildSetMaxSupplyInstruction(p.pool_id, p.new_max_supply, {
+              signer: p.signer,
             })
             break
           case 'fulfill_sol':
             ix = await admin.buildFulfillSolInstruction(p.pool_id, p.nonce, {
               signer: p.signer,
+              fromTreasury: p.from_treasury,
               claimRecord: { claimer: p.claimer },
             })
             break
           case 'fulfill_token':
             ix = await admin.buildFulfillTokenInstruction(p.pool_id, p.nonce, {
               signer: p.signer,
+              fromTreasury: p.from_treasury,
               pool: { stakeToken: p.stake_token },
               claimRecord: { claimer: p.claimer },
             })
@@ -151,7 +157,6 @@ describe('cross-language vectors', () => {
           case 'withdraw_sol':
             ix = await admin.buildWithdrawSolInstruction(p.pool_id, p.amount, p.destination, {
               manager: p.manager,
-              includeGlobal: p.include_global,
             })
             break
           case 'withdraw_token':
@@ -160,31 +165,51 @@ describe('cross-language vectors', () => {
               p.amount,
               p.token_mint,
               p.destination,
-              { manager: p.manager, includeGlobal: p.include_global }
+              { manager: p.manager }
             )
             break
-          case 'update_admin':
-            ix = await admin.buildUpdateAdminInstruction(p.new_admin, {
+          case 'set_unwind_authority':
+            ix = await admin.buildSetUnwindAuthorityInstruction(p.unwind_authority, {
               signer: p.signer,
             })
             break
-          case 'update_manager':
-            ix = await admin.buildUpdateManagerInstruction(p.pool_id, p.new_manager, {
+          case 'propose_admin':
+            ix = await admin.buildProposeAdminInstruction(p.new_admin, {
               signer: p.signer,
             })
             break
-          case 'update_oracle':
-            ix = await admin.buildUpdateOracleInstruction(p.pool_id, p.new_oracle, {
+          case 'accept_admin':
+            ix = await admin.buildAcceptAdminInstruction({
               signer: p.signer,
             })
             break
-          case 'update_withdrawer':
-            ix = await admin.buildUpdateWithdrawerInstruction(p.pool_id, p.new_withdrawer, {
+          case 'set_manager':
+            ix = await admin.buildSetManagerInstruction(p.pool_id, p.new_manager, {
               signer: p.signer,
             })
             break
-          case 'migrate_pool':
-            ix = await admin.buildMigratePoolInstruction(p.pool_id, {
+          case 'set_oracle':
+            ix = await admin.buildSetOracleInstruction(p.pool_id, p.new_oracle, {
+              signer: p.signer,
+            })
+            break
+          case 'set_withdrawer':
+            ix = await admin.buildSetWithdrawerInstruction(p.pool_id, p.new_withdrawer, {
+              signer: p.signer,
+            })
+            break
+          case 'freeze':
+            ix = await admin.buildFreezeInstruction(p.pool_id, {
+              signer: p.signer,
+            })
+            break
+          case 'unfreeze':
+            ix = await admin.buildUnfreezeInstruction(p.pool_id, {
+              signer: p.signer,
+            })
+            break
+          case 'unwind':
+            ix = await admin.buildUnwindInstruction({
               signer: p.signer,
             })
             break
@@ -239,18 +264,24 @@ describe('cross-language vectors', () => {
     const admin = new SynatraAdminClient('https://offline.invalid', null, undefined, 0, false, { idlTarget })
     expect(accountVectors).toHaveLength(3)
 
+    const basePoolFields = {
+      id: 'id',
+      manager: 'manager',
+      oracle: 'oracle',
+      stake_token: 'stakeToken',
+      receipt_token: 'receiptToken',
+      stake_rate: 'stakeRate',
+      unstake_rate: 'unstakeRate',
+      receipt_max_supply: 'receiptMaxSupply',
+      nonce: 'nonce',
+      withdrawer: 'withdrawer',
+    }
     const fieldMap = {
       Pool: {
-        id: 'id',
-        manager: 'manager',
-        oracle: 'oracle',
-        stake_token: 'stakeToken',
-        receipt_token: 'receiptToken',
-        stake_rate: 'stakeRate',
-        unstake_rate: 'unstakeRate',
-        receipt_max_supply: 'receiptMaxSupply',
-        nonce: 'nonce',
-        withdrawer: 'withdrawer',
+        ...basePoolFields,
+        stake_window: 'stakeWindow',
+        unstake_window: 'unstakeWindow',
+        frozen: 'frozen',
       },
       ClaimRecord: {
         pool_id: 'poolId',
@@ -263,6 +294,9 @@ describe('cross-language vectors', () => {
       Global: {
         admin: 'admin',
         count: 'count',
+        pending_admin: 'pendingAdmin',
+        unwind_authority: 'unwindAuthority',
+        state: 'state',
       },
     }
 
@@ -276,7 +310,14 @@ describe('cross-language vectors', () => {
         const value = decoded[jsKey]
         if (value instanceof PublicKey) expect(value.toBase58()).toBe(fields[vecKey])
         else if (typeof value === 'boolean') expect(value).toBe(fields[vecKey])
-        else {
+        else if (vecKey === 'state') expect(value).toBe(fields[vecKey])
+        else if (value && typeof value === 'object' && 'headHour' in value) {
+          const n = Number(fields[vecKey].head_hour)
+          expect(value).toEqual({
+            headHour: Number.isSafeInteger(n) ? n : fields[vecKey].head_hour,
+            buckets: fields[vecKey].buckets,
+          })
+        } else {
           const n = Number(fields[vecKey])
           expect(value).toBe(Number.isSafeInteger(n) ? n : fields[vecKey])
         }
@@ -290,24 +331,34 @@ describe('cross-language vectors', () => {
       const wrongType = Buffer.from(bytes)
       wrongType[0] ^= 1
       expect(() => decode(wrongType)).toThrow(/discriminator/i)
-      if (name === 'ClaimRecord') {
-        bytes[bytes.length - 1] = 2
-        expect(() => decode(bytes)).toThrow(/bool/i)
+      if (name === 'ClaimRecord' || name === 'Pool') {
+        const badBool = Buffer.from(bytes)
+        badBool[badBool.length - 1] = 2
+        expect(() => decode(badBool)).toThrow(/bool/i)
+      }
+      if (name === 'Global') {
+        const badState = Buffer.from(bytes)
+        badState[badState.length - 1] = 3
+        expect(() => decode(badState)).toThrow()
       }
     }
 
     // Legacy 176-byte Pool decodes with withdrawer = PublicKey.default on both targets, while
-    // 177..207 partial-extension lengths fail closed and 336-byte migrated pools ignore 208..336.
+    // partial-extension lengths fail closed and 336-byte pools ignore trailing padding.
     const fullPoolBytes = Buffer.from(
       accountVectors.find(a => a.name === 'Pool').data,
       'base64'
     )
-    expect(fullPoolBytes.length).toBe(208)
+    expect(fullPoolBytes.length).toBe(325)
     const legacyBytes = fullPoolBytes.subarray(0, 176)
     const decodedLegacy = admin.decodePoolAccount(legacyBytes)
     expect(decodedLegacy.withdrawer.equals(PublicKey.default)).toBe(true)
+    expect(decodedLegacy.frozen).toBe(false)
+    expect(decodedLegacy.stakeWindow).toEqual({ headHour: 0, buckets: new Array(25).fill(0) })
+    expect(decodedLegacy.unstakeWindow).toEqual({ headHour: 0, buckets: new Array(25).fill(0) })
 
-    for (const badLen of [175, 177, 190, 207]) {
+    const badLengths = [175, 177, 190, 207, 208, 324]
+    for (const badLen of badLengths) {
       const buf = new Uint8Array(badLen)
       buf.set(fullPoolBytes.subarray(0, Math.min(badLen, fullPoolBytes.length)), 0)
       expect(() => admin.decodePoolAccount(buf)).toThrow(RangeError)
@@ -507,11 +558,20 @@ describe('cross-language vectors', () => {
               { manager: signer }
             )
             break
-          case 'update_admin':
-            promise = admin.buildUpdateAdminInstruction(p.new_admin, { signer })
+          case 'set_unwind_authority':
+            promise = admin.buildSetUnwindAuthorityInstruction(p.unwind_authority, { signer })
             break
-          case 'update_manager':
-            promise = admin.buildUpdateManagerInstruction(p.pool_id, p.new_manager, { signer })
+          case 'propose_admin':
+            promise = admin.buildProposeAdminInstruction(p.new_admin, { signer })
+            break
+          case 'set_manager':
+            promise = admin.buildSetManagerInstruction(p.pool_id, p.new_manager, { signer })
+            break
+          case 'set_oracle':
+            promise = admin.buildSetOracleInstruction(p.pool_id, p.new_oracle, { signer })
+            break
+          case 'set_withdrawer':
+            promise = admin.buildSetWithdrawerInstruction(p.pool_id, p.new_withdrawer, { signer })
             break
           default:
             throw new Error(`Unhandled negative matrix instruction: ${item.instruction}`)

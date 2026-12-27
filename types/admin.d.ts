@@ -8,10 +8,12 @@ import type {
   PoolAccount,
   PoolLike,
   ResolveIdlOptions,
+  RollingRateWindow,
   SynatraClient,
   SynatraClientOptions,
   U64,
   U64Input,
+  UnstakeOptions,
   WalletLike,
   ZapOptions,
 } from './index.js';
@@ -25,9 +27,11 @@ export type {
   PoolAccount,
   PoolLike,
   ResolveIdlOptions,
+  RollingRateWindow,
   SynatraClientOptions,
   U64,
   U64Input,
+  UnstakeOptions,
   WalletLike,
   ZapOptions,
 };
@@ -49,9 +53,14 @@ export {
   toExactU64,
 } from './index.js';
 
+export type ProtocolState = 'Active' | 'Frozen' | 'Unwind';
+
 export interface GlobalAccount {
   admin: PublicKey;
   count: U64;
+  pendingAdmin: PublicKey;
+  unwindAuthority: PublicKey;
+  state: ProtocolState;
   /** @deprecated Removed from the on-chain Global layout; never decoded from current accounts. */
   allowPublicPoolCreation?: boolean;
   [key: string]: unknown;
@@ -60,14 +69,12 @@ export interface GlobalAccount {
 export interface AdminSignerOptions {
   signer?: PublicKey | string;
   manager?: PublicKey | string;
-  /** Append trailing read-only Global PDA in remainingAccounts for global.admin authorization. */
-  includeGlobal?: boolean;
   /** @deprecated Admin instructions do not accept a separate payer account; passing payer throws at runtime. */
   payer?: PublicKey | string;
 }
 
-export interface AdminRemainingOptions {
-  includeGlobal?: boolean;
+export interface FulfillOptions {
+  fromTreasury?: boolean;
 }
 
 // These builders select the instruction by stake mint alone. Other pool fields
@@ -79,7 +86,7 @@ export interface CreatePoolParams {
   manager: PublicKey | string;
   oracle?: PublicKey | string | null;
   withdrawer?: PublicKey | string | null;
-  stakeToken: PublicKey | string;
+  stakeToken?: PublicKey | string | null;
   receiptToken: PublicKey | string;
   stakeRate: U64Input;
   unstakeRate: U64Input;
@@ -110,13 +117,17 @@ export declare class SynatraAdminClient extends SynatraClient {
 
   buildInitializeInstruction(
     adminPublicKey: PublicKey | string,
+    opts?: AdminSignerOptions
+  ): Promise<TransactionInstruction>;
+  buildInitializeInstruction(
+    adminPublicKey: PublicKey | string,
     count: U64Input,
     allowPublicPoolCreation?: boolean | AdminSignerOptions,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
   initialize(
     adminPublicKey: PublicKey | string,
-    count: U64Input,
+    count?: U64Input,
     allowPublicPoolCreation?: boolean
   ): Promise<string>;
 
@@ -129,40 +140,35 @@ export declare class SynatraAdminClient extends SynatraClient {
     unstakeRate: U64Input,
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  setRates(
-    poolId: U64Input,
-    stakeRate: U64Input,
-    unstakeRate: U64Input,
-    opts?: AdminRemainingOptions
-  ): Promise<string>;
+  setRates(poolId: U64Input, stakeRate: U64Input, unstakeRate: U64Input): Promise<string>;
 
-  buildUpdateLimitInstruction(
+  buildSetMaxSupplyInstruction(
     poolId: U64Input,
-    newLimit: U64Input,
+    newMaxSupply: U64Input,
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  updateLimit(poolId: U64Input, newLimit: U64Input, opts?: AdminRemainingOptions): Promise<string>;
+  setMaxSupply(poolId: U64Input, newMaxSupply: U64Input): Promise<string>;
 
   buildFulfillSolInstruction(
     poolId: U64Input,
     nonce: U64Input,
-    opts?: AdminSignerOptions & { claimRecord?: ClaimRecordLike }
+    opts?: AdminSignerOptions & FulfillOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
-  fulfillSol(poolId: U64Input, nonce: U64Input): Promise<string>;
+  fulfillSol(poolId: U64Input, nonce: U64Input, opts?: FulfillOptions): Promise<string>;
 
   buildFulfillTokenInstruction(
     poolId: U64Input,
     nonce: U64Input,
-    opts?: AdminSignerOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
+    opts?: AdminSignerOptions & FulfillOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
-  fulfillToken(poolId: U64Input, nonce: U64Input): Promise<string>;
+  fulfillToken(poolId: U64Input, nonce: U64Input, opts?: FulfillOptions): Promise<string>;
 
   buildFulfillInstruction(
     poolId: U64Input,
     nonce: U64Input,
-    opts?: AdminSignerOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
+    opts?: AdminSignerOptions & FulfillOptions & { pool?: AdminPoolInput; claimRecord?: ClaimRecordLike }
   ): Promise<TransactionInstruction>;
-  fulfill(poolId: U64Input, nonce: U64Input): Promise<string>;
+  fulfill(poolId: U64Input, nonce: U64Input, opts?: FulfillOptions): Promise<string>;
 
   buildWithdrawSolInstruction(
     poolId: U64Input,
@@ -173,8 +179,7 @@ export declare class SynatraAdminClient extends SynatraClient {
   withdrawSol(
     poolId: U64Input,
     amount: U64Input,
-    destination: PublicKey | string,
-    opts?: AdminRemainingOptions
+    destination: PublicKey | string
   ): Promise<string>;
 
   buildWithdrawTokenInstruction(
@@ -188,8 +193,7 @@ export declare class SynatraAdminClient extends SynatraClient {
     poolId: U64Input,
     amount: U64Input,
     tokenMint: PublicKey | string,
-    destination: PublicKey | string,
-    opts?: AdminRemainingOptions
+    destination: PublicKey | string
   ): Promise<string>;
 
   buildWithdrawInstruction(
@@ -201,43 +205,60 @@ export declare class SynatraAdminClient extends SynatraClient {
   withdraw(
     poolId: U64Input,
     amount: U64Input,
-    destination: PublicKey | string,
-    opts?: AdminRemainingOptions
+    destination: PublicKey | string
   ): Promise<string>;
 
-  buildUpdateAdminInstruction(
-    newAdminPublicKey: PublicKey | string,
+  buildSetUnwindAuthorityInstruction(
+    unwindAuthorityPublicKey: PublicKey | string,
     opts?: AdminSignerOptions
   ): Promise<TransactionInstruction>;
-  updateAdmin(newAdminPublicKey: PublicKey | string): Promise<string>;
+  setUnwindAuthority(unwindAuthorityPublicKey: PublicKey | string): Promise<string>;
 
-  buildUpdateManagerInstruction(
+  buildProposeAdminInstruction(
+    newAdminPublicKey?: PublicKey | string | null,
+    opts?: AdminSignerOptions
+  ): Promise<TransactionInstruction>;
+  proposeAdmin(newAdminPublicKey?: PublicKey | string | null): Promise<string>;
+
+  buildAcceptAdminInstruction(opts?: AdminSignerOptions): Promise<TransactionInstruction>;
+  acceptAdmin(): Promise<string>;
+
+  buildSetManagerInstruction(
     poolId: U64Input,
     newManagerPublicKey: PublicKey | string,
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  updateManager(poolId: U64Input, newManagerPublicKey: PublicKey | string): Promise<string>;
+  setManager(poolId: U64Input, newManagerPublicKey: PublicKey | string): Promise<string>;
 
-  buildUpdateOracleInstruction(
+  buildSetOracleInstruction(
     poolId: U64Input,
     newOraclePublicKey?: PublicKey | string | null,
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  updateOracle(poolId: U64Input, newOraclePublicKey?: PublicKey | string | null): Promise<string>;
+  setOracle(poolId: U64Input, newOraclePublicKey?: PublicKey | string | null): Promise<string>;
 
-  buildUpdateWithdrawerInstruction(
+  buildSetWithdrawerInstruction(
     poolId: U64Input,
     newWithdrawerPublicKey?: PublicKey | string | null,
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  updateWithdrawer(
+  setWithdrawer(
     poolId: U64Input,
     newWithdrawerPublicKey?: PublicKey | string | null
   ): Promise<string>;
 
-  buildMigratePoolInstruction(
-    poolId: U64Input,
+  buildFreezeInstruction(
+    poolId?: U64Input | null,
     opts?: AdminSignerOptions & { pool?: PoolLike }
   ): Promise<TransactionInstruction>;
-  migratePool(poolId: U64Input): Promise<string>;
+  freeze(poolId?: U64Input | null): Promise<string>;
+
+  buildUnfreezeInstruction(
+    poolId?: U64Input | null,
+    opts?: AdminSignerOptions & { pool?: PoolLike }
+  ): Promise<TransactionInstruction>;
+  unfreeze(poolId?: U64Input | null): Promise<string>;
+
+  buildUnwindInstruction(opts?: AdminSignerOptions): Promise<TransactionInstruction>;
+  unwind(): Promise<string>;
 }

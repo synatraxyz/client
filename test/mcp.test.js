@@ -1186,21 +1186,21 @@ describe('Synatra MCP hardening (#41)', () => {
     ])
   })
 
-  test('get_user_position batch pool decoder routes through decodePoolAccountBytes for 176/177/207/336-byte buffers (#83)', async () => {
+  test('get_user_position batch pool decoder routes through decodePoolAccountBytes for 176/177/208/324/336-byte buffers (#83)', async () => {
     const vectors = JSON.parse(
       readFileSync(new URL('./vectors.json', import.meta.url), 'utf8')
     )
-    const fullPool208 = Buffer.from(
+    const fullPool325 = Buffer.from(
       vectors.accounts.find((a) => a.name === 'Pool').data,
       'base64'
     )
-    expect(fullPool208.length).toBe(208)
+    expect(fullPool325.length).toBe(325)
 
-    const buf176 = new Uint8Array(fullPool208.subarray(0, 176))
-    const buf177 = new Uint8Array(fullPool208.subarray(0, 177))
-    const buf207 = new Uint8Array(fullPool208.subarray(0, 207))
+    const buf176 = new Uint8Array(fullPool325.subarray(0, 176))
+    const buf177 = new Uint8Array(fullPool325.subarray(0, 177))
+    const buf207 = new Uint8Array(fullPool325.subarray(0, 208))
     const buf336 = new Uint8Array(336).fill(0xa5)
-    buf336.set(fullPool208, 0)
+    buf336.set(fullPool325, 0)
 
     const wallet = Keypair.generate().publicKey
     const pool1Pda = getPoolPda(SYNATRA_PROGRAM_ADDRESS, 1)

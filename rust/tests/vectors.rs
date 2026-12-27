@@ -191,21 +191,44 @@ fn public_instructions() {
     assert_eq!(stake_sol(&user, 0, &ysol, 0), Err(Error::ZeroAmount));
 
     let latest = ClientConfig::latest();
-    check_vec(
-        stake_sol_with_config(&user, 0, &ysol, 1_000_000_000, Some(&payer), &latest).unwrap(),
-        find(&v["latestPublicInstructions"], "stake_sol"),
-        "latest:stake_sol",
-    );
-    check_vec(
-        stake_token_with_config(&user, 1, &usdc, &yusd, 1_000_000_000, None, &latest).unwrap(),
-        find(&v["latestPublicInstructions"], "stake_token"),
-        "latest:stake_token",
-    );
-    check_vec(
-        unstake_with_config(&user, 1, &yusd, 42, 1_000_000_000, None, &latest).unwrap(),
-        find(&v["latestPublicInstructions"], "unstake"),
-        "latest:unstake",
-    );
+    for item in v["latestPublicInstructions"].as_array().unwrap() {
+        let name = item["name"].as_str().unwrap();
+        let variant = item["variant"].as_str().unwrap_or("default");
+        let ix = match name {
+            "stake_sol" => {
+                stake_sol_with_config(&user, 0, &ysol, 1_000_000_000, Some(&payer), &latest)
+                    .unwrap()
+            }
+            "stake_token" => {
+                stake_token_with_config(&user, 1, &usdc, &yusd, 1_000_000_000, None, &latest)
+                    .unwrap()
+            }
+            "unstake" => {
+                let is_sol = item["isSol"].as_bool().unwrap_or(false);
+                let from_treasury = item["fromTreasury"].as_bool().unwrap_or(false);
+                let sol_mint: Pubkey = NATIVE_SOL_MINT.parse().unwrap();
+                unstake_with_params(
+                    &user,
+                    &UnstakeParams {
+                        pool_id: item["poolId"].as_u64().unwrap(),
+                        stake_mint: if from_treasury {
+                            Some(if is_sol { sol_mint } else { usdc })
+                        } else {
+                            None
+                        },
+                        receipt_mint: if is_sol { ysol } else { yusd },
+                        nonce: item["nonce"].as_u64().unwrap(),
+                        receipt_amount: 1_000_000_000,
+                    },
+                    None,
+                    &latest,
+                )
+                .unwrap()
+            }
+            other => panic!("unexpected latest public instruction {other}"),
+        };
+        check_vec(ix, item, &format!("latest:{name}:{variant}"));
+    }
 
     let large_sol = find(&v["largeU64Instructions"], "stake_sol");
     check_vec(
@@ -285,138 +308,106 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
-            "set_rates" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
-                    admin::set_rates_as_admin_with_config(
-                        &key(&p["signer"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["stake_rate"].as_str().unwrap().parse().unwrap(),
-                        p["unstake_rate"].as_str().unwrap().parse().unwrap(),
-                        &cfg,
-                    )
-                    .unwrap()
-                } else {
-                    admin::set_rates_with_config(
-                        &key(&p["signer"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["stake_rate"].as_str().unwrap().parse().unwrap(),
-                        p["unstake_rate"].as_str().unwrap().parse().unwrap(),
-                        &cfg,
-                    )
-                    .unwrap()
-                }
-            }
-            "update_limit" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
-                    admin::update_limit_as_admin_with_config(
-                        &key(&p["manager"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["new_limit"].as_str().unwrap().parse().unwrap(),
-                        &cfg,
-                    )
-                    .unwrap()
-                } else {
-                    admin::update_limit_with_config(
-                        &key(&p["manager"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["new_limit"].as_str().unwrap().parse().unwrap(),
-                        &cfg,
-                    )
-                    .unwrap()
-                }
-            }
-            "fulfill_sol" => admin::fulfill_sol_with_config(
+            "set_rates" => admin::set_rates_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64().unwrap(),
+                p["stake_rate"].as_str().unwrap().parse().unwrap(),
+                p["unstake_rate"].as_str().unwrap().parse().unwrap(),
+                &cfg,
+            )
+            .unwrap(),
+            "set_max_supply" => admin::set_max_supply_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64().unwrap(),
+                p["new_max_supply"].as_str().unwrap().parse().unwrap(),
+                &cfg,
+            )
+            .unwrap(),
+            "fulfill_sol" => admin::fulfill_sol_from_treasury_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
                 p["nonce"].as_u64().unwrap(),
                 &key(&p["claimer"]),
+                p["from_treasury"].as_bool().unwrap_or(false),
                 &cfg,
             )
             .unwrap(),
-            "fulfill_token" => admin::fulfill_token_with_config(
+            "fulfill_token" => admin::fulfill_token_from_treasury_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
                 p["nonce"].as_u64().unwrap(),
                 &key(&p["stake_token"]),
                 &key(&p["claimer"]),
+                p["from_treasury"].as_bool().unwrap_or(false),
                 &cfg,
             )
             .unwrap(),
-            "withdraw_sol" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
-                    admin::withdraw_sol_as_admin_with_config(
-                        &key(&p["manager"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["amount"].as_str().unwrap().parse().unwrap(),
-                        &key(&p["destination"]),
-                        &cfg,
-                    )
-                    .unwrap()
-                } else {
-                    admin::withdraw_sol_with_config(
-                        &key(&p["manager"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["amount"].as_str().unwrap().parse().unwrap(),
-                        &key(&p["destination"]),
-                        &cfg,
-                    )
-                    .unwrap()
-                }
+            "withdraw_sol" => admin::withdraw_sol_with_config(
+                &key(&p["manager"]),
+                p["pool_id"].as_u64().unwrap(),
+                p["amount"].as_str().unwrap().parse().unwrap(),
+                &key(&p["destination"]),
+                &cfg,
+            )
+            .unwrap(),
+            "withdraw_token" => admin::withdraw_token_with_config(
+                &key(&p["manager"]),
+                p["pool_id"].as_u64().unwrap(),
+                p["amount"].as_str().unwrap().parse().unwrap(),
+                &key(&p["token_mint"]),
+                &key(&p["destination"]),
+                &cfg,
+            )
+            .unwrap(),
+            "set_unwind_authority" => admin::set_unwind_authority_with_config(
+                &key(&p["signer"]),
+                &key(&p["unwind_authority"]),
+                &cfg,
+            )
+            .unwrap(),
+            "propose_admin" => admin::propose_admin_with_config(
+                &key(&p["signer"]),
+                opt_key(&p["new_admin"]).as_ref(),
+                &cfg,
+            )
+            .unwrap(),
+            "accept_admin" => {
+                admin::accept_admin_with_config(&key(&p["signer"]), &cfg).unwrap()
             }
-            "withdraw_token" => {
-                if p["include_global"].as_bool().unwrap_or(false) {
-                    admin::withdraw_token_as_admin_with_config(
-                        &key(&p["manager"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["amount"].as_str().unwrap().parse().unwrap(),
-                        &key(&p["token_mint"]),
-                        &key(&p["destination"]),
-                        &cfg,
-                    )
-                    .unwrap()
-                } else {
-                    admin::withdraw_token_with_config(
-                        &key(&p["manager"]),
-                        p["pool_id"].as_u64().unwrap(),
-                        p["amount"].as_str().unwrap().parse().unwrap(),
-                        &key(&p["token_mint"]),
-                        &key(&p["destination"]),
-                        &cfg,
-                    )
-                    .unwrap()
-                }
-            }
-            "update_admin" => {
-                admin::update_admin_with_config(&key(&p["signer"]), &key(&p["new_admin"]), &cfg)
-                    .unwrap()
-            }
-            "update_manager" => admin::update_manager_with_config(
+            "set_manager" => admin::set_manager_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
                 &key(&p["new_manager"]),
                 &cfg,
             )
             .unwrap(),
-            "update_oracle" => admin::update_oracle_with_config(
+            "set_oracle" => admin::set_oracle_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
                 opt_key(&p["new_oracle"]).as_ref(),
                 &cfg,
             )
             .unwrap(),
-            "update_withdrawer" => admin::update_withdrawer_with_config(
+            "set_withdrawer" => admin::set_withdrawer_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
                 opt_key(&p["new_withdrawer"]).as_ref(),
                 &cfg,
             )
             .unwrap(),
-            "migrate_pool" => admin::migrate_pool_with_config(
+            "freeze" => admin::freeze_with_config(
                 &key(&p["signer"]),
-                p["pool_id"].as_u64().unwrap(),
+                p["pool_id"].as_u64(),
                 &cfg,
             )
             .unwrap(),
+            "unfreeze" => admin::unfreeze_with_config(
+                &key(&p["signer"]),
+                p["pool_id"].as_u64(),
+                &cfg,
+            )
+            .unwrap(),
+            "unwind" => admin::unwind_with_config(&key(&p["signer"]), &cfg).unwrap(),
             other => panic!("unhandled admin vector {other}"),
         };
         check_vec(ix, item, &format!("{target_str}:{name}"));
@@ -424,24 +415,12 @@ fn admin_instructions() {
 
     let user = key(&v["user"]);
     assert_eq!(
-        admin::update_admin_with_config(&user, &user, &ClientConfig::deployed()),
-        admin::update_admin_with_config(&user, &user, &ClientConfig::latest())
+        admin::set_unwind_authority_with_config(&user, &user, &ClientConfig::deployed()).unwrap(),
+        admin::set_unwind_authority_with_config(&user, &user, &ClientConfig::latest()).unwrap()
     );
     assert_eq!(
-        admin::update_manager_with_config(&user, 0, &user, &ClientConfig::deployed()),
-        admin::update_manager_with_config(&user, 0, &user, &ClientConfig::latest())
-    );
-    assert_eq!(
-        admin::update_oracle_with_config(&user, 0, Some(&user), &ClientConfig::deployed()),
-        admin::update_oracle_with_config(&user, 0, Some(&user), &ClientConfig::latest())
-    );
-    assert_eq!(
-        admin::update_withdrawer_with_config(&user, 0, Some(&user), &ClientConfig::deployed()),
-        admin::update_withdrawer_with_config(&user, 0, Some(&user), &ClientConfig::latest())
-    );
-    assert_eq!(
-        admin::migrate_pool_with_config(&user, 0, &ClientConfig::deployed()),
-        admin::migrate_pool_with_config(&user, 0, &ClientConfig::latest())
+        admin::unwind_with_config(&user, &ClientConfig::deployed()).unwrap(),
+        admin::unwind_with_config(&user, &ClientConfig::latest()).unwrap()
     );
 
     let pool_params = admin::CreatePoolParams {
@@ -478,52 +457,55 @@ fn admin_instructions() {
 #[test]
 fn accounts_and_math() {
     let v = vectors();
-    for a in v["accounts"].as_array().unwrap() {
-        let name = a["name"].as_str().unwrap();
-        let decoded = decode_account(name, &data(&a["data"])).unwrap();
-        let fields = a["fields"].as_object().unwrap();
-        assert_eq!(decoded.len(), fields.len(), "{name}");
-        for (k, want) in fields {
-            let got = &decoded[k];
-            let expected = match want {
-                Value::Bool(b) => Field::Bool(*b),
-                Value::String(s) if s.len() < 32 => Field::U64(s.parse().unwrap()),
-                Value::String(s) => Field::Pubkey(s.parse().unwrap()),
-                _ => unreachable!(),
-            };
-            assert_eq!(got, &expected, "{name}.{k}");
+    for (target, vec_key) in [
+        (IdlTarget::Deployed, "accounts"),
+        (IdlTarget::Latest, "latestAccounts"),
+    ] {
+        for a in v[vec_key].as_array().unwrap() {
+            let name = a["name"].as_str().unwrap();
+            let decoded =
+                decode_account_for(name, &data(&a["data"]), target, IdlSurface::Admin).unwrap();
+            let fields = a["fields"].as_object().unwrap();
+            assert_eq!(decoded.len(), fields.len(), "{target}:{name}");
+            for (k, want) in fields {
+                let got = &decoded[k];
+                let expected = match (k.as_str(), want) {
+                    (_, Value::Bool(b)) => Field::Bool(*b),
+                    ("state", Value::String(s)) => match s.as_str() {
+                        "Active" => Field::ProtocolState(ProtocolState::Active),
+                        "Frozen" => Field::ProtocolState(ProtocolState::Frozen),
+                        "Unwind" => Field::ProtocolState(ProtocolState::Unwind),
+                        other => panic!("unexpected ProtocolState {other}"),
+                    },
+                    (_, Value::Object(obj)) => {
+                        let head_hour: u64 = obj["head_hour"].as_str().unwrap().parse().unwrap();
+                        let raw_buckets = obj["buckets"].as_array().unwrap();
+                        let mut buckets = [0u16; 25];
+                        for (slot, val) in buckets.iter_mut().zip(raw_buckets.iter()) {
+                            *slot = u16::try_from(val.as_u64().unwrap()).unwrap();
+                        }
+                        Field::RollingRateWindow(RollingRateWindow { head_hour, buckets })
+                    }
+                    (_, Value::String(s)) if s.len() < 32 => Field::U64(s.parse().unwrap()),
+                    (_, Value::String(s)) => Field::Pubkey(s.parse().unwrap()),
+                    _ => unreachable!(),
+                };
+                assert_eq!(got, &expected, "{target}:{name}.{k}");
+            }
         }
     }
     let full_pool_bytes = data(&v["accounts"][0]["data"]);
     let pool = Pool::decode(&full_pool_bytes).unwrap();
     assert_eq!(pool.receipt_max_supply, u64::MAX);
     assert_eq!(pool.withdrawer, key(&v["payer"]));
+    assert!(pool.frozen);
+    assert_eq!(pool.stake_window.head_hour, 492_500);
     let legacy_pool = Pool::decode(&full_pool_bytes[..176]).unwrap();
     assert_eq!(legacy_pool.withdrawer, system_program_id());
-    let latest_pool = Pool::decode(&data(&v["latestAccounts"][0]["data"])).unwrap();
-    assert_eq!(latest_pool.withdrawer, key(&v["payer"]));
-    for a in v["latestAccounts"].as_array().unwrap() {
-        let name = a["name"].as_str().unwrap();
-        let decoded = decode_account_for(
-            name,
-            &data(&a["data"]),
-            IdlTarget::Latest,
-            IdlSurface::Admin,
-        )
-        .unwrap();
-        let fields = a["fields"].as_object().unwrap();
-        assert_eq!(decoded.len(), fields.len(), "latest:{name}");
-        for (k, want) in fields {
-            let got = &decoded[k];
-            let expected = match want {
-                Value::Bool(b) => Field::Bool(*b),
-                Value::String(s) if s.len() < 32 => Field::U64(s.parse().unwrap()),
-                Value::String(s) => Field::Pubkey(s.parse().unwrap()),
-                _ => unreachable!(),
-            };
-            assert_eq!(got, &expected, "latest:{name}.{k}");
-        }
-    }
+    assert!(!legacy_pool.frozen);
+    let latest_pool =
+        Pool::decode_for(&data(&v["latestAccounts"][0]["data"]), IdlTarget::Latest).unwrap();
+    assert_eq!(latest_pool, pool);
     let claim = ClaimRecord::decode(&data(&v["accounts"][1]["data"])).unwrap();
     assert!(claim.fulfilled);
     assert_eq!(claim.receipt_amount, 2_500_000);
@@ -660,13 +642,32 @@ fn shared_negative_validation_matrix_and_u64_max_create_pool() {
                     &key(&p["destination"]),
                     &cfg,
                 ),
-                "update_admin" => {
-                    admin::update_admin_with_config(&signer, &key(&p["new_admin"]), &cfg)
-                }
-                "update_manager" => admin::update_manager_with_config(
+                "set_unwind_authority" => admin::set_unwind_authority_with_config(
+                    &signer,
+                    &key(&p["unwind_authority"]),
+                    &cfg,
+                ),
+                "propose_admin" => admin::propose_admin_with_config(
+                    &signer,
+                    opt_key(&p["new_admin"]).as_ref(),
+                    &cfg,
+                ),
+                "set_manager" => admin::set_manager_with_config(
                     &signer,
                     u64_arg(&p["pool_id"]),
                     &key(&p["new_manager"]),
+                    &cfg,
+                ),
+                "set_oracle" => admin::set_oracle_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    opt_key(&p["new_oracle"]).as_ref(),
+                    &cfg,
+                ),
+                "set_withdrawer" => admin::set_withdrawer_with_config(
+                    &signer,
+                    u64_arg(&p["pool_id"]),
+                    opt_key(&p["new_withdrawer"]).as_ref(),
                     &cfg,
                 ),
                 other => panic!("unhandled negative matrix instruction {other}"),

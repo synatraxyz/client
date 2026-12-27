@@ -5,8 +5,7 @@ Public surface (top-level `synatra_client`): derives program addresses, builds p
 `ClaimRecord`, `Global`).
 
 Admin surface (`synatra_client.admin`): full-IDL offline/unsigned admin instruction builders
-(`initialize`, `create_pool`, `set_rates`, `update_limit`, `fulfill_*`, `withdraw_*`,
-`update_admin`, `update_manager`, `update_oracle`, `update_withdrawer`, and `migrate_pool`).
+for both `deployed` and `latest` IDL targets.
 
 Offline and dependency-free: it does not talk to an RPC node or sign. All amounts are integers in
 base units.
@@ -23,6 +22,7 @@ from .client import (
     RATE_SCALE,
     SYSTEM_PROGRAM_ID,
     TOKEN_PROGRAM_ID,
+    WRAPPED_SOL_MINT,
     AccountMeta,
     Instruction,
     Pubkey,
@@ -54,6 +54,7 @@ __all__ = [
     'RATE_SCALE',
     'SYSTEM_PROGRAM_ID',
     'TOKEN_PROGRAM_ID',
+    'WRAPPED_SOL_MINT',
     'AccountMeta',
     'Instruction',
     'Pubkey',

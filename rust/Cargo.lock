@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "synatra-client"
-version = "0.3.0"
+version = "3.0.0"
 dependencies = [
  "base64",
  "bs58",

@@ -55,7 +55,10 @@ import {
   type ZapOptions,
   getPoolPda,
 } from 'synatra-client';
-import { SynatraAdminClient } from 'synatra-client/admin';
+import {
+  SynatraAdminClient,
+  type ProtocolState,
+} from 'synatra-client/admin';
 import {
   SynatraApiClient,
   type Claim,
@@ -112,6 +115,8 @@ async function checkConsumer(
     void fullPoolCheck;
   }
   await client.buildStakeInstruction(0n, '1000000', { pool: partialPool });
+  await client.buildUnstakeInstruction(0n, '500000', { pool: partialPool, fromTreasury: true });
+  await client.unstake(0, 1000, { fromTreasury: true });
   const zapOpts: ZapOptions = { allowedProgramIds: JUPITER_V6_ALLOWED_PROGRAMS };
   void zapOpts;
   await client.zap(0, {}, 1000);
@@ -126,11 +131,14 @@ async function checkConsumer(
   void asPublicClient;
 
   const bytes = new Uint8Array(0);
-  const allowPublic: boolean | undefined = admin.decodeGlobalAccount(bytes).allowPublicPoolCreation;
+  const decodedGlobal = admin.decodeGlobalAccount(bytes);
+  const allowPublic: boolean | undefined = decodedGlobal.allowPublicPoolCreation;
+  const globalState: ProtocolState = decodedGlobal.state;
   const decodedPool: PoolAccount = admin.decodePoolAccount(bytes);
   const withdrawer: PublicKey = decodedPool.withdrawer;
+  const frozenFlag: boolean = decodedPool.frozen;
   const claimAmount: U64 = admin.decodeClaimRecordAccount(bytes).receiptAmount;
-  void [allowPublic, withdrawer, claimAmount];
+  void [allowPublic, globalState, withdrawer, frozenFlag, claimAmount];
   // @ts-expect-error Raw account bytes are required, not encoded text.
   admin.decodePoolAccount('unparsed');
   // @ts-expect-error The public client does not expose admin decoders.
@@ -138,16 +146,18 @@ async function checkConsumer(
 
   const stakeOnly = { stakeToken: pk };
   const claimRecord = { claimer: pk };
-  await admin.buildFulfillInstruction(0, 1, { signer: pk, pool: stakeOnly, claimRecord });
-  await admin.buildFulfillTokenInstruction(0, 1, { signer: pk, pool: { stakeToken: pk.toBase58() }, claimRecord });
+  await admin.buildInitializeInstruction(pk, { signer: pk });
+  await admin.buildFulfillInstruction(0, 1, { signer: pk, pool: stakeOnly, claimRecord, fromTreasury: true });
+  await admin.buildFulfillTokenInstruction(0, 1, { signer: pk, pool: { stakeToken: pk.toBase58() }, claimRecord, fromTreasury: false });
+  await admin.fulfill(0, 1, { fromTreasury: true });
   await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: stakeOnly });
-  await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: partialPool, includeGlobal: true });
-  await admin.buildSetRatesInstruction(0, 100000, 100000, { signer: pk, includeGlobal: true });
-  await admin.buildUpdateLimitInstruction(0, 1000n, { manager: pk, includeGlobal: true });
+  await admin.buildWithdrawInstruction(0, 1n, pk, { manager: pk, pool: partialPool });
+  await admin.buildSetRatesInstruction(0, 100000, 100000, { signer: pk });
+  await admin.buildSetMaxSupplyInstruction(0, 1000n, { signer: pk });
   await admin.buildCreatePoolInstruction(
     {
       manager: pk,
-      stakeToken: pk,
+      stakeToken: null,
       receiptToken: pk,
       stakeRate: 100000,
       unstakeRate: 100000,
@@ -157,11 +167,18 @@ async function checkConsumer(
     },
     { signer: pk }
   );
-  await admin.buildUpdateAdminInstruction(pk, { signer: pk });
-  await admin.buildUpdateManagerInstruction(0, pk, { signer: pk });
-  await admin.buildUpdateOracleInstruction(0, null, { signer: pk });
-  await admin.buildUpdateWithdrawerInstruction(0, pk, { signer: pk });
-  await admin.buildMigratePoolInstruction(0, { signer: pk });
+  await admin.buildSetUnwindAuthorityInstruction(pk, { signer: pk });
+  await admin.buildProposeAdminInstruction(pk, { signer: pk });
+  await admin.buildProposeAdminInstruction(null, { signer: pk });
+  await admin.buildAcceptAdminInstruction({ signer: pk });
+  await admin.buildSetManagerInstruction(0, pk, { signer: pk });
+  await admin.buildSetOracleInstruction(0, null, { signer: pk });
+  await admin.buildSetWithdrawerInstruction(0, pk, { signer: pk });
+  await admin.buildFreezeInstruction(0, { signer: pk });
+  await admin.buildFreezeInstruction(null, { signer: pk });
+  await admin.buildUnfreezeInstruction(0, { signer: pk });
+  await admin.buildUnfreezeInstruction(null, { signer: pk });
+  await admin.buildUnwindInstruction({ signer: pk });
   // @ts-expect-error A supplied pool must identify its stake token.
   await admin.buildFulfillInstruction(0, 1, { pool: { receiptToken: pk }, claimRecord });
   // @ts-expect-error Public stake still needs the receipt token.
