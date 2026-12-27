@@ -391,9 +391,7 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
-            "accept_admin" => {
-                admin::accept_admin_with_config(&key(&p["signer"]), &cfg).unwrap()
-            }
+            "accept_admin" => admin::accept_admin_with_config(&key(&p["signer"]), &cfg).unwrap(),
             "set_manager" => admin::set_manager_with_config(
                 &key(&p["signer"]),
                 p["pool_id"].as_u64().unwrap(),
@@ -415,18 +413,13 @@ fn admin_instructions() {
                 &cfg,
             )
             .unwrap(),
-            "freeze" => admin::freeze_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64(),
-                &cfg,
-            )
-            .unwrap(),
-            "unfreeze" => admin::unfreeze_with_config(
-                &key(&p["signer"]),
-                p["pool_id"].as_u64(),
-                &cfg,
-            )
-            .unwrap(),
+            "freeze" => {
+                admin::freeze_with_config(&key(&p["signer"]), p["pool_id"].as_u64(), &cfg).unwrap()
+            }
+            "unfreeze" => {
+                admin::unfreeze_with_config(&key(&p["signer"]), p["pool_id"].as_u64(), &cfg)
+                    .unwrap()
+            }
             "unwind" => admin::unwind_with_config(&key(&p["signer"]), &cfg).unwrap(),
             other => panic!("unhandled admin vector {other}"),
         };

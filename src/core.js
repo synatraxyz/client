@@ -9,11 +9,11 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from '@solana/web3.js'
-import { createIdlProgram } from './codec.js'
+import { asPublicKey, createIdlProgram } from './codec.js'
 import { PUBLIC_IDLS } from './idls-public.js'
 import { SYNATRA_API_URL } from '../api.js'
 
-export { PublicKey, SYNATRA_API_URL, SystemProgram }
+export { PublicKey, SYNATRA_API_URL, SystemProgram, asPublicKey }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
 export const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
@@ -25,7 +25,6 @@ export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey(
 )
 export const SPL_MINT_SIZE = 82
 export const LEGACY_POOL_ACCOUNT_SIZE = 176
-export const EXTENDED_POOL_ACCOUNT_SIZE = 208
 export const CASE2_POOL_ACCOUNT_SIZE = 325
 export const RATE_SCALE = 100_000
 
@@ -47,7 +46,6 @@ export const JUPITER_V6_ALLOWED_PROGRAMS = Object.freeze([
   COMPUTE_BUDGET_PROGRAM_ID,
   SystemProgram.programId.toBase58(),
 ])
-const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 const CANONICAL_BASE64_RE =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/
 const GLOBAL_ACCOUNT_DISCRIMINATOR = Uint8Array.from([167, 232, 232, 177, 200, 108, 114, 127])
@@ -65,6 +63,13 @@ function isMissingAccountError(err) {
 function validatePriorityFee(value) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new RangeError('priorityFeeMicroLamports must be a non-negative safe integer')
+  }
+  return value
+}
+
+function validateTimeoutMs(value, label) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${label} must be a non-negative finite integer`)
   }
   return value
 }
@@ -378,43 +383,7 @@ export function getAta(owner, mint) {
   return ataPublicKey
 }
 
-export function asPublicKey(value, label = 'publicKey') {
-  if (value === null || value === undefined || value === '') {
-    throw new Error(`Missing ${label}`)
-  }
-  if (value instanceof PublicKey) {
-    return value
-  }
-  if (typeof value === 'string') {
-    if (value.length < 32 || value.length > 44 || !BASE58_PUBKEY_RE.test(value)) {
-      throw new Error(`Invalid ${label}: expected Base58 public key string (32-44 chars)`)
-    }
-    const pk = new PublicKey(value)
-    if (pk.toBase58() !== value) {
-      throw new Error(`Invalid ${label}: non-canonical Base58 public key`)
-    }
-    return pk
-  }
-  if (
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    !(value instanceof Uint8Array) &&
-    typeof value.toBytes === 'function'
-  ) {
-    const bytes = value.toBytes()
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength !== 32) {
-      throw new TypeError(`Invalid ${label}: PublicKey.toBytes() must return 32-byte Uint8Array`)
-    }
-    const pk = new PublicKey(bytes)
-    if (typeof value.toBase58 === 'function' && pk.toBase58() !== value.toBase58()) {
-      throw new Error(`Invalid ${label}: PublicKey.toBase58() does not match toBytes()`)
-    }
-    return pk
-  }
-  throw new TypeError(`Invalid ${label}: expected PublicKey or Base58 string`)
-}
-
-export function decodePoolAccountBytes(coder, idlTarget, data) {
+export function decodePoolAccountBytes(coder, data) {
   if (!ArrayBuffer.isView(data) || Object.prototype.toString.call(data) !== '[object Uint8Array]') {
     throw new TypeError('Expected Uint8Array account data')
   }
@@ -537,13 +506,12 @@ export class SynatraCore {
     /** @type {boolean} */
     this.enableLogging = enableLogging
     /** @type {number} */
-    const apiTimeoutMs = opts.apiTimeoutMs ?? 10_000
-    if (typeof apiTimeoutMs !== 'number' || !Number.isInteger(apiTimeoutMs) || apiTimeoutMs < 0) {
-      throw new RangeError('apiTimeoutMs must be a non-negative finite integer')
-    }
-    this.apiTimeoutMs = apiTimeoutMs
+    this.apiTimeoutMs = validateTimeoutMs(opts.apiTimeoutMs ?? 10_000, 'apiTimeoutMs')
     /** @type {number} */
-    this.confirmTimeoutMs = opts.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS
+    this.confirmTimeoutMs = validateTimeoutMs(
+      opts.confirmTimeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS,
+      'confirmTimeoutMs'
+    )
     /** @type {string} */
     this.commitment = commitment
     /** @type {Map<string, Promise<any>>} */
@@ -708,8 +676,8 @@ export class SynatraCore {
     if (!info.owner || !info.owner.equals(this.programPublicKey)) {
       throw new Error('Invalid Pool account owner')
     }
-    const raw = decodePoolAccountBytes(this.program.coder.accounts, this.idlTarget, info.data)
-    return normalizePoolAccount(raw, this.idlTarget)
+    const raw = decodePoolAccountBytes(this.program.coder.accounts, info.data)
+    return normalizePoolAccount(raw)
   }
 
   /**
@@ -1587,11 +1555,7 @@ export class SynatraCore {
       try {
         pools.push({
           key,
-          account: decodePoolAccountBytes(
-            this.program.coder.accounts,
-            this.idlTarget,
-            infos[i].data
-          ),
+          account: decodePoolAccountBytes(this.program.coder.accounts, infos[i].data),
         })
       } catch (err) {
         if (this.enableLogging) {

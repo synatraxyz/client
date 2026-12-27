@@ -43,7 +43,6 @@ const _: () = {
     assert!(size_of::<UnstakeParams>() == 96);
 };
 
-#[allow(dead_code)]
 const fn assert_copy<T: Copy>() {}
 const _: () = {
     assert_copy::<Pubkey>();
@@ -539,7 +538,8 @@ fn public_and_admin_wrappers_and_config_builders() {
     );
     assert_eq!(
         admin::set_unwind_authority(&signer, &oracle).unwrap(),
-        admin::set_unwind_authority_with_config(&signer, &oracle, &ClientConfig::deployed()).unwrap()
+        admin::set_unwind_authority_with_config(&signer, &oracle, &ClientConfig::deployed())
+            .unwrap()
     );
     assert_eq!(
         admin::propose_admin(&signer, Some(&admin_pk)).unwrap(),
@@ -1187,10 +1187,12 @@ fn canonical_idls_and_rustdoc_target_claims_are_accurate() {
     assert_eq!(deployed_names.len(), 20);
     assert_eq!(latest_names.len(), 20);
 
-    let deployed_only: BTreeSet<&str> =
-        deployed_names.difference(&latest_names).copied().collect();
+    let deployed_only: BTreeSet<&str> = deployed_names.difference(&latest_names).copied().collect();
     let latest_only: BTreeSet<&str> = latest_names.difference(&deployed_names).copied().collect();
-    let shared: BTreeSet<&str> = deployed_names.intersection(&latest_names).copied().collect();
+    let shared: BTreeSet<&str> = deployed_names
+        .intersection(&latest_names)
+        .copied()
+        .collect();
 
     let rust_sources = [
         ("rust/src/lib.rs", include_str!("../src/lib.rs")),

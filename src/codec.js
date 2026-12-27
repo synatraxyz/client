@@ -20,7 +20,7 @@ function toBytesOutput(bytes) {
   return bytes
 }
 
-function coercePublicKey(value, label) {
+export function asPublicKey(value, label = 'publicKey') {
   if (value === null || value === undefined || value === '') {
     throw new Error(`Missing ${label}`)
   }
@@ -310,7 +310,7 @@ function encodeValue(typeSpec, value, view, bytes, offset, typeMap, label) {
       }
       case 'pubkey':
       case 'publicKey': {
-        const pk = coercePublicKey(value, label)
+        const pk = asPublicKey(value, label)
         bytes.set(pk.toBytes(), offset)
         return offset + 32
       }
@@ -629,7 +629,7 @@ export function createIdlCoder(idl) {
  * Lightweight Anchor-compatible IDL Program interface backed by pure Uint8Array/DataView Borsh codecs.
  */
 export function createIdlProgram(idl, programPublicKey, provider) {
-  const programId = coercePublicKey(programPublicKey, 'programId')
+  const programId = asPublicKey(programPublicKey, 'programId')
   const coder = createIdlCoder(idl)
 
   const methods = {}
@@ -664,7 +664,7 @@ export function createIdlProgram(idl, programPublicKey, provider) {
           }
 
           return {
-            pubkey: coercePublicKey(raw, accCamel),
+            pubkey: asPublicKey(raw, accCamel),
             isSigner,
             isWritable,
           }
@@ -694,7 +694,7 @@ export function createIdlProgram(idl, programPublicKey, provider) {
     const camelName = lowerFirst(acc.name)
     account[camelName] = {
       async fetch(address) {
-        const key = coercePublicKey(address, `${camelName}Address`)
+        const key = asPublicKey(address, `${camelName}Address`)
         const connection = provider?.connection
         if (!connection || typeof connection.getAccountInfo !== 'function') {
           throw new Error('Provider connection is not available')

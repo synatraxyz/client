@@ -888,11 +888,7 @@ export function createSynatraMcpRuntime(options = {}) {
   }
 
   function makeApiRequestOptions() {
-    const opts = { timeoutMs: apiTimeoutMs }
-    if (typeof AbortSignal?.timeout === 'function') {
-      opts.signal = AbortSignal.timeout(apiTimeoutMs)
-    }
-    return opts
+    return { timeoutMs: apiTimeoutMs }
   }
 
   async function fetchLivePools() {
@@ -1038,12 +1034,8 @@ export function createSynatraMcpRuntime(options = {}) {
           out.set(poolId, null)
           continue
         }
-        const raw = decodePoolAccountBytes(
-          client.program.coder.accounts,
-          resolvedIdlTarget,
-          info.data
-        )
-        const normalized = normalizePoolAccount(raw, resolvedIdlTarget)
+        const raw = decodePoolAccountBytes(client.program.coder.accounts, info.data)
+        const normalized = normalizePoolAccount(raw)
         setCacheValue(`pool:${poolId}`, normalized)
         out.set(poolId, normalized)
       }

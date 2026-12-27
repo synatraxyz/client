@@ -1211,8 +1211,7 @@ describe('Synatra MCP hardening (#41)', () => {
         throw new Error('get_user_position batch decoder must not call program.account.pool.fetch')
       }
       const expected = normalizePoolAccount(
-        decodePoolAccountBytes(client.program.coder.accounts, client.idlTarget, buf),
-        client.idlTarget
+        decodePoolAccountBytes(client.program.coder.accounts, buf)
       )
       const receiptMint = expected.receiptToken
       const receiptAta = getAta(wallet, receiptMint)

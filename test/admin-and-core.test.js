@@ -622,12 +622,22 @@ describe('Public vs Admin Surface Separation', () => {
     }
   })
 
-  test('SynatraCore validates apiTimeoutMs, clones shared _inflight responses, drains errors, and validates URL params (#37)', async () => {
-    for (const badTimeout of [-1, 1.5, NaN, Infinity, '100']) {
+  test('SynatraCore validates apiTimeoutMs and confirmTimeoutMs, clones shared _inflight responses, drains errors, and validates URL params (#37)', async () => {
+    for (const badTimeout of [-1, 1.5, NaN, Infinity, -Infinity, '100', true]) {
       expect(
         () => new SynatraClient(RPC_URL, null, 'https://api.example', 0, false, { apiTimeoutMs: badTimeout })
       ).toThrow(RangeError)
+      expect(
+        () =>
+          new SynatraClient(RPC_URL, null, 'https://api.example', 0, false, {
+            confirmTimeoutMs: badTimeout,
+          })
+      ).toThrow(RangeError)
     }
+    expect(
+      new SynatraClient(RPC_URL, null, 'https://api.example', 0, false, { confirmTimeoutMs: 0 })
+        .confirmTimeoutMs
+    ).toBe(0)
 
     const client = new SynatraClient(RPC_URL, null, 'https://api.example', 0, false, {
       apiTimeoutMs: 50,
@@ -1637,8 +1647,7 @@ describe('Public vs Admin Surface Separation', () => {
         executable: false,
       })
       const expected = normalizePoolAccount(
-        decodePoolAccountBytes(client.program.coder.accounts, client.idlTarget, buf),
-        client.idlTarget
+        decodePoolAccountBytes(client.program.coder.accounts, buf)
       )
       await expect(client.getPool(1)).resolves.toEqual(expected)
     }
