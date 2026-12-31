@@ -23,6 +23,7 @@ import {
 import { SynatraApiClient } from '../api.js'
 import {
   TOKEN_PROGRAM_ID,
+  buildCreateAtaIdempotentInstruction,
   decodePoolAccountBytes,
   fetchSplMint,
   isMissingTokenAccountError,
@@ -671,6 +672,11 @@ export const BUILD_TOOL_DEFINITIONS = [
           type: 'integer',
           minimum: 0,
           description: 'Optional compute unit price in microlamports (default 0)',
+        },
+        fromTreasury: {
+          type: 'boolean',
+          description:
+            'Optional instant treasury payout for unstake (default false); prepends idempotent create-ATA for SPL pools when absent',
         },
         simulate: {
           type: 'boolean',
@@ -1601,6 +1607,7 @@ export function createSynatraMcpRuntime(options = {}) {
             'payer',
             'receiptAmount',
             'priorityFeeMicroLamports',
+            'fromTreasury',
             'simulate',
           ])
           const poolRef = parsePoolRef(args.pool)
@@ -1611,6 +1618,7 @@ export function createSynatraMcpRuntime(options = {}) {
             args.priorityFeeMicroLamports !== undefined
               ? parseNonNegativeSafeInt(args.priorityFeeMicroLamports, 'priorityFeeMicroLamports', 10_000_000)
               : 0
+          const fromTreasury = parseOptionalBoolean(args.fromTreasury, 'fromTreasury', false)
           const shouldSimulate = parseOptionalBoolean(args.simulate, 'simulate', true)
 
           const { poolId, apiMeta } = await resolvePoolRef(poolRef, args.pool)
@@ -1643,11 +1651,32 @@ export function createSynatraMcpRuntime(options = {}) {
             userPublicKey: wallet,
             payerPublicKey: payer,
             pool,
+            fromTreasury,
           })
+          const stakeToken = pubkeyString(pool.stakeToken)
+          const isNativeSol = stakeToken === SOLANA_TOKEN_ADDRESS
+          let createAtaIx = null
+          if (fromTreasury === true && !isNativeSol) {
+            const stakeTokenKey =
+              pool.stakeToken instanceof PublicKey ? pool.stakeToken : new PublicKey(stakeToken)
+            const userStakeAta = getAta(wallet, stakeTokenKey)
+            const userAtaInfo = await client.connection.getAccountInfo(userStakeAta)
+            if (userAtaInfo === null) {
+              createAtaIx = buildCreateAtaIdempotentInstruction(
+                payer,
+                userStakeAta,
+                wallet,
+                stakeTokenKey
+              )
+            }
+          }
           const { blockhash, lastValidBlockHeight } = await client.connection.getLatestBlockhash()
           const tx = new Transaction({ feePayer: payer, recentBlockhash: blockhash })
           if (priorityFee > 0) {
             tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: priorityFee }))
+          }
+          if (createAtaIx !== null) {
+            tx.add(createAtaIx)
           }
           tx.add(ix)
 
@@ -1668,7 +1697,7 @@ export function createSynatraMcpRuntime(options = {}) {
             instructionName: 'unstake',
             poolId,
             poolAddress: getPoolPda(resolvedProgramKey, poolId).toBase58(),
-            stakeToken: pubkeyString(pool.stakeToken),
+            stakeToken,
             receiptToken: pubkeyString(pool.receiptToken),
             manager: pubkeyString(pool.manager),
             oracle: pubkeyString(pool.oracle),
@@ -1678,13 +1707,15 @@ export function createSynatraMcpRuntime(options = {}) {
             wallet: wallet.toBase58(),
             payer: payer.toBase58(),
             receiptAmount: receiptAmount.toString(),
+            fromTreasury,
             nonce: pool.nonce,
             nonceWarning:
               'Pool nonce is shared across all users of this pool; if another unstake lands before this transaction confirms, pool.nonce advances and this ClaimRecord PDA becomes stale.',
             claimRecordAddress,
             expectedOwed: expectedOwed.toString(),
-            payoutNote:
-              'Unstaking burns receipt tokens and opens a ClaimRecord; payout is fulfilled later by the protocol.',
+            payoutNote: fromTreasury
+              ? 'Unstaking burns receipt tokens and pays out directly from the pool treasury in the same transaction when liquidity permits.'
+              : 'Unstaking burns receipt tokens and opens a ClaimRecord; payout is fulfilled later by the protocol.',
             blockhash,
             lastValidBlockHeight,
             unsignedTransactionBase64,

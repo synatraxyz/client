@@ -20,6 +20,7 @@ import {
   getPda,
   getPoolPda,
   isMissingTokenAccountError,
+  isPlainObject,
   normalizeClaimRecordAccount,
   normalizePoolAccount,
   parseNonNegativeU64,
@@ -253,12 +254,23 @@ export class SynatraAdminClient extends SynatraCore {
     }
   }
 
+  _normalizeOptions(opts, label = 'opts') {
+    if (opts === undefined || opts === null) return {}
+    if (!isPlainObject(opts)) {
+      throw new TypeError(`${label} must be a plain object`)
+    }
+    return opts
+  }
+
   _resolveFromTreasury(opts) {
-    if (opts?.fromTreasury === undefined) return false
-    if (typeof opts.fromTreasury !== 'boolean') {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
+    if (!Object.hasOwn(resolvedOpts, 'fromTreasury') || resolvedOpts.fromTreasury === undefined) {
+      return false
+    }
+    if (typeof resolvedOpts.fromTreasury !== 'boolean') {
       throw new TypeError('opts.fromTreasury must be a boolean')
     }
-    return opts.fromTreasury
+    return resolvedOpts.fromTreasury
   }
 
   async buildInitializeInstruction(
@@ -493,13 +505,14 @@ export class SynatraAdminClient extends SynatraCore {
   }
 
   async buildFulfillSolInstruction(poolId, nonce, opts = {}) {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
     this._validatePoolId(poolId)
     const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
-    const fromTreasury = this._resolveFromTreasury(opts)
-    const signer = this._resolveAdminSigner(opts, { allowManager: true })
-    if (opts.pool) {
-      this._assertPoolIdMatches(opts.pool, poolId)
-      const { isNativeSol } = this._normalizePoolMints(opts.pool, {
+    const fromTreasury = this._resolveFromTreasury(resolvedOpts)
+    const signer = this._resolveAdminSigner(resolvedOpts, { allowManager: true })
+    if (resolvedOpts.pool) {
+      this._assertPoolIdMatches(resolvedOpts.pool, poolId)
+      const { isNativeSol } = this._normalizePoolMints(resolvedOpts.pool, {
         requireStakeToken: true,
         requireReceiptToken: false,
       })
@@ -509,7 +522,7 @@ export class SynatraAdminClient extends SynatraCore {
     }
     const poolPublicKey = this._getPoolPublicKey(poolId)
     const claimRecordPublicKey = this._getClaimRecordPublicKey(poolId, parsedNonce)
-    const record = opts.claimRecord || (await this.getClaimRecord(poolId, parsedNonce))
+    const record = resolvedOpts.claimRecord || (await this.getClaimRecord(poolId, parsedNonce))
     this._validateClaimRecord(record, poolId, parsedNonce)
     const claimer = asPublicKey(record.claimer, 'claimer')
     if (claimer.equals(PublicKey.default)) {
@@ -528,22 +541,27 @@ export class SynatraAdminClient extends SynatraCore {
   }
 
   async fulfillSol(poolId, nonce, opts = {}) {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
+    const fromTreasury = this._resolveFromTreasury(resolvedOpts)
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildFulfillSolInstruction(poolId, nonce, {
       signer: ctx.signer,
-      fromTreasury: opts?.fromTreasury,
+      fromTreasury,
     })
     return this._sendInstruction(ix, ctx)
   }
 
   async buildFulfillTokenInstruction(poolId, nonce, opts = {}) {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
     this._validatePoolId(poolId)
     const parsedNonce = parseNonNegativeU64(nonce, 'nonce')
-    const fromTreasury = this._resolveFromTreasury(opts)
-    const signer = this._resolveAdminSigner(opts, { allowManager: true })
+    const fromTreasury = this._resolveFromTreasury(resolvedOpts)
+    const signer = this._resolveAdminSigner(resolvedOpts, { allowManager: true })
     const [pool, record] = await Promise.all([
-      opts.pool ? Promise.resolve(opts.pool) : this.getPool(poolId),
-      opts.claimRecord ? Promise.resolve(opts.claimRecord) : this.getClaimRecord(poolId, parsedNonce),
+      resolvedOpts.pool ? Promise.resolve(resolvedOpts.pool) : this.getPool(poolId),
+      resolvedOpts.claimRecord
+        ? Promise.resolve(resolvedOpts.claimRecord)
+        : this.getClaimRecord(poolId, parsedNonce),
     ])
     if (!pool) throw new Error('Pool not found')
     this._assertPoolIdMatches(pool, poolId)
@@ -582,18 +600,21 @@ export class SynatraAdminClient extends SynatraCore {
   }
 
   async fulfillToken(poolId, nonce, opts = {}) {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
+    const fromTreasury = this._resolveFromTreasury(resolvedOpts)
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildFulfillTokenInstruction(poolId, nonce, {
       signer: ctx.signer,
-      fromTreasury: opts?.fromTreasury,
+      fromTreasury,
     })
     return this._sendInstruction(ix, ctx)
   }
 
   async buildFulfillInstruction(poolId, nonce, opts = {}) {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
     this._validatePoolId(poolId)
-    const fromTreasury = this._resolveFromTreasury(opts)
-    const pool = opts.pool || (await this.getPool(poolId))
+    const fromTreasury = this._resolveFromTreasury(resolvedOpts)
+    const pool = resolvedOpts.pool || (await this.getPool(poolId))
     if (!pool) throw new Error('Pool not found')
     this._assertPoolIdMatches(pool, poolId)
     const { isNativeSol } = this._normalizePoolMints(pool, {
@@ -601,16 +622,18 @@ export class SynatraAdminClient extends SynatraCore {
       requireReceiptToken: false,
     })
     if (isNativeSol) {
-      return this.buildFulfillSolInstruction(poolId, nonce, { ...opts, pool, fromTreasury })
+      return this.buildFulfillSolInstruction(poolId, nonce, { ...resolvedOpts, pool, fromTreasury })
     }
-    return this.buildFulfillTokenInstruction(poolId, nonce, { ...opts, pool, fromTreasury })
+    return this.buildFulfillTokenInstruction(poolId, nonce, { ...resolvedOpts, pool, fromTreasury })
   }
 
   async fulfill(poolId, nonce, opts = {}) {
+    const resolvedOpts = this._normalizeOptions(opts, 'opts')
+    const fromTreasury = this._resolveFromTreasury(resolvedOpts)
     const ctx = this._snapshotSigningContext()
     const ix = await this.buildFulfillInstruction(poolId, nonce, {
       signer: ctx.signer,
-      fromTreasury: opts?.fromTreasury,
+      fromTreasury,
     })
     return this._sendInstruction(ix, ctx)
   }

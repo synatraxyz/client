@@ -1323,4 +1323,113 @@ describe('Synatra MCP hardening (#41)', () => {
       expect(poolInterfaceBody).not.toMatch(new RegExp(`^\\s*${role}\\?:`, 'm'))
     }
   })
+
+  test('build_unstake_tx supports fromTreasury and prepends idempotent create-ATA iff SPL && missing (app#303)', async () => {
+    const { runtime, client, wallet } = makeFixtures({ enableBuild: true })
+    const payer = Keypair.generate().publicKey
+    const zecStakeMint = new PublicKey(LIVE_POOLS[5].stakeToken)
+    const userZecAta = getAta(wallet, zecStakeMint)
+    const associatedTokenProgram = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL')
+
+    const buildToolDef = runtime.listTools().find((t) => t.name === 'build_unstake_tx')
+    expect(buildToolDef.inputSchema.properties.fromTreasury).toEqual(
+      expect.objectContaining({ type: 'boolean' })
+    )
+
+    let ataChecks = 0
+    let ataInfo = null
+    client.connection.getAccountInfo = async (pk) => {
+      ataChecks += 1
+      expect(pk.equals(userZecAta)).toBe(true)
+      return ataInfo
+    }
+
+    // 1. Default (omitted) on SPL pool: zero getAccountInfo calls, fromTreasury: false, claim note
+    const defaultRes = await runtime.callTool('build_unstake_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      receiptAmount: '250000',
+      simulate: false,
+    })
+    expect(ataChecks).toBe(0)
+    expect(defaultRes.fromTreasury).toBe(false)
+    expect(defaultRes.payoutNote).toContain('ClaimRecord')
+    const defaultTx = Transaction.from(Buffer.from(defaultRes.unsignedTransactionBase64, 'base64'))
+    expect(defaultTx.instructions).toHaveLength(1)
+    expect(defaultTx.instructions[0].keys[7].pubkey.equals(client.programPublicKey)).toBe(true)
+    expect(defaultTx.instructions[0].keys[8].pubkey.equals(client.programPublicKey)).toBe(true)
+
+    // 2. fromTreasury: true + SPL + missing ATA (with separate payer) -> [createAtaIdempotent, unstake]
+    const missingRes = await runtime.callTool('build_unstake_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      payer: payer.toBase58(),
+      receiptAmount: '250000',
+      fromTreasury: true,
+      simulate: false,
+    })
+    expect(ataChecks).toBe(1)
+    expect(missingRes.fromTreasury).toBe(true)
+    expect(missingRes.payoutNote).toContain('treasury')
+    const missingTx = Transaction.from(Buffer.from(missingRes.unsignedTransactionBase64, 'base64'))
+    expect(missingTx.instructions).toHaveLength(2)
+    const createIx = missingTx.instructions[0]
+    expect(createIx.programId.equals(associatedTokenProgram)).toBe(true)
+    expect(Array.from(createIx.data)).toEqual([1])
+    expect(
+      createIx.keys.map((k) => ({
+        pubkey: k.pubkey.toBase58(),
+        isSigner: k.isSigner,
+        isWritable: k.isWritable,
+      }))
+    ).toEqual([
+      { pubkey: payer.toBase58(), isSigner: true, isWritable: true },
+      { pubkey: userZecAta.toBase58(), isSigner: false, isWritable: true },
+      // Transaction.from merges privileges across instructions; wallet signs/mutates in unstake.
+      { pubkey: wallet.toBase58(), isSigner: true, isWritable: true },
+      { pubkey: zecStakeMint.toBase58(), isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId.toBase58(), isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID.toBase58(), isSigner: false, isWritable: false },
+    ])
+    expect(missingTx.instructions[1].keys[7].pubkey.equals(getAta(getPoolPda(SYNATRA_PROGRAM_ADDRESS, 5), zecStakeMint))).toBe(true)
+    expect(missingTx.instructions[1].keys[8].pubkey.equals(userZecAta)).toBe(true)
+
+    // 3. fromTreasury: true + SPL + existing ATA -> [unstake]
+    ataInfo = { data: new Uint8Array(165), owner: TOKEN_PROGRAM_ID, lamports: 1 }
+    const existingRes = await runtime.callTool('build_unstake_tx', {
+      pool: 'yZEC',
+      wallet: wallet.toBase58(),
+      receiptAmount: '250000',
+      fromTreasury: true,
+      simulate: false,
+    })
+    expect(ataChecks).toBe(2)
+    expect(existingRes.fromTreasury).toBe(true)
+    const existingTx = Transaction.from(Buffer.from(existingRes.unsignedTransactionBase64, 'base64'))
+    expect(existingTx.instructions).toHaveLength(1)
+
+    // 4. fromTreasury: true + native SOL -> zero extra getAccountInfo calls, [unstake]
+    const solRes = await runtime.callTool('build_unstake_tx', {
+      pool: 'ySOL',
+      wallet: wallet.toBase58(),
+      receiptAmount: '250000',
+      fromTreasury: true,
+      simulate: false,
+    })
+    expect(ataChecks).toBe(2)
+    expect(solRes.fromTreasury).toBe(true)
+    const solTx = Transaction.from(Buffer.from(solRes.unsignedTransactionBase64, 'base64'))
+    expect(solTx.instructions).toHaveLength(1)
+
+    // 5. Invalid fromTreasury type rejected
+    await expect(
+      runtime.callTool('build_unstake_tx', {
+        pool: 'yZEC',
+        wallet: wallet.toBase58(),
+        receiptAmount: '250000',
+        fromTreasury: 'true',
+        simulate: false,
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+  })
 })

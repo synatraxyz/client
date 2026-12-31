@@ -573,5 +573,75 @@ describe('Differential proof: src/codec.js vs @coral-xyz/anchor', () => {
         systemProgram: SystemProgram.programId,
       }).instruction()
     ).rejects.toThrow(TypeError)
+
+    // #97: reject non-plain-object, missing, undefined, and unknown named args
+    expect(() => pureProgram.coder.instruction.encode('set_oracle', k1)).toThrow(TypeError)
+    expect(() => pureProgram.coder.instruction.encode('propose_admin', k1.toBase58())).toThrow(TypeError)
+    expect(() => pureProgram.coder.instruction.encode('propose_admin', null)).toThrow(TypeError)
+    expect(() => pureProgram.coder.instruction.encode('propose_admin', { admin: k1 })).toThrow(
+      /Unknown argument/
+    )
+    expect(() => pureProgram.coder.instruction.encode('propose_admin', {})).toThrow(
+      /Missing required argument/
+    )
+    expect(() => pureProgram.coder.instruction.encode('propose_admin', { newAdmin: undefined })).toThrow(
+      TypeError
+    )
+    expect(() =>
+      pureProgram.coder.instruction.encode('propose_admin', Object.create({ new_admin: k1 }))
+    ).toThrow(TypeError)
+    expect(() =>
+      pureProgram.coder.instruction.encode('set_oracle', new Uint8Array(32))
+    ).toThrow(TypeError)
+
+    const proposeNoneCamel = pureProgram.coder.instruction.encode('propose_admin', { newAdmin: null })
+    const proposeNoneSnake = pureProgram.coder.instruction.encode('propose_admin', { new_admin: null })
+    expect(Buffer.from(proposeNoneCamel)).toEqual(Buffer.from(proposeNoneSnake))
+    expect(proposeNoneCamel.byteLength).toBe(9)
+    expect(proposeNoneCamel[8]).toBe(0)
+
+    // #97: accountsStrict disables acc.address / const-PDA auto-resolution and rejects unknown keys
+    await expect(
+      pureProgram.methods.initialize(k1).accountsStrict({ signer: k1 }).instruction()
+    ).rejects.toThrow(/Account `global` not provided/)
+    await expect(
+      pureProgram.methods.initialize(k1).accountsStrict({ signer: k1, global: globalPda }).instruction()
+    ).rejects.toThrow(/Account `systemProgram` not provided/)
+    await expect(
+      pureProgram.methods
+        .unstake(1n)
+        .accountsStrict({
+          signer: k1,
+          payer: k1,
+          global: globalPda,
+          pool: poolPda,
+          receiptToken: k2,
+          userReceiptAta: k3,
+          claimRecord: k4,
+          poolStakeATA: k5,
+          userStakeAta: null,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction()
+    ).rejects.toThrow(/Unknown account `poolStakeATA`/)
+    const strictUnstake = await pureProgram.methods
+      .unstake(1n)
+      .accountsStrict({
+        signer: k1,
+        payer: k1,
+        global: globalPda,
+        pool: poolPda,
+        receiptToken: k2,
+        userReceiptAta: k3,
+        claimRecord: k4,
+        poolStakeAta: null,
+        userStakeAta: null,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction()
+    expect(strictUnstake.keys[7].pubkey.equals(PROGRAM_ID)).toBe(true)
+    expect(strictUnstake.keys[8].pubkey.equals(PROGRAM_ID)).toBe(true)
   })
 })
