@@ -5,6 +5,17 @@ const I64_MIN = -(1n << 63n)
 const I64_MAX = (1n << 63n) - 1n
 const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 
+export function isPlainObject(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    !ArrayBuffer.isView(value) &&
+    (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)
+  )
+}
+
 function toCamelCase(name) {
   return name.replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase())
 }
@@ -234,7 +245,11 @@ function encodedTypeSize(typeSpec, value, typeMap, label) {
         let total = 0
         for (const field of def.fields ?? []) {
           const camel = toCamelCase(field.name)
-          const fieldVal = Object.hasOwn(value, camel) ? value[camel] : value[field.name]
+          const fieldVal = Object.hasOwn(value, camel)
+            ? value[camel]
+            : Object.hasOwn(value, field.name)
+              ? value[field.name]
+              : undefined
           if (fieldVal === undefined) {
             throw new TypeError(`Missing required field "${camel}" in ${label}`)
           }
@@ -350,7 +365,11 @@ function encodeValue(typeSpec, value, view, bytes, offset, typeMap, label) {
         let cursor = offset
         for (const field of def.fields ?? []) {
           const camel = toCamelCase(field.name)
-          const fieldVal = Object.hasOwn(value, camel) ? value[camel] : value[field.name]
+          const fieldVal = Object.hasOwn(value, camel)
+            ? value[camel]
+            : Object.hasOwn(value, field.name)
+              ? value[field.name]
+              : undefined
           if (fieldVal === undefined) {
             throw new TypeError(`Missing required field "${camel}" in ${label}`)
           }
@@ -586,12 +605,43 @@ export function createIdlCoder(idl) {
       if (!spec) {
         throw new Error(`Unknown IDL instruction "${ixName}"`)
       }
-      const argValues = Array.isArray(args)
-        ? args
-        : spec.args.map((arg) => {
-            const camel = toCamelCase(arg.name)
-            return args && Object.hasOwn(args, camel) ? args[camel] : args?.[arg.name]
-          })
+      let argValues
+      if (Array.isArray(args)) {
+        argValues = args
+      } else {
+        if (!isPlainObject(args)) {
+          throw new TypeError(
+            `Instruction "${spec.name}" arguments must be an array or plain object`
+          )
+        }
+        const allowedKeys = new Set()
+        for (const arg of spec.args) {
+          allowedKeys.add(toCamelCase(arg.name))
+          allowedKeys.add(arg.name)
+        }
+        for (const key of Object.keys(args)) {
+          if (!allowedKeys.has(key)) {
+            throw new Error(`Unknown argument "${key}" for instruction "${spec.name}"`)
+          }
+        }
+        argValues = spec.args.map((arg) => {
+          const camel = toCamelCase(arg.name)
+          const hasCamel = Object.hasOwn(args, camel)
+          const hasSnake = Object.hasOwn(args, arg.name)
+          if (!hasCamel && !hasSnake) {
+            throw new TypeError(
+              `Missing required argument "${camel}" for instruction "${spec.name}"`
+            )
+          }
+          const value = hasCamel ? args[camel] : args[arg.name]
+          if (value === undefined) {
+            throw new TypeError(
+              `Argument "${camel}" for instruction "${spec.name}" cannot be undefined; pass null for Option::None`
+            )
+          }
+          return value
+        })
+      }
       if (argValues.length !== spec.args.length) {
         throw new Error(
           `Instruction "${spec.name}" expects ${spec.args.length} argument(s), got ${argValues.length}`
@@ -637,19 +687,46 @@ export function createIdlProgram(idl, programPublicKey, provider) {
     if (!ix?.name) continue
     const camelName = toCamelCase(ix.name)
     methods[camelName] = (...args) => {
-      const buildInstruction = async (accountMap = {}) => {
+      const buildInstruction = async (accountMap = {}, { strict = false } = {}) => {
         if (!accountMap || typeof accountMap !== 'object' || Array.isArray(accountMap)) {
           throw new TypeError(`accounts for "${camelName}" must be an object`)
         }
+        const ixAccounts = ix.accounts ?? []
+        if (strict) {
+          const allowedAccountKeys = new Set()
+          for (const acc of ixAccounts) {
+            allowedAccountKeys.add(toCamelCase(acc.name))
+            allowedAccountKeys.add(acc.name)
+          }
+          for (const key of Object.keys(accountMap)) {
+            if (!allowedAccountKeys.has(key)) {
+              throw new Error(`Unknown account \`${key}\` for instruction "${camelName}"`)
+            }
+          }
+        }
         const data = coder.instruction.encode(ix.name, args)
-        const keys = (ix.accounts ?? []).map((acc) => {
+        const keys = ixAccounts.map((acc) => {
           const accCamel = toCamelCase(acc.name)
           const hasCamel = Object.hasOwn(accountMap, accCamel)
-          const raw = hasCamel ? accountMap[accCamel] : accountMap[acc.name]
+          const hasSnake = Object.hasOwn(accountMap, acc.name)
+          const raw = hasCamel
+            ? accountMap[accCamel]
+            : hasSnake
+              ? accountMap[acc.name]
+              : undefined
           const isSigner = Boolean(acc.signer)
           const isWritable = Boolean(acc.writable)
 
           if (raw === undefined || raw === null) {
+            if (strict) {
+              if (raw === null && acc.optional) {
+                return { pubkey: programId, isSigner: false, isWritable: false }
+              }
+              if (raw === undefined) {
+                throw new Error(`Account \`${accCamel}\` not provided`)
+              }
+              throw new Error(`Account \`${accCamel}\` cannot be null`)
+            }
             if (acc.address) {
               return { pubkey: new PublicKey(acc.address), isSigner, isWritable }
             }
@@ -680,7 +757,7 @@ export function createIdlProgram(idl, programPublicKey, provider) {
         },
         accountsStrict(accountMap) {
           return {
-            instruction: () => buildInstruction(accountMap),
+            instruction: () => buildInstruction(accountMap, { strict: true }),
           }
         },
         instruction: () => buildInstruction({}),

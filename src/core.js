@@ -9,11 +9,11 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from '@solana/web3.js'
-import { createIdlProgram } from './codec.js'
+import { createIdlProgram, isPlainObject } from './codec.js'
 import { PUBLIC_IDLS } from './idls-public.js'
 import { SYNATRA_API_URL } from '../api.js'
 
-export { PublicKey, SYNATRA_API_URL, SystemProgram }
+export { PublicKey, SYNATRA_API_URL, SystemProgram, isPlainObject }
 
 export const SOLANA_TOKEN_ADDRESS = 'So11111111111111111111111111111111111111111'
 export const WRAPPED_SOL_MINT = 'So11111111111111111111111111111111111111112'
@@ -51,6 +51,21 @@ const BASE58_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
 const CANONICAL_BASE64_RE =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/
 const GLOBAL_ACCOUNT_DISCRIMINATOR = Uint8Array.from([167, 232, 232, 177, 200, 108, 114, 127])
+
+export function buildCreateAtaIdempotentInstruction(payer, ata, owner, mint) {
+  return new TransactionInstruction({
+    programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+    keys: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: ata, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: false, isWritable: false },
+      { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data: Uint8Array.from([1]),
+  })
+}
 
 export function isMissingTokenAccountError(err) {
   const msg = String(err?.message ?? '')
@@ -950,7 +965,7 @@ export class SynatraCore {
    * @returns {Promise<TransactionInstruction>}
    */
   async buildUnstakeInstruction(poolId, receiptAmount, opts = {}) {
-    if (opts !== null && typeof opts !== 'object') {
+    if (opts !== null && (typeof opts !== 'object' || Array.isArray(opts))) {
       throw new TypeError('unstake options must be an object')
     }
     const resolvedOpts = opts || {}
@@ -1063,7 +1078,7 @@ export class SynatraCore {
         throw new Error('Unstake amount is too small: expected payout amount rounds down to 0')
       }
     }
-    const { receiptToken } = this._normalizePoolMints(pool, {
+    const { stakeToken, receiptToken, isNativeSol } = this._normalizePoolMints(pool, {
       requireStakeToken: fromTreasury === true,
       requireReceiptToken: true,
     })
@@ -1074,7 +1089,18 @@ export class SynatraCore {
       pool,
       fromTreasury,
     })
-    const instructions = this.priorityFeeMicroLamports > 0 ? [this._addPriorityFee(), ix] : [ix]
+    const instructions = []
+    if (this.priorityFeeMicroLamports > 0) {
+      instructions.push(this._addPriorityFee())
+    }
+    if (fromTreasury === true && !isNativeSol) {
+      const userStakeAta = this._getAta(signer, stakeToken)
+      const userAtaInfo = await this.connection.getAccountInfo(userStakeAta)
+      if (userAtaInfo === null) {
+        instructions.push(buildCreateAtaIdempotentInstruction(signer, userStakeAta, signer, stakeToken))
+      }
+    }
+    instructions.push(ix)
     return this._sendAndConfirmInstructions(instructions, { payerKey: signer, wallet })
   }
 

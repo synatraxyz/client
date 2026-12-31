@@ -247,6 +247,22 @@ describe('SynatraApiClient & OpenAPI types', () => {
     )
     expect(spec.paths['/transactions'].get.responses['400']).toBeDefined()
     expect(spec.paths['/transactions/pools/{id}'].get.responses['400']).toBeDefined()
+
+    // #96: Pool.frozen and ParsedTxMethod freeze/unfreeze/unwind parity
+    expect(spec.components.schemas.Pool.properties.frozen).toEqual({
+      type: ['boolean', 'null'],
+    })
+    expect(spec.components.schemas.ParsedTxMethod.enum).toEqual(
+      expect.arrayContaining(['freeze', 'unfreeze', 'unwind'])
+    )
+    const poolTypeMatch = generated.match(/export type Pool = \{([\s\S]*?)\n\};/)
+    expect(poolTypeMatch).not.toBeNull()
+    expect(poolTypeMatch[1]).toMatch(/^\s*frozen\?: boolean \| null;$/m)
+    const methodTypeMatch = generated.match(/export type ParsedTxMethod = ([^;]+);/)
+    expect(methodTypeMatch).not.toBeNull()
+    for (const method of ['freeze', 'unfreeze', 'unwind']) {
+      expect(methodTypeMatch[1]).toContain(`"${method}"`)
+    }
   })
 
   test('latest-public and deployed-public IDLs include public main errors 6015, 6016, 6018, 6023, and 6024', () => {

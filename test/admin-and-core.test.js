@@ -2044,4 +2044,170 @@ describe('Security Hardening: asPublicKey (#51) and zap() (#52)', () => {
     ).rejects.toThrow(/allowedProgramIds/)
     expect(sentCount).toBe(3)
   })
+
+  test('fulfill and unstake reject invalid opts pre-RPC/broadcast and normalize null/undefined to {} (#97)', async () => {
+    const user = Keypair.generate()
+    const claimer = Keypair.generate().publicKey
+    const stakeToken = Keypair.generate().publicKey
+    const receiptToken = Keypair.generate().publicKey
+    const solPool = { id: 0, stakeToken: new PublicKey(SOL_MINT), receiptToken, nonce: 1 }
+    const splPool = { id: 1, stakeToken, receiptToken, nonce: 2 }
+
+    const admin = new SynatraAdminClient(RPC_URL, user, '')
+    const client = new SynatraClient(RPC_URL, user, '')
+
+    let rpcAndSendCalls = 0
+    const bump = async (ret) => {
+      rpcAndSendCalls += 1
+      return ret
+    }
+
+    for (const instance of [admin, client]) {
+      instance.getPool = async (poolId) => bump(poolId === 0 ? solPool : splPool)
+      instance.getClaimRecord = async (poolId, nonce) =>
+        bump({ claimer, poolId, nonce, fulfilled: false })
+      instance.connection.getTokenAccountBalance = async () =>
+        bump({ value: { amount: '10000000' } })
+      instance.connection.getAccountInfo = async () => bump(null)
+      instance.connection.getLatestBlockhash = async () =>
+        bump({
+          blockhash: Keypair.generate().publicKey.toBase58(),
+          lastValidBlockHeight: 100,
+        })
+      instance.connection.sendRawTransaction = async () => bump('sig-ok')
+      instance.connection.confirmTransaction = async () => bump({ value: { err: null } })
+    }
+
+    const badOpts = [true, false, 'true', 1, []]
+    for (const bad of badOpts) {
+      await expect(admin.buildFulfillSolInstruction(0, 1, bad)).rejects.toThrow(TypeError)
+      await expect(admin.buildFulfillTokenInstruction(1, 2, bad)).rejects.toThrow(TypeError)
+      await expect(admin.buildFulfillInstruction(0, 1, bad)).rejects.toThrow(TypeError)
+      await expect(admin.fulfillSol(0, 1, bad)).rejects.toThrow(TypeError)
+      await expect(admin.fulfillToken(1, 2, bad)).rejects.toThrow(TypeError)
+      await expect(admin.fulfill(0, 1, bad)).rejects.toThrow(TypeError)
+      await expect(client.buildUnstakeInstruction(0, 1000, bad)).rejects.toThrow(TypeError)
+      await expect(client.unstake(0, 1000, bad)).rejects.toThrow(TypeError)
+    }
+
+    // Non-plain objects also rejected on admin fulfill methods
+    for (const nonPlain of [new Date(), user.publicKey, new Uint8Array(4)]) {
+      await expect(admin.buildFulfillSolInstruction(0, 1, nonPlain)).rejects.toThrow(TypeError)
+      await expect(admin.buildFulfillTokenInstruction(1, 2, nonPlain)).rejects.toThrow(TypeError)
+      await expect(admin.buildFulfillInstruction(0, 1, nonPlain)).rejects.toThrow(TypeError)
+      await expect(admin.fulfillSol(0, 1, nonPlain)).rejects.toThrow(TypeError)
+      await expect(admin.fulfillToken(1, 2, nonPlain)).rejects.toThrow(TypeError)
+      await expect(admin.fulfill(0, 1, nonPlain)).rejects.toThrow(TypeError)
+    }
+    expect(rpcAndSendCalls).toBe(0)
+
+    // Invalid opts.fromTreasury also rejects pre-snapshot/RPC
+    await expect(admin.fulfillSol(0, 1, { fromTreasury: 'true' })).rejects.toThrow(TypeError)
+    await expect(admin.fulfillToken(1, 2, { fromTreasury: 1 })).rejects.toThrow(TypeError)
+    await expect(admin.fulfill(0, 1, { fromTreasury: 'false' })).rejects.toThrow(TypeError)
+    expect(rpcAndSendCalls).toBe(0)
+
+    // null and undefined normalize safely to {}
+    for (const emptyOpt of [undefined, null]) {
+      const fSolIx = await admin.buildFulfillSolInstruction(0, 1, emptyOpt)
+      expect(fSolIx.data[fSolIx.data.length - 1]).toBe(0)
+      const fTokIx = await admin.buildFulfillTokenInstruction(1, 2, emptyOpt)
+      expect(fTokIx.data[fTokIx.data.length - 1]).toBe(0)
+      const fAnyIx = await admin.buildFulfillInstruction(0, 1, emptyOpt)
+      expect(fAnyIx.data[fAnyIx.data.length - 1]).toBe(0)
+      expect(await admin.fulfillSol(0, 1, emptyOpt)).toBe('sig-ok')
+      expect(await admin.fulfillToken(1, 2, emptyOpt)).toBe('sig-ok')
+      expect(await admin.fulfill(0, 1, emptyOpt)).toBe('sig-ok')
+      const uIx = await client.buildUnstakeInstruction(0, 1000, emptyOpt)
+      expect(uIx.programId.equals(client.programPublicKey)).toBe(true)
+      expect(await client.unstake(0, 1000, emptyOpt)).toBe('sig-ok')
+    }
+  })
+
+  test('SynatraCore.unstake prepends idempotent create-ATA iff fromTreasury && SPL && userStakeAta missing (app#303)', async () => {
+    const user = Keypair.generate()
+    const stakeToken = Keypair.generate().publicKey
+    const receiptToken = Keypair.generate().publicKey
+    const userStakeAta = getAta(user.publicKey, stakeToken)
+    const solPool = { id: 0, stakeToken: new PublicKey(SOL_MINT), receiptToken, nonce: 1 }
+    const splPool = { id: 1, stakeToken, receiptToken, nonce: 2 }
+
+    const makeClient = ({ pool, ataInfo, priorityFee = 0 }) => {
+      const c = new SynatraClient(RPC_URL, user, '', priorityFee)
+      let getAccountInfoCalls = 0
+      let capturedInstructions = null
+      c.getPool = async () => pool
+      c.connection.getTokenAccountBalance = async () => ({ value: { amount: '10000000' } })
+      c.connection.getAccountInfo = async (pk) => {
+        getAccountInfoCalls += 1
+        expect(pk.equals(userStakeAta)).toBe(true)
+        return ataInfo
+      }
+      c._sendAndConfirmInstructions = async (instructions) => {
+        capturedInstructions = instructions
+        return 'sig-unstake'
+      }
+      return {
+        client: c,
+        getAccountInfoCalls: () => getAccountInfoCalls,
+        getInstructions: () => capturedInstructions,
+      }
+    }
+
+    // 1. fromTreasury: true + SPL + missing ATA -> [createAtaIdempotent, unstake]
+    const missing = makeClient({ pool: splPool, ataInfo: null })
+    expect(await missing.client.unstake(1, 5000, { fromTreasury: true })).toBe('sig-unstake')
+    expect(missing.getAccountInfoCalls()).toBe(1)
+    const missingIxs = missing.getInstructions()
+    expect(missingIxs).toHaveLength(2)
+    expect(missingIxs[0].programId.equals(CORE_ASSOCIATED_TOKEN_PROGRAM_ID)).toBe(true)
+    expect(Array.from(missingIxs[0].data)).toEqual([1])
+    expect(
+      missingIxs[0].keys.map((k) => ({
+        pubkey: k.pubkey.toBase58(),
+        isSigner: k.isSigner,
+        isWritable: k.isWritable,
+      }))
+    ).toEqual([
+      { pubkey: user.publicKey.toBase58(), isSigner: true, isWritable: true },
+      { pubkey: userStakeAta.toBase58(), isSigner: false, isWritable: true },
+      { pubkey: user.publicKey.toBase58(), isSigner: false, isWritable: false },
+      { pubkey: stakeToken.toBase58(), isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId.toBase58(), isSigner: false, isWritable: false },
+      { pubkey: CORE_TOKEN_PROGRAM_ID.toBase58(), isSigner: false, isWritable: false },
+    ])
+    expect(missingIxs[1].programId.equals(missing.client.programPublicKey)).toBe(true)
+
+    // 2. With priority fee -> [priorityFee, createAtaIdempotent, unstake]
+    const withFee = makeClient({ pool: splPool, ataInfo: null, priorityFee: 1500 })
+    await withFee.client.unstake(1, 5000, { fromTreasury: true })
+    expect(withFee.getInstructions()).toHaveLength(3)
+    expect(withFee.getInstructions()[0].programId.equals(ComputeBudgetProgram.programId)).toBe(true)
+    expect(withFee.getInstructions()[1].programId.equals(CORE_ASSOCIATED_TOKEN_PROGRAM_ID)).toBe(true)
+    expect(withFee.getInstructions()[2].programId.equals(withFee.client.programPublicKey)).toBe(true)
+
+    // 3. fromTreasury: true + SPL + existing ATA -> [unstake]
+    const existing = makeClient({
+      pool: splPool,
+      ataInfo: { data: new Uint8Array(165), owner: CORE_TOKEN_PROGRAM_ID, lamports: 1 },
+    })
+    await existing.client.unstake(1, 5000, { fromTreasury: true })
+    expect(existing.getAccountInfoCalls()).toBe(1)
+    expect(existing.getInstructions()).toHaveLength(1)
+    expect(existing.getInstructions()[0].programId.equals(existing.client.programPublicKey)).toBe(true)
+
+    // 4. fromTreasury: true + native SOL -> zero getAccountInfo calls, [unstake]
+    const sol = makeClient({ pool: solPool, ataInfo: null })
+    await sol.client.unstake(0, 5000, { fromTreasury: true })
+    expect(sol.getAccountInfoCalls()).toBe(0)
+    expect(sol.getInstructions()).toHaveLength(1)
+
+    // 5. fromTreasury: false / omitted + SPL -> zero getAccountInfo calls, [unstake]
+    for (const opts of [{ fromTreasury: false }, {}, undefined]) {
+      const claim = makeClient({ pool: splPool, ataInfo: null })
+      await claim.client.unstake(1, 5000, opts)
+      expect(claim.getAccountInfoCalls()).toBe(0)
+      expect(claim.getInstructions()).toHaveLength(1)
+    }
+  })
 })

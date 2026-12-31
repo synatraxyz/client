@@ -222,7 +222,7 @@ export type ParsedTx = {
   withdrawer?: string | null;
 };
 
-export type ParsedTxMethod = "stake" | "unstake" | "fulfill" | "claim" | "withdraw" | "set-rates" | "update-limit" | "update-pool-roles" | "create-pool" | "migrate-pool" | "update-admin";
+export type ParsedTxMethod = "stake" | "unstake" | "fulfill" | "claim" | "withdraw" | "set-rates" | "update-limit" | "update-pool-roles" | "create-pool" | "migrate-pool" | "update-admin" | "freeze" | "unfreeze" | "unwind";
 
 export type Partner = {
   name: string;
@@ -288,6 +288,7 @@ export type Pool = {
   currentSupply: number;
   decimals?: number | null;
   description?: string | null;
+  frozen?: boolean | null;
   id: number;
   manager: string;
   maxSupply: number;
