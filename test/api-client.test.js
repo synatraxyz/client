@@ -274,6 +274,19 @@ describe('SynatraApiClient & OpenAPI types', () => {
       expect(codes.get('PoolTypeMismatch')).toBe(6018)
       expect(codes.get('PoolFrozen')).toBe(6023)
       expect(codes.get('PoolUnwinding')).toBe(6024)
+      expect(pub.events.map((e) => e.name)).toEqual(['InstantUnstaked'])
+      const typeNames = new Set(pub.types.map((t) => t.name))
+      expect(typeNames.has('InstantUnstaked')).toBe(true)
+      const eventNames = new Set(pub.events.map((e) => e.name))
+      for (const forbidden of [
+        'AdminUpdated',
+        'ProtocolUnwound',
+        'UnwindAuthoritySet',
+        'FreezeUpdated',
+      ]) {
+        expect(eventNames.has(forbidden)).toBe(false)
+        expect(typeNames.has(forbidden)).toBe(false)
+      }
     }
   })
 

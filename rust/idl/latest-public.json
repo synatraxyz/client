@@ -720,6 +720,21 @@
       ]
     }
   ],
+  "events": [
+    {
+      "name": "InstantUnstaked",
+      "discriminator": [
+        244,
+        69,
+        195,
+        95,
+        136,
+        198,
+        76,
+        168
+      ]
+    }
+  ],
   "errors": [
     {
       "code": 6001,
@@ -801,6 +816,34 @@
           {
             "name": "fulfilled",
             "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "InstantUnstaked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "receipt_amount",
+            "type": "u64"
+          },
+          {
+            "name": "payout_amount",
+            "type": "u64"
+          },
+          {
+            "name": "unstake_rate",
+            "type": "u64"
           }
         ]
       }
